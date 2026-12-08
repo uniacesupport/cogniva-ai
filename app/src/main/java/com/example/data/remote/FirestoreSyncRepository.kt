@@ -176,44 +176,45 @@ class FirestoreSyncRepository(
         )
     }
 
-    suspend fun upsertSession(session: TutoringSessionEntity): Result<Unit> {
+    suspend fun upsertSession(session: TutoringSessionEntity, isNew: Boolean = false): Result<Unit> {
         var path = "users/unknown/sessions/${session.id}"
         return try {
             val uid = requireUserId()
             require(session.id.matches(Regex("^[a-zA-Z0-9_\\-]+$"))) { "Invalid session ID" }
             val docRef = db.collection("users").document(uid).collection("sessions").document(session.id)
             path = docRef.path
-            val existing = docRef.get().await()
-            if (!existing.exists()) {
-                val createMap = mapOf(
-                    "userId" to uid,
-                    "title" to session.title.take(240).ifBlank { "Study Session" },
-                    "rawInputText" to session.rawInputText.take(8000),
-                    "confirmedProblemText" to session.confirmedProblemText.take(8000),
-                    "givenSummary" to session.givenSummary.take(2000),
-                    "requiredSummary" to session.requiredSummary.take(2000),
-                    "missingInfoNotes" to session.missingInfoNotes.take(2000),
-                    "discipline" to session.discipline.take(80),
-                    "university" to session.university?.take(160),
-                    "faculty" to session.faculty?.take(160),
-                    "course" to session.course?.take(120),
-                    "topic" to session.topic.take(160).ifBlank { "General" },
-                    "subtopic" to session.subtopic.take(160),
-                    "activeKnowledgeComponentId" to session.activeKnowledgeComponentId?.take(128),
-                    "sessionState" to session.sessionState,
-                    "pausedFromState" to session.pausedFromState,
-                    "pausedStepIndex" to session.pausedStepIndex,
-                    "currentStepIndex" to session.currentStepIndex.coerceIn(0, 50),
-                    "totalSteps" to session.totalSteps.coerceIn(0, 50),
-                    "extractionStatus" to session.extractionStatus,
-                    "aiCapabilityStatus" to session.aiCapabilityStatus,
-                    "independentCompleted" to session.independentCompleted,
-                    "hintsUsedCount" to session.hintsUsedCount.coerceIn(0, 200),
-                    "clarificationCount" to session.clarificationCount.coerceIn(0, 200),
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                ).filterValues { it != null }
-                docRef.set(createMap).await()
+
+            fun buildCreateMap() = mapOf(
+                "userId" to uid,
+                "title" to session.title.take(240).ifBlank { "Study Session" },
+                "rawInputText" to session.rawInputText.take(8000),
+                "confirmedProblemText" to session.confirmedProblemText.take(8000),
+                "givenSummary" to session.givenSummary.take(2000),
+                "requiredSummary" to session.requiredSummary.take(2000),
+                "missingInfoNotes" to session.missingInfoNotes.take(2000),
+                "discipline" to session.discipline.take(80),
+                "university" to session.university?.take(160),
+                "faculty" to session.faculty?.take(160),
+                "course" to session.course?.take(120),
+                "topic" to session.topic.take(160).ifBlank { "General" },
+                "subtopic" to session.subtopic.take(160),
+                "activeKnowledgeComponentId" to session.activeKnowledgeComponentId?.take(128),
+                "sessionState" to session.sessionState,
+                "pausedFromState" to session.pausedFromState,
+                "pausedStepIndex" to session.pausedStepIndex,
+                "currentStepIndex" to session.currentStepIndex.coerceIn(0, 50),
+                "totalSteps" to session.totalSteps.coerceIn(0, 50),
+                "extractionStatus" to session.extractionStatus,
+                "aiCapabilityStatus" to session.aiCapabilityStatus,
+                "independentCompleted" to session.independentCompleted,
+                "hintsUsedCount" to session.hintsUsedCount.coerceIn(0, 200),
+                "clarificationCount" to session.clarificationCount.coerceIn(0, 200),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null }
+
+            if (isNew) {
+                docRef.set(buildCreateMap()).await()
             } else {
                 val updateMap = mapOf(
                     "title" to session.title.take(240).ifBlank { "Study Session" },
@@ -238,7 +239,15 @@ class FirestoreSyncRepository(
                     "clarificationCount" to session.clarificationCount.coerceIn(0, 200),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-                docRef.update(updateMap).await()
+                try {
+                    docRef.update(updateMap).await()
+                } catch (e: FirebaseFirestoreException) {
+                    if (e.code == FirebaseFirestoreException.Code.NOT_FOUND) {
+                        docRef.set(buildCreateMap()).await()
+                    } else {
+                        throw e
+                    }
+                }
             }
             Result.success(Unit)
         } catch (e: CancellationException) {

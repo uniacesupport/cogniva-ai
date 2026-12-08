@@ -25,7 +25,12 @@ import com.example.domain.model.HintLevel
 import com.example.domain.model.ResponseClassification
 import com.example.domain.model.SessionState
 import com.example.domain.model.VerificationStatus
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.UUID
 
@@ -36,6 +41,27 @@ class CognivaRepository(
     val aiGateway: CognivaAiGateway,
     private val firestoreSync: FirestoreSyncRepository? = null
 ) {
+    private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val syncChannel = Channel<suspend () -> Unit>(Channel.UNLIMITED)
+
+    init {
+        if (firestoreSync != null) {
+            syncScope.launch {
+                for (task in syncChannel) {
+                    try {
+                        task()
+                    } catch (e: Exception) {
+                        Log.w(REPO_TAG, "Background cloud sync task error", e)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun enqueueSync(block: suspend () -> Unit) {
+        if (firestoreSync == null) return
+        syncChannel.trySend(block)
+    }
 
     suspend fun clearUserScopedLocalCache() {
         dao.clearAllSessions()
@@ -59,36 +85,48 @@ class CognivaRepository(
         return result
     }
 
-    private suspend fun syncSessionRemote(session: TutoringSessionEntity) {
+    private fun syncSessionRemote(session: TutoringSessionEntity, isNew: Boolean = false) {
         val sync = firestoreSync ?: return
-        sync.upsertSession(session).onFailure { err ->
-            Log.w(REPO_TAG, "Failed to sync session ${session.id} to Firestore", err)
-            dao.insertAuditLog(
-                AuditLogEntity(
-                    category = "CLOUD_SYNC",
-                    eventName = "Session Sync Failed",
-                    verificationStatus = VerificationStatus.FAILED.name,
-                    detail = "Session ${session.id}: ${err.localizedMessage ?: "Firestore error"}"
+        enqueueSync {
+            sync.upsertSession(session, isNew = isNew).onFailure { err ->
+                Log.w(REPO_TAG, "Failed to sync session ${session.id} to Firestore", err)
+                dao.insertAuditLog(
+                    AuditLogEntity(
+                        category = "CLOUD_SYNC",
+                        eventName = "Session Sync Failed",
+                        verificationStatus = VerificationStatus.FAILED.name,
+                        detail = "Session ${session.id}: ${err.localizedMessage ?: "Firestore error"}"
+                    )
                 )
-            )
+            }
         }
     }
 
     private suspend fun insertAndSyncDialogueTurn(turn: DialogueTurnEntity): Long {
         val rowId = dao.insertDialogueTurn(turn)
-        firestoreSync?.recordDialogueTurn("${turn.sessionId}_turn_$rowId", turn)
-            ?.onFailure { err ->
-                Log.w(REPO_TAG, "Failed to sync dialogue turn $rowId to Firestore", err)
+        val sync = firestoreSync
+        if (sync != null) {
+            enqueueSync {
+                sync.recordDialogueTurn("${turn.sessionId}_turn_$rowId", turn)
+                    .onFailure { err ->
+                        Log.w(REPO_TAG, "Failed to sync dialogue turn $rowId to Firestore", err)
+                    }
             }
+        }
         return rowId
     }
 
     private suspend fun insertAndSyncLearningAttempt(attempt: LearningAttemptEntity): Long {
         val rowId = dao.insertLearningAttempt(attempt)
-        firestoreSync?.recordLearningAttempt("${attempt.sessionId}_attempt_$rowId", attempt)
-            ?.onFailure { err ->
-                Log.w(REPO_TAG, "Failed to sync learning attempt $rowId to Firestore", err)
+        val sync = firestoreSync
+        if (sync != null) {
+            enqueueSync {
+                sync.recordLearningAttempt("${attempt.sessionId}_attempt_$rowId", attempt)
+                    .onFailure { err ->
+                        Log.w(REPO_TAG, "Failed to sync learning attempt $rowId to Firestore", err)
+                    }
             }
+        }
         return rowId
     }
 
@@ -210,8 +248,12 @@ class CognivaRepository(
             keywords = "$conceptName,$topic,${discipline.label}".lowercase(Locale.ROOT)
         )
         dao.insertKnowledgeComponent(entity)
-        firestoreSync?.saveCustomKnowledge(entity)?.onFailure { err ->
-            Log.w(REPO_TAG, "Failed to sync custom knowledge ${entity.id} to Firestore", err)
+        firestoreSync?.let { sync ->
+            enqueueSync {
+                sync.saveCustomKnowledge(entity).onFailure { err ->
+                    Log.w(REPO_TAG, "Failed to sync custom knowledge ${entity.id} to Firestore", err)
+                }
+            }
         }
         dao.insertAuditLog(
             AuditLogEntity(
@@ -294,7 +336,13 @@ class CognivaRepository(
         )
 
         dao.insertSession(session)
-        syncSessionRemote(session)
+        var remoteSessionToCreate = session
+
+        if (!requiresConfirmation && plan != null) {
+            remoteSessionToCreate = persistPlanStepsAndTransitionSession(session, plan)
+        }
+        // Create the remote session document first in FIFO queue before dialogue turns arrive
+        syncSessionRemote(remoteSessionToCreate, isNew = true)
 
         // Log AI capability notice transparently
         insertAndSyncDialogueTurn(
@@ -344,19 +392,19 @@ class CognivaRepository(
         }
 
         if (!requiresConfirmation && plan != null) {
-            persistPlanAndStartStep1(session, plan)
+            insertStep1TutorPrompt(remoteSessionToCreate, plan)
         }
 
         dao.insertAuditLog(
             AuditLogEntity(
                 category = "SESSION_LIFECYCLE",
                 eventName = "Session Created ($initialState)",
-                verificationStatus = session.aiCapabilityStatus,
-                detail = "Session $sessionId initialized. Attachment=${attachment != null}, OCR=${session.extractionStatus}."
+                verificationStatus = remoteSessionToCreate.aiCapabilityStatus,
+                detail = "Session $sessionId initialized. Attachment=${attachment != null}, OCR=${remoteSessionToCreate.extractionStatus}."
             )
         )
 
-        return dao.getSessionById(sessionId) ?: session
+        return remoteSessionToCreate
     }
 
     suspend fun confirmProblemStatement(
@@ -388,8 +436,8 @@ class CognivaRepository(
             currentStepIndex = 0,
             updatedAt = System.currentTimeMillis()
         )
-        dao.updateSession(updated)
-        syncSessionRemote(updated)
+        val transitioned = persistPlanStepsAndTransitionSession(updated, plan)
+        syncSessionRemote(transitioned, isNew = false)
 
         insertAndSyncDialogueTurn(
             DialogueTurnEntity(
@@ -405,13 +453,13 @@ class CognivaRepository(
             )
         )
 
-        persistPlanAndStartStep1(updated, plan)
+        insertStep1TutorPrompt(transitioned, plan)
     }
 
-    private suspend fun persistPlanAndStartStep1(
+    private suspend fun persistPlanStepsAndTransitionSession(
         session: TutoringSessionEntity,
         plan: com.example.domain.ai.GuidedProblemPlan
-    ) {
+    ): TutoringSessionEntity {
         val stepEntities = plan.steps.map { bp ->
             ProblemStepEntity(
                 id = "${session.id}_step_${bp.stepIndex}",
@@ -433,7 +481,6 @@ class CognivaRepository(
         }
         dao.insertSteps(stepEntities)
 
-        val firstStep = stepEntities.firstOrNull()
         val transitioned = session.copy(
             sessionState = SessionState.WAITING_FOR_STUDENT.name,
             currentStepIndex = 0,
@@ -441,8 +488,14 @@ class CognivaRepository(
             updatedAt = System.currentTimeMillis()
         )
         dao.updateSession(transitioned)
-        syncSessionRemote(transitioned)
+        return transitioned
+    }
 
+    private suspend fun insertStep1TutorPrompt(
+        session: TutoringSessionEntity,
+        plan: com.example.domain.ai.GuidedProblemPlan
+    ) {
+        val firstStep = dao.getStepsForSession(session.id).firstOrNull()
         if (firstStep != null) {
             insertAndSyncDialogueTurn(
                 DialogueTurnEntity(
@@ -920,8 +973,12 @@ class CognivaRepository(
 
     suspend fun deleteSession(sessionId: String) {
         dao.deleteSession(sessionId)
-        firestoreSync?.deleteRemoteSession(sessionId)?.onFailure { err ->
-            Log.w(REPO_TAG, "Failed to delete remote session $sessionId", err)
+        firestoreSync?.let { sync ->
+            enqueueSync {
+                sync.deleteRemoteSession(sessionId).onFailure { err ->
+                    Log.w(REPO_TAG, "Failed to delete remote session $sessionId", err)
+                }
+            }
         }
     }
 

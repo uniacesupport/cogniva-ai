@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-debug-apk:
+  build-apk:
     runs-on: ubuntu-latest
 
     steps:
@@ -29,7 +29,7 @@ jobs:
             printf '%s\n' "$GOOGLE_SERVICES_JSON" > app/google-services.json
           fi
           if [ ! -f app/google-services.json ]; then
-            echo "::error::Missing app/google-services.json. Add GOOGLE_SERVICES_JSON in GitHub Repo Settings -> Secrets and variables -> Actions, or add app/google-services.json to your private repo."
+            echo "::error::Missing app/google-services.json. Add GOOGLE_SERVICES_JSON in GitHub Repo Settings -> Secrets and variables -> Actions."
             exit 1
           fi
 
@@ -42,7 +42,7 @@ jobs:
           elif [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
             tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore
           elif [ ! -f debug.keystore ]; then
-            echo "::warning::DEBUG_KEYSTORE_BASE64 secret not found; generating a temporary debug.keystore (register its SHA-1 in Firebase if Google Sign-In fails)."
+            echo "::warning::DEBUG_KEYSTORE_BASE64 secret not found; generating a temporary debug.keystore."
             keytool -genkeypair -v \
               -keystore debug.keystore \
               -storepass android \
@@ -54,12 +54,55 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Build Debug APK
+      - name: Configure Release build if RECAPTCHA_SITE_KEY is set
+        id: build_mode
+        env:
+          RECAPTCHA_SITE_KEY: ${{ secrets.RECAPTCHA_SITE_KEY }}
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleDebug --no-daemon
+          CLEAN_KEY=$(printf '%s' "$RECAPTCHA_SITE_KEY" | tr -d '[:space:]')
+          if [ -n "$CLEAN_KEY" ]; then
+            echo "is_release=true" >> "$GITHUB_OUTPUT"
+            printf '%s\n' '<resources>' "    <string name=\"recaptcha_site_key\" translatable=\"false\">$CLEAN_KEY</string>" '</resources>' > app/src/main/res/values/recaptcha.xml
 
-      - name: Upload APK artifact
+            if [ -n "$RELEASE_KEYSTORE_BASE64" ]; then
+              printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > my-upload-key.jks
+              echo "STORE_PASSWORD=$RELEASE_STORE_PASSWORD" >> "$GITHUB_ENV"
+              echo "KEY_PASSWORD=$RELEASE_KEY_PASSWORD" >> "$GITHUB_ENV"
+            else
+              cp debug.keystore my-upload-key.jks
+              keytool -changealias -alias androiddebugkey -destalias upload \
+                -keystore my-upload-key.jks -storepass android -keypass android
+              echo "STORE_PASSWORD=android" >> "$GITHUB_ENV"
+              echo "KEY_PASSWORD=android" >> "$GITHUB_ENV"
+            fi
+            echo "KEYSTORE_PATH=$PWD/my-upload-key.jks" >> "$GITHUB_ENV"
+          else
+            echo "is_release=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::RECAPTCHA_SITE_KEY secret not set; building Debug APK. Add RECAPTCHA_SITE_KEY in GitHub Secrets for a fast Release APK with live Gemini App Check."
+          fi
+
+      - name: Build Release APK
+        if: steps.build_mode.outputs.is_release == 'true'
+        run: ./gradlew :app:assembleRelease --no-daemon
+
+      - name: Build Debug APK
+        if: steps.build_mode.outputs.is_release != 'true'
+        run: ./gradlew :app:assembleDebug --no-daemon
+
+      - name: Upload Release APK artifact
+        if: steps.build_mode.outputs.is_release == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Cogniva-AI-release-apk
+          path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+
+      - name: Upload Debug APK artifact
+        if: steps.build_mode.outputs.is_release != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: Cogniva-AI-debug-apk

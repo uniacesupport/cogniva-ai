@@ -29,6 +29,7 @@ import com.example.domain.model.Discipline
 import com.example.domain.model.VerificationStatus
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -37,6 +38,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -71,12 +73,14 @@ class CognivaViewModel(
     val conceptMastery: StateFlow<List<ConceptMasterySummary>> =
         combine(learningAttempts, knowledgeComponents) { attempts, kcs ->
             repository.computeConceptMastery(attempts, kcs)
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        }.flowOn(Dispatchers.Default)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val adaptiveRecommendations: StateFlow<List<AdaptiveRecommendation>> =
         combine(conceptMastery, sessions, knowledgeComponents) { mastery, sess, kcs ->
             repository.generateAdaptiveRecommendations(mastery, sess, kcs)
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        }.flowOn(Dispatchers.Default)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _activeSessionId = MutableStateFlow<String?>(null)
     val activeSessionId: StateFlow<String?> = _activeSessionId.asStateFlow()
@@ -119,7 +123,7 @@ class CognivaViewModel(
     val isProcessing: StateFlow<Boolean> = _isProcessing.asStateFlow()
 
     init {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             if (clearLocalUserCacheOnStart) {
                 repository.clearUserScopedLocalCache()
             }
