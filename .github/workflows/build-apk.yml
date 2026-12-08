@@ -54,7 +54,7 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Configure Release build if RECAPTCHA_SITE_KEY is set
+      - name: Configure Release build if reCAPTCHA site key is available
         id: build_mode
         env:
           RECAPTCHA_SITE_KEY: ${{ secrets.RECAPTCHA_SITE_KEY }}
@@ -64,10 +64,23 @@ jobs:
         run: |
           chmod +x gradlew
           CLEAN_KEY=$(printf '%s' "$RECAPTCHA_SITE_KEY" | tr -d '[:space:]')
-          if [ -n "$CLEAN_KEY" ]; then
-            echo "is_release=true" >> "$GITHUB_OUTPUT"
-            printf '%s\n' '<resources>' "    <string name=\"recaptcha_site_key\" translatable=\"false\">$CLEAN_KEY</string>" '</resources>' > app/src/main/res/values/recaptcha.xml
+          CONFIG_FILE="app/src/main/res/values/firebase_applet_config.xml"
+          HAS_EXISTING_KEY=false
+          if [ -f "$CONFIG_FILE" ] && grep -q 'name="recaptcha_site_key"' "$CONFIG_FILE"; then
+            HAS_EXISTING_KEY=true
+          fi
 
+          if [ -n "$CLEAN_KEY" ]; then
+            if [ "$HAS_EXISTING_KEY" = "true" ]; then
+              python3 -c 'import re, sys; p, k = sys.argv[1], sys.argv[2]; t = open(p, encoding="utf-8").read(); open(p, "w", encoding="utf-8").write(re.sub(r"(<string\s+name=\"recaptcha_site_key\"[^>]*>)[^<]*(</string>)", lambda m: m.group(1) + k + m.group(2), t))' "$CONFIG_FILE" "$CLEAN_KEY"
+            else
+              printf '%s\n' '<resources>' "    <string name=\"recaptcha_site_key\" translatable=\"false\">$CLEAN_KEY</string>" '</resources>' > app/src/main/res/values/recaptcha.xml
+            fi
+            HAS_EXISTING_KEY=true
+          fi
+
+          if [ "$HAS_EXISTING_KEY" = "true" ]; then
+            echo "is_release=true" >> "$GITHUB_OUTPUT"
             if [ -n "$RELEASE_KEYSTORE_BASE64" ]; then
               printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > my-upload-key.jks
               echo "STORE_PASSWORD=$RELEASE_STORE_PASSWORD" >> "$GITHUB_ENV"
@@ -82,7 +95,7 @@ jobs:
             echo "KEYSTORE_PATH=$PWD/my-upload-key.jks" >> "$GITHUB_ENV"
           else
             echo "is_release=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::RECAPTCHA_SITE_KEY secret not set; building Debug APK. Add RECAPTCHA_SITE_KEY in GitHub Secrets for a fast Release APK with live Gemini App Check."
+            echo "::notice::No recaptcha_site_key found; building Debug APK."
           fi
 
       - name: Build Release APK
