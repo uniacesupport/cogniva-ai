@@ -1,0 +1,195 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated university learner profile scoped to Firebase UID.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "displayName": { "type": "string", "description": "Display name of the student." },
+        "university": { "type": "string", "description": "Optional university name." },
+        "faculty": { "type": "string", "description": "Optional faculty or department." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "displayName", "createdAt", "updatedAt"]
+    },
+    "TutoringSession": {
+      "title": "TutoringSession",
+      "description": "Persistent stateful Socratic tutoring session for a university problem.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the student." },
+        "title": { "type": "string", "description": "Session title." },
+        "rawInputText": { "type": "string", "description": "Raw problem text or OCR transcript." },
+        "confirmedProblemText": { "type": "string", "description": "Confirmed problem statement." },
+        "givenSummary": { "type": "string", "description": "Identified givens." },
+        "requiredSummary": { "type": "string", "description": "Identified required quantity." },
+        "missingInfoNotes": { "type": "string", "description": "Ambiguities or missing info." },
+        "discipline": { "type": "string", "description": "Academic discipline." },
+        "university": { "type": "string", "description": "Optional university." },
+        "faculty": { "type": "string", "description": "Optional faculty." },
+        "course": { "type": "string", "description": "Optional course." },
+        "topic": { "type": "string", "description": "Topic." },
+        "subtopic": { "type": "string", "description": "Subtopic." },
+        "activeKnowledgeComponentId": { "type": "string", "description": "Optional active Knowledge Component ID." },
+        "sessionState": {
+          "type": "string",
+          "enum": [
+            "INPUT_RECEIVED",
+            "INPUT_VALIDATION",
+            "PROBLEM_CONFIRMED",
+            "INITIAL_ASSESSMENT",
+            "GUIDED_STEP",
+            "WAITING_FOR_STUDENT",
+            "CLARIFICATION_REQUESTED",
+            "KNOWLEDGE_RETRIEVAL",
+            "HINT_PROVIDED",
+            "ERROR_DIAGNOSIS",
+            "STEP_COMPLETED",
+            "SOLUTION_REVIEW",
+            "INDEPENDENT_CHECK",
+            "SESSION_COMPLETED"
+          ]
+        },
+        "pausedFromState": { "type": "string", "description": "State before clarification pause." },
+        "pausedStepIndex": { "type": "integer", "description": "Paused step index." },
+        "currentStepIndex": { "type": "integer", "description": "Current active step index." },
+        "totalSteps": { "type": "integer", "description": "Total guided steps." },
+        "extractionStatus": { "type": "string", "description": "Verification status of input extraction." },
+        "aiCapabilityStatus": { "type": "string", "description": "Verification status of AI reasoning." },
+        "independentCompleted": { "type": "boolean", "description": "True only if solved with zero hints." },
+        "hintsUsedCount": { "type": "integer", "description": "Total hints requested." },
+        "clarificationCount": { "type": "integer", "description": "Total clarification requests." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp." }
+      },
+      "required": [
+        "userId",
+        "title",
+        "discipline",
+        "topic",
+        "sessionState",
+        "currentStepIndex",
+        "totalSteps",
+        "extractionStatus",
+        "aiCapabilityStatus",
+        "independentCompleted",
+        "hintsUsedCount",
+        "clarificationCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DialogueTurn": {
+      "title": "DialogueTurn",
+      "description": "Individual message inside a Socratic tutoring session.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "sessionId": { "type": "string" },
+        "role": { "type": "string" },
+        "messageType": { "type": "string" },
+        "content": { "type": "string" },
+        "classification": { "type": "string" },
+        "stepIndex": { "type": "integer" },
+        "knowledgeComponentId": { "type": "string" },
+        "verificationStatus": { "type": "string" },
+        "sampleGuidance": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "sessionId", "role", "messageType", "content", "verificationStatus", "sampleGuidance", "createdAt", "updatedAt"]
+    },
+    "LearningAttempt": {
+      "title": "LearningAttempt",
+      "description": "Evidence-based learning attempt record separating independent from assisted performance.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "sessionId": { "type": "string" },
+        "knowledgeComponentId": { "type": "string" },
+        "conceptName": { "type": "string" },
+        "discipline": { "type": "string" },
+        "topic": { "type": "string" },
+        "eligibleIndependent": { "type": "boolean" },
+        "correct": { "type": "boolean" },
+        "usedHint": { "type": "boolean" },
+        "maxHintLevel": { "type": "integer" },
+        "clarificationRequested": { "type": "boolean" },
+        "misconceptionTag": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "sessionId",
+        "knowledgeComponentId",
+        "conceptName",
+        "discipline",
+        "topic",
+        "eligibleIndependent",
+        "correct",
+        "usedHint",
+        "maxHintLevel",
+        "clarificationRequested",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CustomKnowledge": {
+      "title": "CustomKnowledge",
+      "description": "Student-entered or lecturer-provided course concept explicitly marked UNVERIFIED until faculty verification.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "university": { "type": "string" },
+        "faculty": { "type": "string" },
+        "course": { "type": "string" },
+        "discipline": { "type": "string" },
+        "topic": { "type": "string" },
+        "conceptName": { "type": "string" },
+        "definition": { "type": "string" },
+        "formula": { "type": "string" },
+        "applicableConditions": { "type": "string" },
+        "sourceReference": { "type": "string" },
+        "verificationStatus": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "course",
+        "discipline",
+        "topic",
+        "conceptName",
+        "definition",
+        "verificationStatus",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Student profile document."
+    },
+    "/users/{userId}/sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/TutoringSession" },
+      "description": "Student's persistent Socratic tutoring sessions."
+    },
+    "/users/{userId}/sessions/{sessionId}/dialogue/{turnId}": {
+      "schema": { "$ref": "#/entities/DialogueTurn" },
+      "description": "Ordered Socratic dialogue messages in a session."
+    },
+    "/users/{userId}/attempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/LearningAttempt" },
+      "description": "Evidence-based learning attempts for mastery tracking."
+    },
+    "/users/{userId}/customKnowledge/{kcId}": {
+      "schema": { "$ref": "#/entities/CustomKnowledge" },
+      "description": "Custom course concepts uploaded by the student."
+    }
+  }
+}

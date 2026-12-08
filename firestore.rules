@@ -1,0 +1,276 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidSessionState(state) {
+      return state in [
+        'INPUT_RECEIVED',
+        'INPUT_VALIDATION',
+        'PROBLEM_CONFIRMED',
+        'INITIAL_ASSESSMENT',
+        'GUIDED_STEP',
+        'WAITING_FOR_STUDENT',
+        'CLARIFICATION_REQUESTED',
+        'KNOWLEDGE_RETRIEVAL',
+        'HINT_PROVIDED',
+        'ERROR_DIAGNOSIS',
+        'STEP_COMPLETED',
+        'SOLUTION_REVIEW',
+        'INDEPENDENT_CHECK',
+        'SESSION_COMPLETED'
+      ];
+    }
+
+    function isValidVerificationStatus(status) {
+      return status in [
+        'VERIFIED',
+        'PARTIALLY_VERIFIED',
+        'UNVERIFIED',
+        'PENDING_REVIEW',
+        'FAILED',
+        'UNAVAILABLE'
+      ];
+    }
+
+    function isValidUserProfile(data) {
+      return data.userId is string && data.userId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+             (!('university' in data) || data.university == null || (data.university is string && data.university.size() <= 160)) &&
+             (!('faculty' in data) || data.faculty == null || (data.faculty is string && data.faculty.size() <= 160)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidTutoringSession(data) {
+      return data.userId is string && data.userId.size() <= 128 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 240 &&
+             (!('rawInputText' in data) || (data.rawInputText is string && data.rawInputText.size() <= 8000)) &&
+             (!('confirmedProblemText' in data) || (data.confirmedProblemText is string && data.confirmedProblemText.size() <= 8000)) &&
+             (!('givenSummary' in data) || (data.givenSummary is string && data.givenSummary.size() <= 2000)) &&
+             (!('requiredSummary' in data) || (data.requiredSummary is string && data.requiredSummary.size() <= 2000)) &&
+             (!('missingInfoNotes' in data) || (data.missingInfoNotes is string && data.missingInfoNotes.size() <= 2000)) &&
+             data.discipline is string && data.discipline.size() >= 1 && data.discipline.size() <= 80 &&
+             (!('university' in data) || data.university == null || (data.university is string && data.university.size() <= 160)) &&
+             (!('faculty' in data) || data.faculty == null || (data.faculty is string && data.faculty.size() <= 160)) &&
+             (!('course' in data) || data.course == null || (data.course is string && data.course.size() <= 120)) &&
+             data.topic is string && data.topic.size() >= 1 && data.topic.size() <= 160 &&
+             (!('subtopic' in data) || (data.subtopic is string && data.subtopic.size() <= 160)) &&
+             (!('activeKnowledgeComponentId' in data) || data.activeKnowledgeComponentId == null || (data.activeKnowledgeComponentId is string && data.activeKnowledgeComponentId.size() <= 128)) &&
+             isValidSessionState(data.sessionState) &&
+             (!('pausedFromState' in data) || data.pausedFromState == null || isValidSessionState(data.pausedFromState)) &&
+             (!('pausedStepIndex' in data) || data.pausedStepIndex == null || (data.pausedStepIndex is int && data.pausedStepIndex >= 0 && data.pausedStepIndex <= 50)) &&
+             data.currentStepIndex is int && data.currentStepIndex >= 0 && data.currentStepIndex <= 50 &&
+             data.totalSteps is int && data.totalSteps >= 0 && data.totalSteps <= 50 &&
+             isValidVerificationStatus(data.extractionStatus) &&
+             isValidVerificationStatus(data.aiCapabilityStatus) &&
+             data.independentCompleted is bool &&
+             data.hintsUsedCount is int && data.hintsUsedCount >= 0 && data.hintsUsedCount <= 200 &&
+             data.clarificationCount is int && data.clarificationCount >= 0 && data.clarificationCount <= 200 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidDialogueTurn(data) {
+      return data.userId is string && data.userId.size() <= 128 &&
+             data.sessionId is string && data.sessionId.size() >= 1 && data.sessionId.size() <= 128 &&
+             data.role in ['STUDENT', 'TUTOR', 'SYSTEM_NOTICE'] &&
+             data.messageType is string && data.messageType.size() >= 1 && data.messageType.size() <= 64 &&
+             data.content is string && data.content.size() >= 1 && data.content.size() <= 16000 &&
+             (!('classification' in data) || data.classification == null || (data.classification is string && data.classification.size() <= 64)) &&
+             (!('stepIndex' in data) || data.stepIndex == null || (data.stepIndex is int && data.stepIndex >= 0 && data.stepIndex <= 50)) &&
+             (!('knowledgeComponentId' in data) || data.knowledgeComponentId == null || (data.knowledgeComponentId is string && data.knowledgeComponentId.size() <= 128)) &&
+             isValidVerificationStatus(data.verificationStatus) &&
+             data.sampleGuidance is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidLearningAttempt(data) {
+      return data.userId is string && data.userId.size() <= 128 &&
+             data.sessionId is string && data.sessionId.size() >= 1 && data.sessionId.size() <= 128 &&
+             data.knowledgeComponentId is string && data.knowledgeComponentId.size() >= 1 && data.knowledgeComponentId.size() <= 128 &&
+             data.conceptName is string && data.conceptName.size() >= 1 && data.conceptName.size() <= 160 &&
+             data.discipline is string && data.discipline.size() >= 1 && data.discipline.size() <= 80 &&
+             data.topic is string && data.topic.size() >= 1 && data.topic.size() <= 160 &&
+             data.eligibleIndependent is bool &&
+             data.correct is bool &&
+             data.usedHint is bool &&
+             data.maxHintLevel is int && data.maxHintLevel >= 0 && data.maxHintLevel <= 5 &&
+             data.clarificationRequested is bool &&
+             (!('misconceptionTag' in data) || data.misconceptionTag == null || (data.misconceptionTag is string && data.misconceptionTag.size() <= 300)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCustomKnowledge(data) {
+      return data.userId is string && data.userId.size() <= 128 &&
+             (!('university' in data) || data.university == null || (data.university is string && data.university.size() <= 160)) &&
+             (!('faculty' in data) || data.faculty == null || (data.faculty is string && data.faculty.size() <= 160)) &&
+             data.course is string && data.course.size() >= 1 && data.course.size() <= 120 &&
+             data.discipline is string && data.discipline.size() >= 1 && data.discipline.size() <= 80 &&
+             data.topic is string && data.topic.size() >= 1 && data.topic.size() <= 160 &&
+             data.conceptName is string && data.conceptName.size() >= 1 && data.conceptName.size() <= 160 &&
+             data.definition is string && data.definition.size() >= 1 && data.definition.size() <= 4000 &&
+             (!('formula' in data) || (data.formula is string && data.formula.size() <= 1000)) &&
+             (!('applicableConditions' in data) || (data.applicableConditions is string && data.applicableConditions.size() <= 2000)) &&
+             (!('sourceReference' in data) || (data.sourceReference is string && data.sourceReference.size() <= 500)) &&
+             data.verificationStatus in ['UNVERIFIED', 'PENDING_REVIEW'] &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'university', 'faculty', 'createdAt', 'updatedAt']) &&
+                       isValidUserProfile(incoming());
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'university', 'faculty', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /sessions/{sessionId} {
+        allow get: if isOwner(userId) && isValidId(sessionId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(sessionId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll([
+                           'userId', 'title', 'discipline', 'topic', 'sessionState',
+                           'currentStepIndex', 'totalSteps', 'extractionStatus',
+                           'aiCapabilityStatus', 'independentCompleted',
+                           'hintsUsedCount', 'clarificationCount', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'title', 'rawInputText', 'confirmedProblemText',
+                           'givenSummary', 'requiredSummary', 'missingInfoNotes',
+                           'discipline', 'university', 'faculty', 'course', 'topic', 'subtopic',
+                           'activeKnowledgeComponentId', 'sessionState', 'pausedFromState',
+                           'pausedStepIndex', 'currentStepIndex', 'totalSteps',
+                           'extractionStatus', 'aiCapabilityStatus', 'independentCompleted',
+                           'hintsUsedCount', 'clarificationCount', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidTutoringSession(incoming());
+        allow update: if isOwner(userId) &&
+                         isValidId(sessionId) &&
+                         isValidTutoringSession(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'title', 'rawInputText', 'confirmedProblemText',
+                           'givenSummary', 'requiredSummary', 'missingInfoNotes',
+                           'discipline', 'topic', 'subtopic', 'activeKnowledgeComponentId',
+                           'sessionState', 'pausedFromState', 'pausedStepIndex',
+                           'currentStepIndex', 'totalSteps', 'extractionStatus',
+                           'aiCapabilityStatus', 'independentCompleted',
+                           'hintsUsedCount', 'clarificationCount', 'updatedAt'
+                         ]);
+        allow delete: if isOwner(userId) && isValidId(sessionId);
+
+        match /dialogue/{turnId} {
+          allow get: if isOwner(userId) && isValidId(sessionId) && isValidId(turnId);
+          allow list: if isOwner(userId) && isValidId(sessionId);
+          allow create: if isOwner(userId) &&
+                           isValidId(sessionId) &&
+                           isValidId(turnId) &&
+                           incoming().userId == request.auth.uid &&
+                           incoming().sessionId == sessionId &&
+                           incoming().keys().hasAll([
+                             'userId', 'sessionId', 'role', 'messageType',
+                             'content', 'verificationStatus', 'sampleGuidance',
+                             'createdAt', 'updatedAt'
+                           ]) &&
+                           incoming().keys().hasOnly([
+                             'userId', 'sessionId', 'role', 'messageType', 'content',
+                             'classification', 'stepIndex', 'knowledgeComponentId',
+                             'verificationStatus', 'sampleGuidance', 'createdAt', 'updatedAt'
+                           ]) &&
+                           isValidDialogueTurn(incoming());
+          allow update: if false;
+          allow delete: if isOwner(userId) && isValidId(sessionId) && isValidId(turnId);
+        }
+      }
+
+      match /attempts/{attemptId} {
+        allow get: if isOwner(userId) && isValidId(attemptId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(attemptId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll([
+                           'userId', 'sessionId', 'knowledgeComponentId', 'conceptName',
+                           'discipline', 'topic', 'eligibleIndependent', 'correct',
+                           'usedHint', 'maxHintLevel', 'clarificationRequested',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'sessionId', 'knowledgeComponentId', 'conceptName',
+                           'discipline', 'topic', 'eligibleIndependent', 'correct',
+                           'usedHint', 'maxHintLevel', 'clarificationRequested',
+                           'misconceptionTag', 'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidLearningAttempt(incoming());
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(attemptId);
+      }
+
+      match /customKnowledge/{kcId} {
+        allow get: if isOwner(userId) && isValidId(kcId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(kcId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll([
+                           'userId', 'course', 'discipline', 'topic',
+                           'conceptName', 'definition', 'verificationStatus',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'university', 'faculty', 'course', 'discipline',
+                           'topic', 'conceptName', 'definition', 'formula',
+                           'applicableConditions', 'sourceReference', 'verificationStatus',
+                           'createdAt', 'updatedAt'
+                         ]) &&
+                         isValidCustomKnowledge(incoming());
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(kcId);
+      }
+    }
+  }
+}

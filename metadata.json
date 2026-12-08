@@ -1,0 +1,6 @@
+{
+  "name": "Cogniva AI",
+  "description": "Socratic university learning platform with multimodal problem analysis, step-by-step tutoring, contextual explanations, and evidence-based mastery tracking.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

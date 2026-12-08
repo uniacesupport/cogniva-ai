@@ -1,0 +1,22 @@
+<resources>
+    <string name="app_name">Cogniva AI</string>
+    <string name="nav_study">Study</string>
+    <string name="nav_tutor">Tutor</string>
+    <string name="nav_knowledge">Knowledge</string>
+    <string name="nav_progress">Progress</string>
+    <string name="ai_unavailable_banner">Live Gemini AI requires Firebase AI Logic (declined during setup). Showing local deterministic evaluation and clearly labeled illustrative Socratic guidance.</string>
+    <string name="ocr_unavailable_notice">Live OCR &amp; vision extraction require Firebase AI Logic. Your file is attached below — please transcribe or confirm the problem text to begin tutoring.</string>
+    <string name="ocr_ready_notice">Gemini Vision OCR will transcribe text, equations, and units when you tap Analyze &amp; Start, then ask you to confirm before tutoring begins.</string>
+    <string name="ocr_confirmation_prompt">Review the extracted problem statement below and fix any ambiguous symbols or missing units before starting Socratic tutoring.</string>
+    <string name="why_did_we_do_that">Why did we do that?</string>
+    <string name="submit_problem">Analyze &amp; Start</string>
+    <string name="confirm_problem">Confirm Problem</string>
+    <string name="request_hint">Need a Hint</string>
+    <string name="send_reasoning">Submit Reasoning</string>
+    <string name="camera_permission_rationale">Camera access is required only when you capture a photo of your problem sheet. You can also use Photo Picker or PDF upload without camera permission.</string>
+    <string name="auth_eyebrow">COGNIVA AI · SOCRATIC UNIVERSITY TUTOR</string>
+    <string name="auth_headline">Think deeply.\nMaster every step.</string>
+    <string name="auth_tagline">Guided reasoning across university STEM and humanities — built for understanding, never shortcuts.</string>
+    <string name="auth_cta_google">Continue with Google</string>
+    <string name="auth_cta_loading">Signing in…</string>
+</resources>

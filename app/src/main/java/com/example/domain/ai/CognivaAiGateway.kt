@@ -1,0 +1,95 @@
+package com.example.domain.ai
+
+import android.content.Context
+import com.example.data.local.entity.KnowledgeComponentEntity
+import com.example.data.local.entity.ProblemStepEntity
+import com.example.domain.model.AttachmentInfo
+import com.example.domain.model.Discipline
+import com.example.domain.model.ResponseClassification
+import com.example.domain.model.VerificationStatus
+
+data class AttachmentExtractionResult(
+    val extractedText: String?,
+    val status: VerificationStatus,
+    val message: String,
+    val detectedMissingOrAmbiguous: String
+)
+
+data class PlannedStepBlueprint(
+    val stepIndex: Int,
+    val title: String,
+    val promptQuestion: String,
+    val expectedKeywords: String,
+    val expectedPrinciple: String,
+    val operationSummary: String,
+    val hintLevel1: String,
+    val hintLevel2: String,
+    val hintLevel3: String,
+    val hintLevel4: String,
+    val fullExplanation: String,
+    val knowledgeComponentId: String?,
+    val verificationStatus: VerificationStatus
+)
+
+data class GuidedProblemPlan(
+    val title: String,
+    val detectedDiscipline: Discipline,
+    val detectedTopic: String,
+    val detectedSubtopic: String,
+    val givenSummary: String,
+    val requiredSummary: String,
+    val missingInfoNotes: String,
+    val primaryKnowledgeComponentId: String?,
+    val steps: List<PlannedStepBlueprint>,
+    val aiStatus: VerificationStatus,
+    val isIllustrativeGuidance: Boolean,
+    val capabilityNotice: String
+)
+
+data class ReasoningEvaluation(
+    val classification: ResponseClassification,
+    val feedbackText: String,
+    val diagnosedMisconception: String?,
+    val shouldAdvanceStep: Boolean,
+    val verificationStatus: VerificationStatus,
+    val isSampleGuidance: Boolean
+)
+
+data class ClarificationResponse(
+    val explanationText: String,
+    val comprehensionQuestion: String,
+    val knowledgeComponentId: String?,
+    val sourceReference: String?,
+    val verificationStatus: VerificationStatus,
+    val isSampleGuidance: Boolean
+)
+
+/**
+ * Governed gateway for all AI-backed capabilities in Cogniva AI.
+ */
+interface CognivaAiGateway {
+    val liveAiAvailable: Boolean
+    val capabilityStatus: VerificationStatus
+    val capabilityNotice: String
+
+    suspend fun extractAttachment(context: Context?, attachment: AttachmentInfo): AttachmentExtractionResult
+
+    suspend fun buildGuidedProblemPlan(
+        problemText: String,
+        selectedDiscipline: Discipline?,
+        matchedKnowledge: KnowledgeComponentEntity?
+    ): GuidedProblemPlan
+
+    suspend fun evaluateStudentReasoning(
+        step: ProblemStepEntity,
+        studentResponse: String,
+        problemText: String,
+        matchedKnowledge: KnowledgeComponentEntity?
+    ): ReasoningEvaluation
+
+    suspend fun generateClarification(
+        studentQuestion: String,
+        currentStep: ProblemStepEntity,
+        matchedKnowledge: KnowledgeComponentEntity?
+    ): ClarificationResponse
+}
