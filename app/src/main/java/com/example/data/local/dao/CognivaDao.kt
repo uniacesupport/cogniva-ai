@@ -91,6 +91,15 @@ interface CognivaDao {
     @Insert
     suspend fun insertDialogueTurn(turn: DialogueTurnEntity): Long
 
+    @Query("DELETE FROM dialogue_turns WHERE sessionId = :sessionId")
+    suspend fun deleteDialogueTurnsForSession(sessionId: String)
+
+    @Query("DELETE FROM dialogue_turns WHERE sessionId = :sessionId AND verificationStatus IN ('FAILED', 'UNAVAILABLE')")
+    suspend fun deleteFailedDialogueTurnsForSession(sessionId: String)
+
+    @Query("DELETE FROM dialogue_turns WHERE id = :turnId")
+    suspend fun deleteDialogueTurnById(turnId: Long)
+
     // Hints & Clarifications
     @Query("SELECT * FROM hint_events WHERE sessionId = :sessionId ORDER BY timestamp DESC")
     fun observeHintsForSession(sessionId: String): Flow<List<HintEventEntity>>

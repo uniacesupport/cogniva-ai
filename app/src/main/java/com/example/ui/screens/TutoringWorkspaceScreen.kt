@@ -228,7 +228,7 @@ fun TutoringWorkspaceScreen(
             it.role == DialogueRole.SYSTEM_NOTICE.name &&
                 (it.verificationStatus == VerificationStatus.FAILED.name ||
                     it.verificationStatus == VerificationStatus.UNAVAILABLE.name)
-        }
+        }.takeLast(1)
     }
 
     val showStage6Card = state == SessionState.INDEPENDENT_CHECK ||

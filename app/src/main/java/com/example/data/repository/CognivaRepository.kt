@@ -145,6 +145,9 @@ class CognivaRepository(
     }
 
     private suspend fun insertAndSyncDialogueTurn(turn: DialogueTurnEntity): Long {
+        if (turn.verificationStatus == VerificationStatus.FAILED.name || turn.verificationStatus == VerificationStatus.UNAVAILABLE.name) {
+            dao.deleteFailedDialogueTurnsForSession(turn.sessionId)
+        }
         val rowId = dao.insertDialogueTurn(turn)
         val sync = firestoreSync
         if (sync != null) {
@@ -810,6 +813,7 @@ class CognivaRepository(
         val session = dao.getSessionById(sessionId) ?: return
         val trimmed = responseText.trim()
         if (trimmed.isEmpty()) return
+        dao.deleteFailedDialogueTurnsForSession(sessionId)
 
         // Detect natural-language "Why did we do that?" questions automatically!
         val lower = trimmed.lowercase(Locale.ROOT)
