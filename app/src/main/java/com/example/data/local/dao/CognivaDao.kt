@@ -79,6 +79,9 @@ interface CognivaDao {
     @Query("SELECT * FROM dialogue_turns WHERE sessionId = :sessionId ORDER BY timestamp ASC, id ASC")
     fun observeDialogueForSession(sessionId: String): Flow<List<DialogueTurnEntity>>
 
+    @Query("SELECT * FROM dialogue_turns WHERE sessionId = :sessionId ORDER BY timestamp ASC, id ASC")
+    suspend fun getDialogueForSession(sessionId: String): List<DialogueTurnEntity>
+
     @Insert
     suspend fun insertDialogueTurn(turn: DialogueTurnEntity): Long
 

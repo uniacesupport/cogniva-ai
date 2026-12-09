@@ -106,4 +106,58 @@ class CognivaEngineTest {
         val independentRate = (independent.count { it.isCorrect }.toDouble() / independent.size) * 100.0
         assertEquals(0.0, independentRate, 0.001)
     }
+
+    @Test
+    fun `stage 6 verification prompt and check reference problem context`() = runBlocking {
+        val kc = AcademicKnowledgeSeed.verifiedComponents().first { it.id == "kc_math_chain_rule" }
+        val plan = gateway.buildGuidedProblemPlan(
+            problemText = "Differentiate y = (3x^2 + 1)^5 with respect to x",
+            selectedDiscipline = Discipline.MATHEMATICS,
+            matchedKnowledge = kc
+        )
+        val stepEntities = plan.steps.map { bp ->
+            com.example.data.local.entity.ProblemStepEntity(
+                id = "s_${bp.stepIndex}",
+                sessionId = "sess",
+                stepIndex = bp.stepIndex,
+                title = bp.title,
+                promptQuestion = bp.promptQuestion,
+                expectedKeywords = bp.expectedKeywords,
+                expectedPrinciple = bp.expectedPrinciple,
+                operationSummary = bp.operationSummary,
+                hintLevel1 = bp.hintLevel1,
+                hintLevel2 = bp.hintLevel2,
+                hintLevel3 = bp.hintLevel3,
+                hintLevel4 = bp.hintLevel4,
+                fullExplanation = bp.fullExplanation,
+                knowledgeComponentId = kc.id,
+                verificationStatus = VerificationStatus.VERIFIED.name
+            )
+        }
+
+        val prompt = gateway.generateIndependentVerificationPrompt(
+            problemText = "Differentiate y = (3x^2 + 1)^5 with respect to x",
+            completedSteps = stepEntities,
+            matchedKnowledge = kc
+        )
+        assertTrue(prompt.promptText.contains("3x^2 + 1"))
+
+        val rejected = gateway.evaluateIndependentExplanation(
+            problemText = "Differentiate y = (3x^2 + 1)^5 with respect to x",
+            verificationQuestion = prompt.promptText,
+            studentExplanation = "it works",
+            steps = stepEntities,
+            matchedKnowledge = kc
+        )
+        assertFalse(rejected.passed)
+
+        val accepted = gateway.evaluateIndependentExplanation(
+            problemText = "Differentiate y = (3x^2 + 1)^5 with respect to x",
+            verificationQuestion = prompt.promptText,
+            studentExplanation = "We used the chain rule to multiply the outer derivative dy/du by the inner derivative du/dx.",
+            steps = stepEntities,
+            matchedKnowledge = kc
+        )
+        assertTrue(accepted.passed)
+    }
 }

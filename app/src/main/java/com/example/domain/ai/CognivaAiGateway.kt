@@ -64,6 +64,26 @@ data class ClarificationResponse(
     val isSampleGuidance: Boolean
 )
 
+data class ClarificationEvaluation(
+    val passed: Boolean,
+    val feedbackText: String,
+    val verificationStatus: VerificationStatus,
+    val isSampleGuidance: Boolean
+)
+
+data class IndependentPromptResult(
+    val promptText: String,
+    val verificationStatus: VerificationStatus,
+    val isSampleGuidance: Boolean
+)
+
+data class IndependentCheckEvaluation(
+    val passed: Boolean,
+    val feedbackText: String,
+    val verificationStatus: VerificationStatus,
+    val isSampleGuidance: Boolean
+)
+
 /**
  * Governed gateway for all AI-backed capabilities in Cogniva AI.
  */
@@ -84,7 +104,8 @@ interface CognivaAiGateway {
         step: ProblemStepEntity,
         studentResponse: String,
         problemText: String,
-        matchedKnowledge: KnowledgeComponentEntity?
+        matchedKnowledge: KnowledgeComponentEntity?,
+        recentDialogue: List<String> = emptyList()
     ): ReasoningEvaluation
 
     suspend fun generateClarification(
@@ -92,4 +113,27 @@ interface CognivaAiGateway {
         currentStep: ProblemStepEntity,
         matchedKnowledge: KnowledgeComponentEntity?
     ): ClarificationResponse
+
+    suspend fun evaluateClarificationCheck(
+        studentQuestion: String,
+        explanationGiven: String,
+        comprehensionQuestion: String,
+        studentAnswer: String,
+        pausedStep: ProblemStepEntity?,
+        matchedKnowledge: KnowledgeComponentEntity?
+    ): ClarificationEvaluation
+
+    suspend fun generateIndependentVerificationPrompt(
+        problemText: String,
+        completedSteps: List<ProblemStepEntity>,
+        matchedKnowledge: KnowledgeComponentEntity?
+    ): IndependentPromptResult
+
+    suspend fun evaluateIndependentExplanation(
+        problemText: String,
+        verificationQuestion: String,
+        studentExplanation: String,
+        steps: List<ProblemStepEntity>,
+        matchedKnowledge: KnowledgeComponentEntity?
+    ): IndependentCheckEvaluation
 }

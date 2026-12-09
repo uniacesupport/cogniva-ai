@@ -97,7 +97,8 @@ class FirebaseDeclinedAiGateway : CognivaAiGateway {
         step: ProblemStepEntity,
         studentResponse: String,
         problemText: String,
-        matchedKnowledge: KnowledgeComponentEntity?
+        matchedKnowledge: KnowledgeComponentEntity?,
+        recentDialogue: List<String>
     ): ReasoningEvaluation {
         val trimmed = studentResponse.trim()
         val lower = trimmed.lowercase(Locale.ROOT)
@@ -223,6 +224,90 @@ class FirebaseDeclinedAiGateway : CognivaAiGateway {
             knowledgeComponentId = null,
             sourceReference = null,
             verificationStatus = VerificationStatus.UNAVAILABLE,
+            isSampleGuidance = true
+        )
+    }
+
+    override suspend fun evaluateClarificationCheck(
+        studentQuestion: String,
+        explanationGiven: String,
+        comprehensionQuestion: String,
+        studentAnswer: String,
+        pausedStep: ProblemStepEntity?,
+        matchedKnowledge: KnowledgeComponentEntity?
+    ): ClarificationEvaluation {
+        val lower = studentAnswer.lowercase(Locale.ROOT)
+        val keywords = matchedKnowledge?.comprehensionCheckKeyConcept
+            ?.split(" ")
+            ?.filter { it.length > 2 }
+            ?: emptyList()
+        val passed = keywords.any { lower.contains(it.lowercase(Locale.ROOT)) } ||
+            (studentAnswer.trim().length >= 15 &&
+                pausedStep?.expectedKeywords?.split(",")?.any {
+                    it.trim().isNotEmpty() && lower.contains(it.trim().lowercase(Locale.ROOT))
+                } == true)
+
+        val feedback = if (passed) {
+            "[Local Comprehension Check · Live AI Unavailable]\n" +
+                "Your explanation connects well to ${matchedKnowledge?.conceptName ?: pausedStep?.expectedPrinciple ?: "the underlying rule"}."
+        } else {
+            "[Local Comprehension Check · Live AI Unavailable]\n" +
+                "Keep in mind: ${matchedKnowledge?.applicableConditions ?: pausedStep?.expectedPrinciple ?: "verify the rule's conditions before applying it"}."
+        }
+
+        return ClarificationEvaluation(
+            passed = passed,
+            feedbackText = feedback,
+            verificationStatus = if (matchedKnowledge != null) VerificationStatus.VERIFIED else VerificationStatus.UNAVAILABLE,
+            isSampleGuidance = matchedKnowledge == null
+        )
+    }
+
+    override suspend fun generateIndependentVerificationPrompt(
+        problemText: String,
+        completedSteps: List<ProblemStepEntity>,
+        matchedKnowledge: KnowledgeComponentEntity?
+    ): IndependentPromptResult {
+        val concept = matchedKnowledge?.conceptName
+            ?: completedSteps.lastOrNull()?.expectedPrinciple
+            ?: "the core principle"
+        val snippet = problemText.trim().take(120)
+        return IndependentPromptResult(
+            promptText = "[Illustrative Local Guidance · Live AI Unavailable]\n" +
+                "Looking back at \"$snippet\", explain in your own words why $concept applied here and how you verified the final result.",
+            verificationStatus = if (matchedKnowledge != null) VerificationStatus.PARTIALLY_VERIFIED else VerificationStatus.UNAVAILABLE,
+            isSampleGuidance = true
+        )
+    }
+
+    override suspend fun evaluateIndependentExplanation(
+        problemText: String,
+        verificationQuestion: String,
+        studentExplanation: String,
+        steps: List<ProblemStepEntity>,
+        matchedKnowledge: KnowledgeComponentEntity?
+    ): IndependentCheckEvaluation {
+        val lower = studentExplanation.lowercase(Locale.ROOT)
+        val wordCount = studentExplanation.split(Regex("\\s+")).filter { it.isNotBlank() }.size
+        val stepTokens = steps.flatMap { it.expectedKeywords.split(",") }
+            .map { it.trim().lowercase(Locale.ROOT) }
+            .filter { it.length >= 3 }
+        val hitsConcept = stepTokens.any { lower.contains(it) } ||
+            (matchedKnowledge != null && lower.contains(matchedKnowledge.conceptName.lowercase(Locale.ROOT)))
+        val passed = wordCount >= 8 && (hitsConcept || stepTokens.isEmpty())
+
+        val feedback = if (passed) {
+            "[Local Verification · Live AI Unavailable]\n" +
+                "Clear summary connecting ${matchedKnowledge?.conceptName ?: "your steps"} back to the problem."
+        } else {
+            "[Local Verification · Live AI Unavailable]\n" +
+                "Please expand on why ${matchedKnowledge?.conceptName ?: steps.lastOrNull()?.expectedPrinciple ?: "your chosen method"} applies to this specific problem."
+        }
+
+        return IndependentCheckEvaluation(
+            passed = passed,
+            feedbackText = feedback,
+            verificationStatus = if (matchedKnowledge != null) VerificationStatus.PARTIALLY_VERIFIED else VerificationStatus.UNAVAILABLE,
             isSampleGuidance = true
         )
     }

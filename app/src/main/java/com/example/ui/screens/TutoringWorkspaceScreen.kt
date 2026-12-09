@@ -2,17 +2,21 @@ package com.example.ui.screens
 
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -52,10 +56,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.local.entity.DialogueTurnEntity
@@ -141,9 +147,26 @@ fun TutoringWorkspaceScreen(
     var showWhyDialog by remember { mutableStateOf(false) }
     var customWhyQuestion by remember { mutableStateOf("") }
 
-    LaunchedEffect(dialogue.size) {
-        if (dialogue.isNotEmpty()) {
-            listState.animateScrollToItem(dialogue.size - 1)
+    val density = LocalDensity.current
+    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
+    val hasActiveStepCard = currentStep != null &&
+        state != SessionState.SESSION_COMPLETED &&
+        state != SessionState.INPUT_VALIDATION
+    val totalListItems = dialogue.size + if (hasActiveStepCard) 1 else 0
+
+    LaunchedEffect(totalListItems, dialogue.lastOrNull()?.id, isImeVisible) {
+        if (totalListItems > 0) {
+            if (isImeVisible) {
+                delay(120)
+            }
+            listState.animateScrollToItem(totalListItems - 1)
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()
+            if (lastVisible != null && lastVisible.index == totalListItems - 1) {
+                val overflow = (lastVisible.offset + lastVisible.size) - listState.layoutInfo.viewportEndOffset
+                if (overflow > 0) {
+                    listState.animateScrollBy(overflow.toFloat())
+                }
+            }
         }
     }
 
@@ -187,10 +210,11 @@ fun TutoringWorkspaceScreen(
         )
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
     ) {
+        val compactImeLayout = isImeVisible && maxHeight < 340.dp
         Column(
             modifier = Modifier
                 .widthIn(max = 720.dp)
@@ -203,8 +227,11 @@ fun TutoringWorkspaceScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier.padding(
+                        horizontal = 16.dp,
+                        vertical = if (compactImeLayout) 6.dp else 10.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(if (compactImeLayout) 4.dp else 8.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -216,18 +243,20 @@ fun TutoringWorkspaceScreen(
                                 text = session.title,
                                 style = MaterialTheme.typography.titleMedium
                             )
-                            Text(
-                                text = buildString {
-                                    append(session.discipline)
-                                    append(" · ")
-                                    append(session.topic)
-                                    if (!session.course.isNullOrBlank()) {
-                                        append(" · ${session.course}")
-                                    }
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            if (!compactImeLayout) {
+                                Text(
+                                    text = buildString {
+                                        append(session.discipline)
+                                        append(" · ")
+                                        append(session.topic)
+                                        if (!session.course.isNullOrBlank()) {
+                                            append(" · ${session.course}")
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                         VerificationBadge(
                             status = VerificationStatus.entries.firstOrNull {
@@ -243,7 +272,7 @@ fun TutoringWorkspaceScreen(
                         pausedStepIndex = session.pausedStepIndex
                     )
 
-                    if (state != SessionState.INPUT_VALIDATION && state != SessionState.SESSION_COMPLETED && currentStep != null) {
+                    if (!compactImeLayout && state != SessionState.INPUT_VALIDATION && state != SessionState.SESSION_COMPLETED && currentStep != null) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -331,8 +360,8 @@ fun TutoringWorkspaceScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             MathSymbolBar(onInsertSymbol = { sym -> studentInput += sym })
                             Row(

@@ -125,6 +125,19 @@ class FirebaseAiGateway : CognivaAiGateway {
         )
     )
 
+    private val independentPromptSchema = Schema.obj(
+        properties = mapOf(
+            "verificationPrompt" to Schema.string(description = "One problem-specific reflection/verification question asking the student to justify why the method worked for their exact problem or test a variation")
+        )
+    )
+
+    private val checkEvaluationSchema = Schema.obj(
+        properties = mapOf(
+            "passed" to Schema.boolean(description = "True only if the student demonstrated genuine conceptual understanding in their own words"),
+            "feedbackText" to Schema.string(description = "Context-driven, encouraging response addressing the student's exact answer and asking a targeted follow-up if incomplete")
+        )
+    )
+
     private fun createStructuredModel(
         modelName: String,
         level: ThinkingLevel,
@@ -153,6 +166,12 @@ class FirebaseAiGateway : CognivaAiGateway {
 
     private val primaryClarifyModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, clarificationSchema) }
     private val fallbackClarifyModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, clarificationSchema) }
+
+    private val primaryIndepPromptModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, independentPromptSchema) }
+    private val fallbackIndepPromptModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, independentPromptSchema) }
+
+    private val primaryCheckEvalModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, checkEvaluationSchema) }
+    private val fallbackCheckEvalModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, checkEvaluationSchema) }
 
     private fun isTransientAiFailure(e: Exception): Boolean {
         if (e is RequestTimeoutException || e is QuotaExceededException) return true
@@ -382,8 +401,15 @@ class FirebaseAiGateway : CognivaAiGateway {
         step: ProblemStepEntity,
         studentResponse: String,
         problemText: String,
-        matchedKnowledge: KnowledgeComponentEntity?
+        matchedKnowledge: KnowledgeComponentEntity?,
+        recentDialogue: List<String>
     ): ReasoningEvaluation {
+        val dialogueContext = if (recentDialogue.isEmpty()) {
+            "None yet."
+        } else {
+            recentDialogue.takeLast(6).joinToString("\n")
+        }
+
         val prompt = content {
             text(
                 """
@@ -393,14 +419,19 @@ class FirebaseAiGateway : CognivaAiGateway {
                 Expected Principle: ${step.expectedPrinciple}
                 Verified Knowledge Misconception Note: ${matchedKnowledge?.commonMisconceptions ?: "None"}
 
-                Student Response:
+                Recent Dialogue Context:
+                $dialogueContext
+
+                Latest Student Message:
                 $studentResponse
 
                 RULES:
                 - Classify accurately as CORRECT, PARTIALLY_CORRECT, INCORRECT, UNCLEAR, or NO_MEANINGFUL_ATTEMPT.
+                - Respond directly to what the student actually wrote/asked, grounded in this specific problem. Never use generic boilerplate.
                 - Never shame or overwhelm the student.
                 - Only set shouldAdvanceStep = true if the student demonstrated genuine understanding of this step.
-                - If incorrect or partially correct, diagnose the specific misconception and ask a targeted follow-up without giving away the rest of the solution.
+                - If shouldAdvanceStep is false, feedbackText MUST include ONE natural, targeted Socratic follow-up question tailored to the student's message and this specific problem (since nothing else will append a question after your text).
+                - If shouldAdvanceStep is true, affirm specifically what the student reasoned well and keep feedback concise without adding another question (the next step prompt will immediately follow).
                 """.trimIndent()
             )
         }
@@ -512,6 +543,155 @@ class FirebaseAiGateway : CognivaAiGateway {
                     isSampleGuidance = false
                 )
             }
+        }
+    }
+
+    override suspend fun evaluateClarificationCheck(
+        studentQuestion: String,
+        explanationGiven: String,
+        comprehensionQuestion: String,
+        studentAnswer: String,
+        pausedStep: ProblemStepEntity?,
+        matchedKnowledge: KnowledgeComponentEntity?
+    ): ClarificationEvaluation {
+        val prompt = content {
+            text(
+                """
+                The student paused step "${pausedStep?.title ?: "current step"}" to ask: "$studentQuestion"
+                You explained:
+                $explanationGiven
+
+                Then you asked the comprehension check:
+                "$comprehensionQuestion"
+
+                The student answered:
+                "$studentAnswer"
+
+                RULES:
+                - Evaluate whether the student understood the core condition/principle behind that clarification.
+                - Set passed = true only if their answer reflects genuine understanding (not vague or off-topic).
+                - Write concise, context-driven feedback referencing what the student said and connecting back to ${pausedStep?.operationSummary ?: "the paused step"}. Never use canned boilerplate.
+                """.trimIndent()
+            )
+        }
+
+        return try {
+            val rawJson = runWithFallback(primaryCheckEvalModel, fallbackCheckEvalModel) { model ->
+                streamJson(model, prompt)
+            }
+            val json = JSONObject(rawJson)
+            ClarificationEvaluation(
+                passed = json.optBoolean("passed", false),
+                feedbackText = json.getString("feedbackText"),
+                verificationStatus = if (matchedKnowledge != null) VerificationStatus.VERIFIED else VerificationStatus.PARTIALLY_VERIFIED,
+                isSampleGuidance = false
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to evaluate clarification check via Gemini", e)
+            ClarificationEvaluation(
+                passed = false,
+                feedbackText = "Live Gemini comprehension evaluation failed (${e.localizedMessage ?: "error"}). Please retry your answer.",
+                verificationStatus = VerificationStatus.FAILED,
+                isSampleGuidance = false
+            )
+        }
+    }
+
+    override suspend fun generateIndependentVerificationPrompt(
+        problemText: String,
+        completedSteps: List<ProblemStepEntity>,
+        matchedKnowledge: KnowledgeComponentEntity?
+    ): IndependentPromptResult {
+        val stepsSummary = completedSteps.joinToString("\n") {
+            "- Step ${it.stepIndex + 1} (${it.title}): ${it.expectedPrinciple}"
+        }
+        val prompt = content {
+            text(
+                """
+                The university student just completed all guided steps for this specific problem:
+                Problem: $problemText
+                Completed Steps:
+                $stepsSummary
+                Knowledge Concept: ${matchedKnowledge?.conceptName ?: "General reasoning"}
+
+                Write ONE concise, problem-specific independent verification question (Stage 6) asking the student to explain in their own words why this method worked for their exact problem or what would change if a key quantity/assumption shifted. Do NOT give generic boilerplate.
+                """.trimIndent()
+            )
+        }
+
+        return try {
+            val rawJson = runWithFallback(primaryIndepPromptModel, fallbackIndepPromptModel) { model ->
+                streamJson(model, prompt)
+            }
+            val json = JSONObject(rawJson)
+            IndependentPromptResult(
+                promptText = json.getString("verificationPrompt"),
+                verificationStatus = if (matchedKnowledge != null) VerificationStatus.VERIFIED else VerificationStatus.PARTIALLY_VERIFIED,
+                isSampleGuidance = false
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to generate independent verification prompt via Gemini", e)
+            IndependentPromptResult(
+                promptText = "Live Gemini verification prompt generation failed (${e.localizedMessage ?: "error"}). Please describe in your own words how your reasoning solved this specific problem, or retry.",
+                verificationStatus = VerificationStatus.FAILED,
+                isSampleGuidance = false
+            )
+        }
+    }
+
+    override suspend fun evaluateIndependentExplanation(
+        problemText: String,
+        verificationQuestion: String,
+        studentExplanation: String,
+        steps: List<ProblemStepEntity>,
+        matchedKnowledge: KnowledgeComponentEntity?
+    ): IndependentCheckEvaluation {
+        val principles = steps.joinToString("; ") { it.expectedPrinciple }
+        val prompt = content {
+            text(
+                """
+                Evaluate this student's Stage 6 independent explanation for mastery verification.
+                Problem: $problemText
+                Key Principles Covered: $principles
+                Knowledge Concept: ${matchedKnowledge?.conceptName ?: "General"}
+                Verification Question Asked: $verificationQuestion
+
+                Student's Explanation:
+                $studentExplanation
+
+                RULES:
+                - Set passed = true only if the student accurately explained the reasoning behind the solution in their own words (grounded in this problem).
+                - If passed = false, pinpoint what is missing or imprecise and ask a specific follow-up question tailored to their answer and problem.
+                - If passed = true, acknowledge the exact insight they explained well without robotic boilerplate.
+                """.trimIndent()
+            )
+        }
+
+        return try {
+            val rawJson = runWithFallback(primaryCheckEvalModel, fallbackCheckEvalModel) { model ->
+                streamJson(model, prompt)
+            }
+            val json = JSONObject(rawJson)
+            IndependentCheckEvaluation(
+                passed = json.optBoolean("passed", false),
+                feedbackText = json.getString("feedbackText"),
+                verificationStatus = if (matchedKnowledge != null) VerificationStatus.VERIFIED else VerificationStatus.PARTIALLY_VERIFIED,
+                isSampleGuidance = false
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to evaluate independent explanation via Gemini", e)
+            IndependentCheckEvaluation(
+                passed = false,
+                feedbackText = "Live Gemini verification failed (${e.localizedMessage ?: "error"}). Your explanation is preserved — please retry submitting.",
+                verificationStatus = VerificationStatus.FAILED,
+                isSampleGuidance = false
+            )
         }
     }
 

@@ -14,7 +14,6 @@ import com.example.data.local.entity.ProblemStepEntity
 import com.example.data.local.entity.TutoringSessionEntity
 import com.example.data.remote.FirestoreSyncRepository
 import com.example.domain.ai.CognivaAiGateway
-import com.example.domain.engine.SocraticQuestionLibrary
 import com.example.domain.model.AdaptiveRecommendation
 import com.example.domain.model.AttachmentInfo
 import com.example.domain.model.ConceptMasterySummary
@@ -497,14 +496,19 @@ class CognivaRepository(
     ) {
         val firstStep = dao.getStepsForSession(session.id).firstOrNull()
         if (firstStep != null) {
+            val content = if (plan.aiStatus == VerificationStatus.FAILED) {
+                firstStep.promptQuestion
+            } else {
+                "Let's work through this together.\n\n" +
+                    "Given: ${plan.givenSummary}\nRequired: ${plan.requiredSummary}\n\n" +
+                    firstStep.promptQuestion
+            }
             insertAndSyncDialogueTurn(
                 DialogueTurnEntity(
                     sessionId = session.id,
                     role = DialogueRole.TUTOR.name,
                     messageType = DialogueMessageType.SOCRATIC_PROMPT.name,
-                    content = "Let's work through this together.\n\n" +
-                        "Given: ${plan.givenSummary}\nRequired: ${plan.requiredSummary}\n\n" +
-                        "${firstStep.promptQuestion}",
+                    content = content,
                     classification = null,
                     stepIndex = 0,
                     knowledgeComponentId = firstStep.knowledgeComponentId,
@@ -551,6 +555,11 @@ class CognivaRepository(
         val steps = dao.getStepsForSession(sessionId)
         val currentStep = steps.getOrNull(session.currentStepIndex) ?: return
 
+        val recentDialogue = dao.getDialogueForSession(sessionId)
+            .filter { it.role != DialogueRole.SYSTEM_NOTICE.name }
+            .takeLast(6)
+            .map { "${it.role}: ${it.content}" }
+
         insertAndSyncDialogueTurn(
             DialogueTurnEntity(
                 sessionId = sessionId,
@@ -569,8 +578,9 @@ class CognivaRepository(
         val eval = aiGateway.evaluateStudentReasoning(
             step = currentStep,
             studentResponse = trimmed,
-            problemText = session.confirmedProblemText,
-            matchedKnowledge = matchedKc
+            problemText = session.confirmedProblemText.ifBlank { session.rawInputText },
+            matchedKnowledge = matchedKc,
+            recentDialogue = recentDialogue
         )
 
         // Record genuine LearningAttemptEntity if it was a meaningful attempt
@@ -627,14 +637,18 @@ class CognivaRepository(
                     )
                 )
             } else {
-                // Transition to Stage 6: Independent Verification
+                // Transition to Stage 6: Context-driven Independent Verification
                 val updated = session.copy(
                     sessionState = SessionState.INDEPENDENT_CHECK.name,
                     updatedAt = System.currentTimeMillis()
                 )
                 dao.updateSession(updated)
                 syncSessionRemote(updated)
-                val reflectionPrompt = SocraticQuestionLibrary.selectForState(SessionState.INDEPENDENT_CHECK)
+                val promptResult = aiGateway.generateIndependentVerificationPrompt(
+                    problemText = session.confirmedProblemText.ifBlank { session.rawInputText },
+                    completedSteps = steps,
+                    matchedKnowledge = matchedKc
+                )
                 insertAndSyncDialogueTurn(
                     DialogueTurnEntity(
                         sessionId = sessionId,
@@ -642,13 +656,16 @@ class CognivaRepository(
                         messageType = DialogueMessageType.INDEPENDENT_VERIFICATION.name,
                         content = "${eval.feedbackText}\n\n" +
                             "Stage 6 · Independent Verification:\n" +
-                            "Before we mark this problem mastered, please demonstrate your understanding independently:\n" +
-                            "${reflectionPrompt.question}",
+                            promptResult.promptText,
                         classification = eval.classification.name,
                         stepIndex = currentStep.stepIndex,
                         knowledgeComponentId = currentStep.knowledgeComponentId,
-                        verificationStatus = eval.verificationStatus.name,
-                        isSampleGuidance = eval.isSampleGuidance
+                        verificationStatus = if (promptResult.verificationStatus == VerificationStatus.FAILED) {
+                            VerificationStatus.FAILED.name
+                        } else {
+                            eval.verificationStatus.name
+                        },
+                        isSampleGuidance = eval.isSampleGuidance || promptResult.isSampleGuidance
                     )
                 )
             }
@@ -664,13 +681,12 @@ class CognivaRepository(
             )
             dao.updateSession(updated)
             syncSessionRemote(updated)
-            val followUpPrompt = SocraticQuestionLibrary.selectForState(nextState, eval.classification)
             insertAndSyncDialogueTurn(
                 DialogueTurnEntity(
                     sessionId = sessionId,
                     role = DialogueRole.TUTOR.name,
                     messageType = DialogueMessageType.EVALUATION_FEEDBACK.name,
-                    content = "${eval.feedbackText}\n\n${followUpPrompt.question}",
+                    content = eval.feedbackText,
                     classification = eval.classification.name,
                     stepIndex = currentStep.stepIndex,
                     knowledgeComponentId = currentStep.knowledgeComponentId,
@@ -776,22 +792,44 @@ class CognivaRepository(
 
         val openClarification = dao.getOpenClarification(session.id)
         val kc = openClarification?.knowledgeComponentId?.let { dao.getKnowledgeComponentById(it) }
-        val lower = responseText.lowercase(Locale.ROOT)
-        val checkKeywords = kc?.comprehensionCheckKeyConcept?.split(" ")?.filter { it.length > 2 } ?: emptyList()
-        val passed = checkKeywords.any { lower.contains(it) } || responseText.length >= 15
+        val resumedStepIdx = session.pausedStepIndex ?: session.currentStepIndex
+        val steps = dao.getStepsForSession(session.id)
+        val resumedStep = steps.getOrNull(resumedStepIdx)
+
+        val checkEval = aiGateway.evaluateClarificationCheck(
+            studentQuestion = openClarification?.studentQuestion.orEmpty(),
+            explanationGiven = openClarification?.explanationText.orEmpty(),
+            comprehensionQuestion = openClarification?.comprehensionQuestion.orEmpty(),
+            studentAnswer = responseText,
+            pausedStep = resumedStep,
+            matchedKnowledge = kc
+        )
+
+        if (checkEval.verificationStatus == VerificationStatus.FAILED) {
+            insertAndSyncDialogueTurn(
+                DialogueTurnEntity(
+                    sessionId = session.id,
+                    role = DialogueRole.TUTOR.name,
+                    messageType = DialogueMessageType.CLARIFICATION_EXPLANATION.name,
+                    content = checkEval.feedbackText,
+                    classification = ResponseClassification.UNCLEAR.name,
+                    stepIndex = resumedStepIdx,
+                    knowledgeComponentId = resumedStep?.knowledgeComponentId,
+                    verificationStatus = VerificationStatus.FAILED.name,
+                    isSampleGuidance = false
+                )
+            )
+            return
+        }
 
         if (openClarification != null) {
             dao.updateClarificationEvent(
                 openClarification.copy(
-                    comprehensionPassed = passed,
+                    comprehensionPassed = checkEval.passed,
                     resolved = true
                 )
             )
         }
-
-        val resumedStepIdx = session.pausedStepIndex ?: session.currentStepIndex
-        val steps = dao.getStepsForSession(session.id)
-        val resumedStep = steps.getOrNull(resumedStepIdx)
 
         val updatedSession = session.copy(
             sessionState = SessionState.WAITING_FOR_STUDENT.name,
@@ -804,13 +842,11 @@ class CognivaRepository(
         syncSessionRemote(updatedSession)
 
         val resumeMsg = buildString {
-            if (passed) {
-                append("Exactly right — great conceptual check! ")
-            } else {
-                append("Good effort thinking through that. Keep in mind: ${kc?.applicableConditions ?: "the underlying principle must hold at every step."} ")
+            append(checkEval.feedbackText)
+            if (resumedStep != null) {
+                append("\n\nReturning to Step ${resumedStepIdx + 1} (${resumedStep.title}):\n")
+                append(resumedStep.promptQuestion)
             }
-            append("\n\nReturning directly to where we paused (Step ${resumedStepIdx + 1}):\n")
-            append(resumedStep?.promptQuestion ?: "Continue with your reasoning on this step.")
         }
 
         insertAndSyncDialogueTurn(
@@ -819,11 +855,11 @@ class CognivaRepository(
                 role = DialogueRole.TUTOR.name,
                 messageType = DialogueMessageType.SOCRATIC_PROMPT.name,
                 content = resumeMsg,
-                classification = if (passed) ResponseClassification.CORRECT.name else ResponseClassification.PARTIALLY_CORRECT.name,
+                classification = if (checkEval.passed) ResponseClassification.CORRECT.name else ResponseClassification.PARTIALLY_CORRECT.name,
                 stepIndex = resumedStepIdx,
                 knowledgeComponentId = resumedStep?.knowledgeComponentId,
-                verificationStatus = if (kc != null) VerificationStatus.VERIFIED.name else VerificationStatus.UNAVAILABLE.name,
-                isSampleGuidance = kc == null
+                verificationStatus = checkEval.verificationStatus.name,
+                isSampleGuidance = checkEval.isSampleGuidance
             )
         )
     }
@@ -832,6 +868,12 @@ class CognivaRepository(
         session: TutoringSessionEntity,
         responseText: String
     ) {
+        val lastVerificationQuestion = dao.getDialogueForSession(session.id)
+            .lastOrNull {
+                it.role == DialogueRole.TUTOR.name &&
+                    it.messageType == DialogueMessageType.INDEPENDENT_VERIFICATION.name
+            }?.content.orEmpty()
+
         insertAndSyncDialogueTurn(
             DialogueTurnEntity(
                 sessionId = session.id,
@@ -846,27 +888,33 @@ class CognivaRepository(
             )
         )
 
-        val wordCount = responseText.split(Regex("\\s+")).filter { it.isNotBlank() }.size
-        val verifiedExplanation = wordCount >= 6
+        val steps = dao.getStepsForSession(session.id)
+        val kc = session.activeKnowledgeComponentId?.let { dao.getKnowledgeComponentById(it) }
+        val checkEval = aiGateway.evaluateIndependentExplanation(
+            problemText = session.confirmedProblemText.ifBlank { session.rawInputText },
+            verificationQuestion = lastVerificationQuestion,
+            studentExplanation = responseText,
+            steps = steps,
+            matchedKnowledge = kc
+        )
 
-        if (!verifiedExplanation) {
+        if (!checkEval.passed) {
             insertAndSyncDialogueTurn(
                 DialogueTurnEntity(
                     sessionId = session.id,
                     role = DialogueRole.TUTOR.name,
                     messageType = DialogueMessageType.INDEPENDENT_VERIFICATION.name,
-                    content = "Please share a fuller explanation in your own words (at least a full sentence explaining why the method worked) so we can verify true understanding.",
-                    classification = ResponseClassification.UNCLEAR.name,
+                    content = checkEval.feedbackText,
+                    classification = ResponseClassification.PARTIALLY_CORRECT.name,
                     stepIndex = session.currentStepIndex,
                     knowledgeComponentId = session.activeKnowledgeComponentId,
-                    verificationStatus = VerificationStatus.PARTIALLY_VERIFIED.name,
-                    isSampleGuidance = true
+                    verificationStatus = checkEval.verificationStatus.name,
+                    isSampleGuidance = checkEval.isSampleGuidance
                 )
             )
             return
         }
 
-        val steps = dao.getStepsForSession(session.id)
         val allIndependent = steps.all { it.hintsUsedForStep == 0 } && session.hintsUsedCount == 0
 
         val updatedSession = session.copy(
@@ -877,7 +925,6 @@ class CognivaRepository(
         dao.updateSession(updatedSession)
         syncSessionRemote(updatedSession)
 
-        val kc = session.activeKnowledgeComponentId?.let { dao.getKnowledgeComponentById(it) }
         insertAndSyncLearningAttempt(
             LearningAttemptEntity(
                 sessionId = session.id,
@@ -905,13 +952,12 @@ class CognivaRepository(
                 sessionId = session.id,
                 role = DialogueRole.TUTOR.name,
                 messageType = DialogueMessageType.INDEPENDENT_VERIFICATION.name,
-                content = "Session Complete · $completionLabel.\n\n" +
-                    "Well reasoned! Your explanation and step-by-step work have been logged to your learning analytics.",
+                content = "${checkEval.feedbackText}\n\nSession Complete · $completionLabel",
                 classification = ResponseClassification.CORRECT.name,
                 stepIndex = session.currentStepIndex,
                 knowledgeComponentId = session.activeKnowledgeComponentId,
-                verificationStatus = VerificationStatus.VERIFIED.name,
-                isSampleGuidance = false
+                verificationStatus = checkEval.verificationStatus.name,
+                isSampleGuidance = checkEval.isSampleGuidance
             )
         )
     }
