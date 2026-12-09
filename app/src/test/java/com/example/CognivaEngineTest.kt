@@ -3,6 +3,7 @@ package com.example
 import com.example.data.local.entity.KnowledgeComponentEntity
 import com.example.data.local.entity.LearningAttemptEntity
 import com.example.data.local.entity.ProblemStepEntity
+import com.example.domain.ai.DrillType
 import com.example.domain.ai.FirebaseDeclinedAiGateway
 import com.example.domain.model.AttachmentInfo
 import com.example.domain.model.Discipline
@@ -392,5 +393,29 @@ class CognivaEngineTest {
         assertEquals(VerificationStatus.UNAVAILABLE, result.status)
         assertTrue(result.problemText.isBlank())
         assertTrue(result.errorMessage?.isNotBlank() == true)
+    }
+
+    @Test
+    fun `zero mock active recall drills report unavailable without fabricating fake questions`() = runBlocking {
+        val result = gateway.generateDrillQuestion(
+            drillType = DrillType.SPOT_THE_ERROR,
+            targetMisconception = "Treating resultant as hypotenuse",
+            matchedKnowledge = sampleVectorKc(),
+            discipline = Discipline.PHYSICS
+        )
+        assertFalse(result.success)
+        assertEquals(VerificationStatus.UNAVAILABLE, result.verificationStatus)
+        assertTrue(result.errorMessage?.contains("prohibited") == true || result.errorMessage?.contains("requires live Gemini AI") == true)
+        assertTrue(result.options.isEmpty())
+
+        val eval = gateway.evaluateDrillAnswer(
+            drill = result,
+            studentResponse = "Line 2 is wrong",
+            selectedOptionId = null,
+            matchedKnowledge = sampleVectorKc()
+        )
+        assertFalse(eval.isCorrect)
+        assertEquals(VerificationStatus.UNAVAILABLE, eval.verificationStatus)
+        assertTrue(eval.feedbackText.contains("never simulated or fabricated"))
     }
 }

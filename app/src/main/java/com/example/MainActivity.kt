@@ -60,11 +60,13 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.data.preferences.AppPreferences
 import com.example.data.preferences.AppThemeMode
+import com.example.domain.ai.DrillType
 import com.example.domain.model.Discipline
 import com.example.domain.model.SessionState
 import com.example.firebase.AuthScreen
 import com.example.firebase.configureAppCheck
 import com.example.firebase.signOutUser
+import com.example.ui.screens.ActiveRecallDrillOverlay
 import com.example.ui.screens.KnowledgeBaseScreen
 import com.example.ui.screens.ProblemCaptureOverlay
 import com.example.ui.screens.ProfileScreen
@@ -252,6 +254,7 @@ fun CognivaAppRoot(
     val photoCaptureState by viewModel.photoCaptureState.collectAsStateWithLifecycle()
     val isExtractingKnowledge by viewModel.isExtractingKnowledge.collectAsStateWithLifecycle()
     val isGeneratingSimilar by viewModel.isGeneratingSimilar.collectAsStateWithLifecycle()
+    val drillState by viewModel.drillState.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -498,6 +501,16 @@ fun CognivaAppRoot(
                                         faculty = kc.faculty ?: userProfile.faculty.takeIf { it.isNotBlank() },
                                         onCreated = { navigateToTab(CognivaRoutes.TUTOR) }
                                     )
+                                },
+                                onStartConceptDrill = { kc ->
+                                    val disc = Discipline.entries.firstOrNull {
+                                        it.label.equals(kc.discipline, ignoreCase = true)
+                                    }
+                                    viewModel.startDrill(
+                                        drillType = DrillType.ACTIVE_RECALL,
+                                        knowledgeComponentId = kc.id,
+                                        discipline = disc
+                                    )
                                 }
                             )
                         }
@@ -522,6 +535,18 @@ fun CognivaAppRoot(
                                         faculty = userProfile.faculty.takeIf { it.isNotBlank() },
                                         course = null,
                                         onCreated = { navigateToTab(CognivaRoutes.TUTOR) }
+                                    )
+                                },
+                                onStartMistakeDrill = { misconception ->
+                                    viewModel.startDrill(
+                                        drillType = DrillType.SPOT_THE_ERROR,
+                                        targetMisconception = misconception
+                                    )
+                                },
+                                onStartConceptDrill = { kcId ->
+                                    viewModel.startDrill(
+                                        drillType = DrillType.ACTIVE_RECALL,
+                                        knowledgeComponentId = kcId
                                     )
                                 }
                             )
@@ -607,5 +632,26 @@ fun CognivaAppRoot(
                 }
             )
         }
+
+        ActiveRecallDrillOverlay(
+            drillState = drillState,
+            onDismiss = { viewModel.dismissDrill() },
+            onSelectOption = { optId -> viewModel.selectDrillOption(optId) },
+            onUpdateExplanation = { text -> viewModel.updateDrillExplanation(text) },
+            onSubmitAnswer = { viewModel.submitDrillAnswer() },
+            onNextDrill = { viewModel.nextDrillQuestion() },
+            onLaunchFullSession = { prompt ->
+                viewModel.dismissDrill()
+                viewModel.startNewSession(
+                    context = context,
+                    problemText = prompt,
+                    selectedDiscipline = null,
+                    university = userProfile.university.takeIf { it.isNotBlank() },
+                    faculty = userProfile.faculty.takeIf { it.isNotBlank() },
+                    course = null,
+                    onCreated = { navigateToTab(CognivaRoutes.TUTOR) }
+                )
+            }
+        )
     }
 }

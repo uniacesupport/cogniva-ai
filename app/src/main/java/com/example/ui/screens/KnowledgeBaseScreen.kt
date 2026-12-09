@@ -123,6 +123,7 @@ fun KnowledgeBaseScreen(
     onDeleteConcept: (String) -> Unit,
     onPracticeConcept: (KnowledgeComponentEntity) -> Unit,
     onTryTransferConcept: (KnowledgeComponentEntity) -> Unit = {},
+    onStartConceptDrill: (KnowledgeComponentEntity) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -166,6 +167,11 @@ fun KnowledgeBaseScreen(
                 val target = inspectedKc!!
                 inspectedKc = null
                 onTryTransferConcept(target)
+            },
+            onStartDrill = {
+                val target = inspectedKc!!
+                inspectedKc = null
+                onStartConceptDrill(target)
             }
         )
     }
@@ -498,7 +504,8 @@ private fun KnowledgeDetailDialog(
     onDismiss: () -> Unit,
     onDelete: () -> Unit,
     onPractice: () -> Unit,
-    onTryTransfer: () -> Unit
+    onTryTransfer: () -> Unit,
+    onStartDrill: () -> Unit
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -548,6 +555,19 @@ private fun KnowledgeDetailDialog(
                 DetailSection("Source", kc.sourceReference)
 
                 if (aiAvailable) {
+                    Button(
+                        onClick = onStartDrill,
+                        enabled = !isGeneratingSimilar,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("kb_recall_drill_button")
+                    ) {
+                        Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Start Active Recall Drill")
+                    }
+
                     OutlinedButton(
                         onClick = onTryTransfer,
                         enabled = !isGeneratingSimilar,

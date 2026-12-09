@@ -221,6 +221,37 @@ class FirebaseAiGateway : CognivaAiGateway {
         )
     )
 
+    private val drillQuestionSchema = Schema.obj(
+        properties = mapOf(
+            "title" to Schema.string(description = "Short, engaging drill challenge title"),
+            "scenarioSnippet" to Schema.string(description = "1 to 3 lines of student working or problem context. If SPOT_THE_ERROR, present an actual flawed solution attempt containing a subtle misconception. If ACTIVE_RECALL or CONDITIONS, state the theorem or context"),
+            "questionPrompt" to Schema.string(description = "Clear, focused drill question asking the student to spot the error, evaluate a condition, or recall the principle"),
+            "options" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "label" to Schema.string(description = "Choice label representing a diagnosis or answer"),
+                        "isCorrect" to Schema.boolean(description = "True if this choice represents sound conceptual understanding"),
+                        "explanation" to Schema.string(description = "1-sentence explanation of why this choice is correct or flawed")
+                    )
+                ),
+                description = "3 to 4 multiple-choice options with exactly 1 correct option"
+            ),
+            "expectedExplanationKeywords" to Schema.string(description = "Comma-separated key conceptual terms expected in a written answer"),
+            "underlyingPrinciple" to Schema.string(description = "The governing theorem, rule, or boundary condition"),
+            "fullExplanation" to Schema.string(description = "Complete explanation of the error or principle for post-drill review")
+        )
+    )
+
+    private val drillEvaluationSchema = Schema.obj(
+        properties = mapOf(
+            "isCorrect" to Schema.boolean(description = "True only if student correctly spotted the error / recalled the principle"),
+            "feedbackText" to Schema.string(description = "Encouraging, rigorous Socratic feedback explaining what was right or where the reasoning fell short, citing the governing principle"),
+            "diagnosedMisconception" to Schema.string(description = "Specific misconception name if incorrect, or empty string if none", nullable = true),
+            "underlyingPrinciple" to Schema.string(description = "The underlying rule or theorem tested")
+        ),
+        optionalProperties = listOf("diagnosedMisconception")
+    )
+
     private fun createStructuredModel(
         modelName: String,
         level: ThinkingLevel,
@@ -267,6 +298,12 @@ class FirebaseAiGateway : CognivaAiGateway {
 
     private val primarySimilarModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, similarProblemSchema) }
     private val fallbackSimilarModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, similarProblemSchema) }
+
+    private val primaryDrillModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, drillQuestionSchema, maxTokens = 4096) }
+    private val fallbackDrillModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, drillQuestionSchema, maxTokens = 4096) }
+
+    private val primaryDrillEvalModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, drillEvaluationSchema) }
+    private val fallbackDrillEvalModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, drillEvaluationSchema) }
 
     private fun isTransientAiFailure(e: Exception): Boolean {
         if (e is RequestTimeoutException || e is QuotaExceededException) return true
@@ -719,6 +756,223 @@ class FirebaseAiGateway : CognivaAiGateway {
                 success = false,
                 status = VerificationStatus.FAILED,
                 errorMessage = e.localizedMessage ?: "Failed to generate transfer practice problem."
+            )
+        }
+    }
+
+    override suspend fun generateDrillQuestion(
+        drillType: DrillType,
+        targetMisconception: String?,
+        matchedKnowledge: KnowledgeComponentEntity?,
+        discipline: Discipline,
+        recentMistakes: List<String>
+    ): DrillQuestion {
+        val concept = matchedKnowledge?.conceptName ?: "Core ${discipline.label} Problem Solving"
+        val formula = matchedKnowledge?.formula?.takeIf { it != "N/A" } ?: ""
+        val misconceptions = listOfNotNull(targetMisconception, matchedKnowledge?.commonMisconceptions)
+            .plus(recentMistakes)
+            .filter { it.isNotBlank() }
+            .distinct()
+            .joinToString("; ")
+
+        val prompt = content {
+            text(
+                """
+                You are Cogniva AI, an expert Socratic university tutor in ${discipline.label}.
+                Generate a rapid 2-minute diagnostic academic drill for the student.
+
+                DRILL SPECIFICATION:
+                - Drill Type: ${drillType.name} (${drillType.label})
+                - Discipline: ${discipline.label}
+                - Concept: $concept
+                ${if (formula.isNotBlank()) "- Governing Formula/Principle: $formula" else ""}
+                ${if (misconceptions.isNotBlank()) "- Target Known Misconceptions / Pitfalls: $misconceptions" else ""}
+
+                OBJECTIVE BY DRILL TYPE:
+                1. If SPOT_THE_ERROR:
+                   - In 'scenarioSnippet', write a 2 to 4 line student working snippet solving an academic problem, where exactly ONE line contains a realistic, subtle error reflecting the target misconception (e.g. treated resultant as hypotenuse, missed inner derivative du/dx in chain rule, negative sign error, Celsius vs Kelvin, canceled non-factors).
+                   - In 'questionPrompt', ask the student to diagnose what went wrong and which step is flawed.
+                   - Provide 3-4 options: exactly 1 must correctly spot the flawed step and explain the error; the others should be plausible distractors.
+                2. If ACTIVE_RECALL:
+                   - In 'scenarioSnippet', provide a brief real-world or theoretical scenario requiring this concept.
+                   - In 'questionPrompt', ask a sharp conceptual question testing why the principle applies or predicting an outcome.
+                   - Provide 3-4 options with exactly 1 correct option.
+                3. If CONCEPT_CONDITION:
+                   - In 'scenarioSnippet', state an application of the theorem/formula.
+                   - In 'questionPrompt', test the exact validity conditions, domain boundaries, or assumptions (e.g., constant acceleration, non-zero denominator, isolated system, continuity).
+                   - Provide 3-4 options with exactly 1 correct option.
+
+                RULES:
+                - Use clear, professional academic language appropriate for university STEM.
+                - Format equations clearly with standard characters (e.g., x^2, θ, √, ∫, Δ, dy/dx). Do NOT use raw LaTeX dollar sign fences.
+                - Ensure exactly ONE option has isCorrect = true.
+                """.trimIndent()
+            )
+        }
+
+        return try {
+            val rawJson = runWithFallback(primaryDrillModel, fallbackDrillModel) { model ->
+                streamJson(model, prompt)
+            }
+            val json = JSONObject(rawJson)
+            val title = json.optString("title", "${drillType.label} · $concept")
+            val scenario = json.optString("scenarioSnippet", "")
+            val questionPrompt = json.optString("questionPrompt", "Analyze the reasoning above:")
+            val optionsJson = json.optJSONArray("options")
+            val optionsList = mutableListOf<DrillOption>()
+            var correctId: String? = null
+            if (optionsJson != null) {
+                for (i in 0 until optionsJson.length()) {
+                    val optObj = optionsJson.getJSONObject(i)
+                    val optId = "opt_$i"
+                    val isCorrect = optObj.optBoolean("isCorrect", false)
+                    val label = optObj.optString("label", "")
+                    val explanation = optObj.optString("explanation", "")
+                    if (isCorrect && correctId == null) {
+                        correctId = optId
+                    }
+                    optionsList.add(
+                        DrillOption(
+                            id = optId,
+                            label = label,
+                            isCorrect = isCorrect,
+                            explanation = explanation
+                        )
+                    )
+                }
+            }
+            if (optionsList.none { it.isCorrect } && optionsList.isNotEmpty()) {
+                val first = optionsList[0]
+                optionsList[0] = first.copy(isCorrect = true)
+                correctId = optionsList[0].id
+            }
+
+            DrillQuestion(
+                id = "drill_${System.currentTimeMillis()}_${(1000..9999).random()}",
+                drillType = drillType,
+                discipline = discipline,
+                conceptName = concept,
+                knowledgeComponentId = matchedKnowledge?.id,
+                targetedMisconception = targetMisconception ?: matchedKnowledge?.commonMisconceptions,
+                title = title,
+                scenarioSnippet = scenario,
+                questionPrompt = questionPrompt,
+                options = optionsList,
+                correctOptionId = correctId,
+                expectedExplanationKeywords = json.optString("expectedExplanationKeywords", concept),
+                underlyingPrinciple = json.optString("underlyingPrinciple", matchedKnowledge?.conceptualExplanation ?: concept),
+                fullExplanation = json.optString("fullExplanation", matchedKnowledge?.workedExample ?: ""),
+                verificationStatus = VerificationStatus.VERIFIED
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to generate drill question via Gemini", e)
+            DrillQuestion(
+                id = "drill_err_${System.currentTimeMillis()}",
+                success = false,
+                drillType = drillType,
+                discipline = discipline,
+                conceptName = concept,
+                knowledgeComponentId = matchedKnowledge?.id,
+                targetedMisconception = targetMisconception,
+                title = "Drill Unavailable",
+                scenarioSnippet = "",
+                questionPrompt = "Gemini AI Logic was temporarily unable to generate this drill: ${e.localizedMessage ?: "Network or quota limit"}. Please retry or select another topic.",
+                options = emptyList(),
+                correctOptionId = null,
+                expectedExplanationKeywords = "",
+                underlyingPrinciple = "",
+                fullExplanation = "",
+                verificationStatus = VerificationStatus.FAILED,
+                errorMessage = e.localizedMessage ?: "Drill generation failed."
+            )
+        }
+    }
+
+    override suspend fun evaluateDrillAnswer(
+        drill: DrillQuestion,
+        studentResponse: String,
+        selectedOptionId: String?,
+        matchedKnowledge: KnowledgeComponentEntity?
+    ): DrillEvaluationResult {
+        val selectedOpt = drill.options.firstOrNull { it.id == selectedOptionId }
+        val trimmedResp = studentResponse.trim()
+
+        if (selectedOpt != null && trimmedResp.isBlank()) {
+            return DrillEvaluationResult(
+                isCorrect = selectedOpt.isCorrect,
+                feedbackText = if (selectedOpt.isCorrect) {
+                    "Correct! ${selectedOpt.explanation.ifBlank { "You accurately identified the key principle: ${drill.underlyingPrinciple}." }}"
+                } else {
+                    "Not quite. ${selectedOpt.explanation.ifBlank { "Remember: ${drill.underlyingPrinciple}." }}"
+                },
+                diagnosedMisconception = if (!selectedOpt.isCorrect) drill.targetedMisconception ?: "Misconception in selected option" else null,
+                underlyingPrinciple = drill.underlyingPrinciple,
+                verificationStatus = VerificationStatus.VERIFIED,
+                isSampleGuidance = false
+            )
+        }
+
+        val prompt = content {
+            text(
+                """
+                You are Cogniva AI evaluating a student's answer to a diagnostic university drill.
+
+                DRILL CONTEXT:
+                - Concept: ${drill.conceptName} (${drill.discipline.label})
+                - Drill Type: ${drill.drillType.label}
+                - Scenario: ${drill.scenarioSnippet}
+                - Question: ${drill.questionPrompt}
+                - Underlying Principle: ${drill.underlyingPrinciple}
+                - Expected Keywords: ${drill.expectedExplanationKeywords}
+                ${selectedOpt?.let { "- Student Selected Option: '${it.label}' (Is Option Correct: ${it.isCorrect})" } ?: ""}
+                - Student Written Response: "$trimmedResp"
+
+                EVALUATION CRITERIA:
+                - Check whether the student's reasoning correctly pinpoints the error / answers the question.
+                - If correct: validate their insight and reinforce the governing principle (${drill.underlyingPrinciple}).
+                - If incorrect: diagnose specifically what misconception was applied and explain the correction without shame.
+                - Set isCorrect = true only if the student demonstrated genuine understanding.
+                """.trimIndent()
+            )
+        }
+
+        return try {
+            val rawJson = runWithFallback(primaryDrillEvalModel, fallbackDrillEvalModel) { model ->
+                streamJson(model, prompt)
+            }
+            val json = JSONObject(rawJson)
+            val isCorrect = json.optBoolean("isCorrect", selectedOpt?.isCorrect ?: false)
+            val feedback = json.optString("feedbackText", "")
+            val diag = json.optString("diagnosedMisconception", "").takeIf { it.isNotBlank() }
+            DrillEvaluationResult(
+                isCorrect = isCorrect,
+                feedbackText = feedback.ifBlank {
+                    if (isCorrect) "Strong analysis! Your explanation aligns with ${drill.underlyingPrinciple}."
+                    else "Notice the governing principle: ${drill.underlyingPrinciple}."
+                },
+                diagnosedMisconception = diag ?: if (!isCorrect) drill.targetedMisconception else null,
+                underlyingPrinciple = json.optString("underlyingPrinciple", drill.underlyingPrinciple),
+                verificationStatus = VerificationStatus.VERIFIED,
+                isSampleGuidance = false
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to evaluate drill answer via Gemini", e)
+            val fallbackCorrect = selectedOpt?.isCorrect ?: false
+            DrillEvaluationResult(
+                isCorrect = fallbackCorrect,
+                feedbackText = if (fallbackCorrect) {
+                    "Your choice was correct! (${drill.underlyingPrinciple})"
+                } else {
+                    "Evaluation notice: Gemini AI was temporarily unavailable. Check the underlying principle: ${drill.underlyingPrinciple}."
+                },
+                diagnosedMisconception = if (!fallbackCorrect) drill.targetedMisconception else null,
+                underlyingPrinciple = drill.underlyingPrinciple,
+                verificationStatus = VerificationStatus.PARTIALLY_VERIFIED,
+                isSampleGuidance = true
             )
         }
     }

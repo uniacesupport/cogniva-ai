@@ -872,4 +872,35 @@ class FirebaseDeclinedAiGateway : CognivaAiGateway {
         status = VerificationStatus.UNAVAILABLE,
         errorMessage = "Generating fresh transfer practice problems requires live Gemini AI (declined during setup)."
     )
+
+    override suspend fun generateDrillQuestion(
+        drillType: DrillType,
+        targetMisconception: String?,
+        matchedKnowledge: KnowledgeComponentEntity?,
+        discipline: Discipline,
+        recentMistakes: List<String>
+    ): DrillQuestion = DrillQuestion(
+        success = false,
+        drillType = drillType,
+        discipline = discipline,
+        conceptName = matchedKnowledge?.conceptName ?: "",
+        knowledgeComponentId = matchedKnowledge?.id,
+        targetedMisconception = targetMisconception,
+        verificationStatus = VerificationStatus.UNAVAILABLE,
+        errorMessage = "Generating dynamic Active Recall and Spot-the-Error drills requires live Gemini AI (declined during setup). Under Cogniva's ZeroMock Policy, static questions or simulated grading are never fabricated."
+    )
+
+    override suspend fun evaluateDrillAnswer(
+        drill: DrillQuestion,
+        studentResponse: String,
+        selectedOptionId: String?,
+        matchedKnowledge: KnowledgeComponentEntity?
+    ): DrillEvaluationResult = DrillEvaluationResult(
+        isCorrect = false,
+        feedbackText = "Live AI evaluation requires Firebase AI Logic (declined during setup). Under Cogniva's ZeroMock Policy, grading is never simulated or fabricated.",
+        diagnosedMisconception = null,
+        underlyingPrinciple = drill.underlyingPrinciple,
+        verificationStatus = VerificationStatus.UNAVAILABLE,
+        isSampleGuidance = false
+    )
 }

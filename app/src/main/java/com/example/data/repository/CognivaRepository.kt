@@ -15,6 +15,9 @@ import com.example.data.remote.FirestoreSyncRepository
 import com.example.data.remote.RemoteUserProfile
 import com.example.domain.ai.AttachmentExtractionResult
 import com.example.domain.ai.CognivaAiGateway
+import com.example.domain.ai.DrillEvaluationResult
+import com.example.domain.ai.DrillQuestion
+import com.example.domain.ai.DrillType
 import com.example.domain.ai.SimilarProblemResult
 import com.example.domain.ai.StepChoicesResult
 import com.example.domain.ai.SynthesizedKnowledgeResult
@@ -1599,5 +1602,162 @@ class CognivaRepository(
         }
 
         return recs
+    }
+
+    suspend fun generateDrill(
+        drillType: DrillType,
+        targetMisconception: String? = null,
+        knowledgeComponentId: String? = null,
+        discipline: Discipline? = null
+    ): DrillQuestion {
+        val allKcs = dao.getAllKnowledgeComponents()
+        val matchedKc = if (knowledgeComponentId != null) {
+            allKcs.firstOrNull { it.id == knowledgeComponentId }
+        } else {
+            null
+        }
+        val resolvedDiscipline = discipline
+            ?: matchedKc?.discipline?.let { discLabel ->
+                Discipline.entries.firstOrNull { it.label.equals(discLabel, ignoreCase = true) }
+            }
+            ?: Discipline.MATHEMATICS
+
+        val recentAttempts = dao.getAllLearningAttempts()
+        val recentMistakes = recentAttempts
+            .filter { !it.isCorrect && !it.misconceptionTag.isNullOrBlank() }
+            .mapNotNull { it.misconceptionTag }
+            .distinct()
+            .take(5)
+
+        val targetMis = targetMisconception
+            ?: recentAttempts.lastOrNull { !it.isCorrect && !it.misconceptionTag.isNullOrBlank() }?.misconceptionTag
+            ?: matchedKc?.commonMisconceptions
+
+        return aiGateway.generateDrillQuestion(
+            drillType = drillType,
+            targetMisconception = targetMis,
+            matchedKnowledge = matchedKc,
+            discipline = resolvedDiscipline,
+            recentMistakes = recentMistakes
+        )
+    }
+
+    suspend fun evaluateDrill(
+        drill: DrillQuestion,
+        studentResponse: String,
+        selectedOptionId: String?
+    ): DrillEvaluationResult {
+        val matchedKc = drill.knowledgeComponentId?.let { id ->
+            dao.getAllKnowledgeComponents().firstOrNull { it.id == id }
+        }
+        return aiGateway.evaluateDrillAnswer(
+            drill = drill,
+            studentResponse = studentResponse,
+            selectedOptionId = selectedOptionId,
+            matchedKnowledge = matchedKc
+        )
+    }
+
+    suspend fun recordDrillAttempt(
+        drill: DrillQuestion,
+        studentResponse: String,
+        selectedOptionId: String?,
+        evaluation: DrillEvaluationResult
+    ): Long {
+        val sessionId = "session_drill_${System.currentTimeMillis()}_${(1000..9999).random()}"
+        val session = TutoringSessionEntity(
+            id = sessionId,
+            title = "Drill · ${drill.title.take(120)}",
+            rawInputText = drill.scenarioSnippet.ifBlank { drill.questionPrompt },
+            confirmedProblemText = drill.questionPrompt,
+            givenSummary = drill.scenarioSnippet,
+            requiredSummary = drill.underlyingPrinciple,
+            missingInfoNotes = "",
+            attachmentUri = null,
+            attachmentFileName = null,
+            attachmentMimeType = null,
+            attachmentPageCount = 0,
+            discipline = drill.discipline.label,
+            university = null,
+            faculty = null,
+            course = null,
+            topic = drill.conceptName,
+            subtopic = drill.drillType.label,
+            activeKnowledgeComponentId = drill.knowledgeComponentId,
+            sessionState = SessionState.SESSION_COMPLETED.name,
+            pausedFromState = null,
+            pausedStepIndex = null,
+            currentStepIndex = 1,
+            totalSteps = 1,
+            extractionStatus = drill.verificationStatus.name,
+            aiCapabilityStatus = evaluation.verificationStatus.name,
+            independentCompleted = evaluation.isCorrect,
+            hintsUsedCount = 0,
+            clarificationCount = 0,
+            createdAt = System.currentTimeMillis(),
+            updatedAt = System.currentTimeMillis()
+        )
+        dao.insertSession(session)
+        val sync = firestoreSync
+        if (sync != null) {
+            enqueueSync {
+                sync.upsertSession(session, isNew = true)
+            }
+        }
+
+        val chosenLabel = drill.options.firstOrNull { it.id == selectedOptionId }?.label ?: ""
+        val studentTurnContent = listOfNotNull(chosenLabel.takeIf { it.isNotBlank() }, studentResponse.takeIf { it.isNotBlank() })
+            .joinToString("\nReasoning: ")
+        val studentTurn = DialogueTurnEntity(
+            sessionId = sessionId,
+            role = DialogueRole.STUDENT.name,
+            messageType = DialogueMessageType.STUDENT_ATTEMPT.name,
+            content = studentTurnContent.ifBlank { "Drill response submitted." },
+            classification = if (evaluation.isCorrect) "CORRECT" else "INCORRECT",
+            stepIndex = 0,
+            knowledgeComponentId = drill.knowledgeComponentId,
+            verificationStatus = evaluation.verificationStatus.name,
+            isSampleGuidance = false
+        )
+        insertAndSyncDialogueTurn(studentTurn)
+
+        val tutorTurn = DialogueTurnEntity(
+            sessionId = sessionId,
+            role = DialogueRole.TUTOR.name,
+            messageType = DialogueMessageType.EVALUATION_FEEDBACK.name,
+            content = evaluation.feedbackText,
+            classification = if (evaluation.isCorrect) "CORRECT" else "INCORRECT",
+            stepIndex = 0,
+            knowledgeComponentId = drill.knowledgeComponentId,
+            verificationStatus = evaluation.verificationStatus.name,
+            isSampleGuidance = false
+        )
+        insertAndSyncDialogueTurn(tutorTurn)
+
+        val attempt = LearningAttemptEntity(
+            sessionId = sessionId,
+            knowledgeComponentId = drill.knowledgeComponentId ?: "kc_drill_${drill.discipline.name.lowercase(Locale.ROOT)}",
+            conceptName = drill.conceptName,
+            discipline = drill.discipline.label,
+            topic = drill.conceptName,
+            isEligibleIndependent = true,
+            isCorrect = evaluation.isCorrect,
+            usedHint = false,
+            maxHintLevel = 0,
+            clarificationRequested = false,
+            misconceptionTag = if (!evaluation.isCorrect) evaluation.diagnosedMisconception ?: drill.targetedMisconception else null,
+            timestamp = System.currentTimeMillis()
+        )
+        val attemptRowId = insertAndSyncLearningAttempt(attempt)
+
+        val log = AuditLogEntity(
+            category = "ACTIVE_DRILL",
+            eventName = if (evaluation.isCorrect) "Drill Solved Independently" else "Misconception Flagged in Drill",
+            verificationStatus = evaluation.verificationStatus.name,
+            detail = "${drill.drillType.label} on ${drill.conceptName}: ${if (evaluation.isCorrect) "Correct" else "Misconception diagnosed"}"
+        )
+        dao.insertAuditLog(log)
+
+        return attemptRowId
     }
 }

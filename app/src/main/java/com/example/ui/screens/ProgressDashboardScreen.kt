@@ -12,27 +12,37 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Analytics
 import androidx.compose.material.icons.outlined.AutoGraph
 import androidx.compose.material.icons.outlined.VerifiedUser
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.entity.AuditLogEntity
 import com.example.data.local.entity.LearningAttemptEntity
@@ -58,6 +68,8 @@ fun ProgressDashboardScreen(
     userPhotoUrl: String?,
     onOpenProfile: () -> Unit,
     onLaunchRecommendedPrompt: (String) -> Unit,
+    onStartMistakeDrill: (misconception: String?) -> Unit = {},
+    onStartConceptDrill: (kcId: String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val completedSessions = sessions.count { it.sessionState == SessionState.SESSION_COMPLETED.name }
@@ -81,6 +93,12 @@ fun ProgressDashboardScreen(
         String.format(Locale.US, "%.0f%%", pct)
     } else {
         "N/A"
+    }
+
+    val loggedMistakes = remember(attempts) {
+        attempts.filter { !it.isCorrect && !it.misconceptionTag.isNullOrBlank() }
+            .mapNotNull { it.misconceptionTag }
+            .distinct()
     }
 
     Box(
@@ -158,6 +176,107 @@ fun ProgressDashboardScreen(
                             subtitle = "Zero hints used",
                             modifier = Modifier.weight(1f)
                         )
+                    }
+                }
+            }
+
+            // Active Recall & Mistake Drills Section
+            item {
+                Card(
+                    shape = MaterialTheme.shapes.large,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    text = "Active Recall & Mistake Drills",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            if (loggedMistakes.isNotEmpty()) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
+                                ) {
+                                    Text(
+                                        text = "${loggedMistakes.size} Mistake Pattern${if (loggedMistakes.size > 1) "s" else ""}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Text(
+                            text = "Test your grasp in rapid 2-minute diagnostic bursts. Pinpoint subtle misconceptions or verify boundary conditions without starting a full session.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        if (loggedMistakes.isNotEmpty()) {
+                            Text(
+                                text = "Your Logged Mistake Patterns:",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                for (misconception in loggedMistakes.take(4)) {
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = { onStartMistakeDrill(misconception) },
+                                        label = {
+                                            Text(
+                                                text = "🎯 ${misconception.take(36)}${if (misconception.length > 36) "…" else ""}",
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        },
+                                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Button(
+                                onClick = { onStartMistakeDrill(null) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("launch_mistake_drill_button")
+                            ) {
+                                Text("Spot the Error Drill")
+                            }
+                        }
                     }
                 }
             }
@@ -304,6 +423,17 @@ fun ProgressDashboardScreen(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            OutlinedButton(
+                                onClick = { onStartConceptDrill(summary.knowledgeComponentId) },
+                                modifier = Modifier
+                                    .align(Alignment.End)
+                                    .defaultMinSize(minHeight = 44.dp)
+                                    .testTag("drill_concept_${summary.knowledgeComponentId}")
+                            ) {
+                                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Quick Recall Drill")
+                            }
                         }
                     }
                 }

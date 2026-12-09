@@ -136,6 +136,48 @@ data class SynthesizedKnowledgeResult(
     val comprehensionKeyConcept: String = ""
 )
 
+enum class DrillType(val label: String) {
+    SPOT_THE_ERROR("Spot the Error"),
+    ACTIVE_RECALL("Active Recall"),
+    CONCEPT_CONDITION("Conditions & Edge Cases")
+}
+
+data class DrillOption(
+    val id: String,
+    val label: String,
+    val isCorrect: Boolean,
+    val explanation: String = ""
+)
+
+data class DrillQuestion(
+    val id: String = "",
+    val success: Boolean = true,
+    val drillType: DrillType = DrillType.ACTIVE_RECALL,
+    val discipline: Discipline = Discipline.MATHEMATICS,
+    val conceptName: String = "",
+    val knowledgeComponentId: String? = null,
+    val targetedMisconception: String? = null,
+    val title: String = "",
+    val scenarioSnippet: String = "",
+    val questionPrompt: String = "",
+    val options: List<DrillOption> = emptyList(),
+    val correctOptionId: String? = null,
+    val expectedExplanationKeywords: String = "",
+    val underlyingPrinciple: String = "",
+    val fullExplanation: String = "",
+    val verificationStatus: VerificationStatus = VerificationStatus.UNAVAILABLE,
+    val errorMessage: String? = null
+)
+
+data class DrillEvaluationResult(
+    val isCorrect: Boolean,
+    val feedbackText: String,
+    val diagnosedMisconception: String?,
+    val underlyingPrinciple: String,
+    val verificationStatus: VerificationStatus,
+    val isSampleGuidance: Boolean = false
+)
+
 /**
  * Governed gateway for all AI-backed capabilities in Cogniva AI.
  */
@@ -166,6 +208,21 @@ interface CognivaAiGateway {
         steps: List<ProblemStepEntity>,
         increaseChallenge: Boolean = false
     ): SimilarProblemResult
+
+    suspend fun generateDrillQuestion(
+        drillType: DrillType,
+        targetMisconception: String?,
+        matchedKnowledge: KnowledgeComponentEntity?,
+        discipline: Discipline,
+        recentMistakes: List<String> = emptyList()
+    ): DrillQuestion
+
+    suspend fun evaluateDrillAnswer(
+        drill: DrillQuestion,
+        studentResponse: String,
+        selectedOptionId: String?,
+        matchedKnowledge: KnowledgeComponentEntity?
+    ): DrillEvaluationResult
 
     suspend fun evaluateStudentReasoning(
         step: ProblemStepEntity,

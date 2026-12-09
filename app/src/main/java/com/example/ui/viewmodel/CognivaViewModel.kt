@@ -20,6 +20,9 @@ import com.example.data.local.entity.ProblemStepEntity
 import com.example.data.local.entity.TutoringSessionEntity
 import com.example.data.remote.FirestoreSyncRepository
 import com.example.data.repository.CognivaRepository
+import com.example.domain.ai.DrillEvaluationResult
+import com.example.domain.ai.DrillQuestion
+import com.example.domain.ai.DrillType
 import com.example.domain.ai.FirebaseAiGateway
 import com.example.domain.ai.StepChoicesResult
 import com.example.domain.engine.DocumentAttachmentProcessor
@@ -43,6 +46,24 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+
+sealed interface DrillFlowState {
+    data object Idle : DrillFlowState
+
+    data class Loading(
+        val title: String,
+        val drillType: DrillType
+    ) : DrillFlowState
+
+    data class Active(
+        val question: DrillQuestion,
+        val selectedOptionId: String? = null,
+        val studentExplanation: String = "",
+        val isEvaluating: Boolean = false,
+        val evaluationResult: DrillEvaluationResult? = null,
+        val drillsCompletedCount: Int = 0
+    ) : DrillFlowState
+}
 
 sealed interface PhotoCaptureFlowState {
     data object Idle : PhotoCaptureFlowState
@@ -180,6 +201,9 @@ class CognivaViewModel(
 
     private val _isGeneratingSimilar = MutableStateFlow(false)
     val isGeneratingSimilar: StateFlow<Boolean> = _isGeneratingSimilar.asStateFlow()
+
+    private val _drillState = MutableStateFlow<DrillFlowState>(DrillFlowState.Idle)
+    val drillState: StateFlow<DrillFlowState> = _drillState.asStateFlow()
 
     private val _userProfile = MutableStateFlow(
         UserProfileState(
@@ -860,6 +884,90 @@ class CognivaViewModel(
             repository.deleteKnowledgeComponent(id)
             _statusMessage.value = "Removed concept from Knowledge Base."
         }
+    }
+
+    fun startDrill(
+        drillType: DrillType,
+        targetMisconception: String? = null,
+        knowledgeComponentId: String? = null,
+        discipline: Discipline? = null
+    ) {
+        viewModelScope.launch {
+            val title = if (!targetMisconception.isNullOrBlank()) {
+                "Targeting: $targetMisconception"
+            } else {
+                drillType.label
+            }
+            _drillState.value = DrillFlowState.Loading(title, drillType)
+            val question = repository.generateDrill(
+                drillType = drillType,
+                targetMisconception = targetMisconception,
+                knowledgeComponentId = knowledgeComponentId,
+                discipline = discipline
+            )
+            _drillState.value = DrillFlowState.Active(question = question)
+        }
+    }
+
+    fun selectDrillOption(optionId: String) {
+        val curr = _drillState.value as? DrillFlowState.Active ?: return
+        if (curr.isEvaluating) return
+        _drillState.value = curr.copy(selectedOptionId = optionId)
+    }
+
+    fun updateDrillExplanation(text: String) {
+        val curr = _drillState.value as? DrillFlowState.Active ?: return
+        if (curr.isEvaluating) return
+        _drillState.value = curr.copy(studentExplanation = text)
+    }
+
+    fun submitDrillAnswer() {
+        val curr = _drillState.value as? DrillFlowState.Active ?: return
+        if (curr.isEvaluating || (curr.selectedOptionId == null && curr.studentExplanation.isBlank())) return
+        viewModelScope.launch {
+            _drillState.value = curr.copy(isEvaluating = true)
+            val result = repository.evaluateDrill(
+                drill = curr.question,
+                studentResponse = curr.studentExplanation,
+                selectedOptionId = curr.selectedOptionId
+            )
+            if (curr.question.success) {
+                repository.recordDrillAttempt(
+                    drill = curr.question,
+                    studentResponse = curr.studentExplanation,
+                    selectedOptionId = curr.selectedOptionId,
+                    evaluation = result
+                )
+            }
+            _drillState.value = curr.copy(
+                isEvaluating = false,
+                evaluationResult = result,
+                drillsCompletedCount = curr.drillsCompletedCount + 1
+            )
+        }
+    }
+
+    fun nextDrillQuestion() {
+        val curr = _drillState.value as? DrillFlowState.Active ?: return
+        val count = curr.drillsCompletedCount
+        viewModelScope.launch {
+            val title = curr.question.drillType.label
+            _drillState.value = DrillFlowState.Loading(title, curr.question.drillType)
+            val question = repository.generateDrill(
+                drillType = curr.question.drillType,
+                targetMisconception = null,
+                knowledgeComponentId = curr.question.knowledgeComponentId,
+                discipline = curr.question.discipline
+            )
+            _drillState.value = DrillFlowState.Active(
+                question = question,
+                drillsCompletedCount = count
+            )
+        }
+    }
+
+    fun dismissDrill() {
+        _drillState.value = DrillFlowState.Idle
     }
 
     companion object {
