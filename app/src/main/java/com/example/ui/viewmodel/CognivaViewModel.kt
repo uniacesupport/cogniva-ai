@@ -32,6 +32,7 @@ import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -42,6 +43,48 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+
+sealed interface PhotoCaptureFlowState {
+    data object Idle : PhotoCaptureFlowState
+
+    data class EditingPhoto(
+        val sourceUri: Uri,
+        val displayName: String
+    ) : PhotoCaptureFlowState
+
+    data class Analyzing(
+        val croppedUri: Uri,
+        val sourceUri: Uri,
+        val displayName: String
+    ) : PhotoCaptureFlowState
+
+    data class ReviewingOcr(
+        val croppedUri: Uri,
+        val sourceUri: Uri,
+        val displayName: String,
+        val extractedText: String,
+        val detectedDiscipline: Discipline,
+        val extractionStatus: VerificationStatus,
+        val ambiguityNote: String,
+        val detectedAttemptText: String = ""
+    ) : PhotoCaptureFlowState
+
+    data class Error(
+        val croppedUri: Uri,
+        val sourceUri: Uri,
+        val displayName: String,
+        val message: String
+    ) : PhotoCaptureFlowState
+}
+
+data class UserProfileState(
+    val displayName: String = "",
+    val university: String = "",
+    val faculty: String = "",
+    val isSyncing: Boolean = false,
+    val lastSyncedAt: Long? = null,
+    val syncError: String? = null
+)
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CognivaViewModel(
@@ -129,14 +172,124 @@ class CognivaViewModel(
     private val _isGeneratingChoices = MutableStateFlow(false)
     val isGeneratingChoices: StateFlow<Boolean> = _isGeneratingChoices.asStateFlow()
 
+    private val _photoCaptureState = MutableStateFlow<PhotoCaptureFlowState>(PhotoCaptureFlowState.Idle)
+    val photoCaptureState: StateFlow<PhotoCaptureFlowState> = _photoCaptureState.asStateFlow()
+
+    private val _isExtractingKnowledge = MutableStateFlow(false)
+    val isExtractingKnowledge: StateFlow<Boolean> = _isExtractingKnowledge.asStateFlow()
+
+    private val _isGeneratingSimilar = MutableStateFlow(false)
+    val isGeneratingSimilar: StateFlow<Boolean> = _isGeneratingSimilar.asStateFlow()
+
+    private val _userProfile = MutableStateFlow(
+        UserProfileState(
+            displayName = userDisplayName?.takeIf { it.isNotBlank() } ?: "Cogniva Scholar",
+            isSyncing = true
+        )
+    )
+    val userProfile: StateFlow<UserProfileState> = _userProfile.asStateFlow()
+
+    private var photoAnalysisJob: Job? = null
+
     init {
         viewModelScope.launch(Dispatchers.IO) {
             if (clearLocalUserCacheOnStart) {
                 repository.clearUserScopedLocalCache()
             }
-            repository.ensureSeededKnowledgeBase()
-            repository.syncRemoteStateOnSignIn(userDisplayName).onFailure { err ->
-                _statusMessage.value = "Cloud profile sync notice: ${err.localizedMessage ?: "offline"}"
+            repository.syncRemoteStateOnSignIn(userDisplayName).onSuccess { remote ->
+                if (remote != null) {
+                    _userProfile.value = _userProfile.value.copy(
+                        displayName = remote.displayName.ifBlank { _userProfile.value.displayName },
+                        university = remote.university.orEmpty(),
+                        faculty = remote.faculty.orEmpty(),
+                        isSyncing = false,
+                        lastSyncedAt = System.currentTimeMillis(),
+                        syncError = null
+                    )
+                } else {
+                    _userProfile.value = _userProfile.value.copy(isSyncing = false)
+                }
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "offline"
+                _userProfile.value = _userProfile.value.copy(
+                    isSyncing = false,
+                    syncError = msg
+                )
+                _statusMessage.value = "Cloud profile sync notice: $msg"
+            }
+        }
+    }
+
+    fun updateAcademicProfile(
+        displayName: String,
+        university: String,
+        faculty: String,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _userProfile.value = _userProfile.value.copy(isSyncing = true, syncError = null)
+            repository.updateUserAcademicProfile(displayName, university, faculty)
+                .onSuccess { remote ->
+                    _userProfile.value = _userProfile.value.copy(
+                        displayName = remote?.displayName ?: displayName.trim(),
+                        university = remote?.university ?: university.trim(),
+                        faculty = remote?.faculty ?: faculty.trim(),
+                        isSyncing = false,
+                        lastSyncedAt = System.currentTimeMillis(),
+                        syncError = null
+                    )
+                    _statusMessage.value = "Academic profile saved."
+                    onComplete(true)
+                }
+                .onFailure { err ->
+                    val msg = err.localizedMessage ?: "Could not save profile"
+                    _userProfile.value = _userProfile.value.copy(isSyncing = false, syncError = msg)
+                    _statusMessage.value = msg
+                    onComplete(false)
+                }
+        }
+    }
+
+    fun refreshCloudProfile() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _userProfile.value = _userProfile.value.copy(isSyncing = true, syncError = null)
+            repository.syncRemoteStateOnSignIn(_userProfile.value.displayName.ifBlank { userDisplayName })
+                .onSuccess { remote ->
+                    if (remote != null) {
+                        _userProfile.value = _userProfile.value.copy(
+                            displayName = remote.displayName.ifBlank { _userProfile.value.displayName },
+                            university = remote.university.orEmpty(),
+                            faculty = remote.faculty.orEmpty(),
+                            isSyncing = false,
+                            lastSyncedAt = System.currentTimeMillis(),
+                            syncError = null
+                        )
+                    } else {
+                        _userProfile.value = _userProfile.value.copy(isSyncing = false)
+                    }
+                    _statusMessage.value = "Cloud profile synced."
+                }
+                .onFailure { err ->
+                    val msg = err.localizedMessage ?: "Cloud sync unavailable"
+                    _userProfile.value = _userProfile.value.copy(isSyncing = false, syncError = msg)
+                    _statusMessage.value = msg
+                }
+        }
+    }
+
+    fun clearTemporaryCache(context: Context) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val cacheDir = java.io.File(context.cacheDir, "captured_problems")
+            var deletedCount = 0
+            if (cacheDir.exists()) {
+                cacheDir.listFiles()?.forEach { file ->
+                    if (file.delete()) deletedCount++
+                }
+            }
+            _statusMessage.value = if (deletedCount > 0) {
+                "Cleared $deletedCount cached image(s)."
+            } else {
+                "Temporary image cache is already clean."
             }
         }
     }
@@ -164,6 +317,207 @@ class CognivaViewModel(
         _pendingPdfPreview.value = null
     }
 
+    fun openPhotoEditor(context: Context, uri: Uri) {
+        viewModelScope.launch {
+            val info = DocumentAttachmentProcessor.inspectAttachment(context, uri).getOrNull()
+            val displayName = info?.displayName ?: "Captured Problem"
+            _photoCaptureState.value = PhotoCaptureFlowState.EditingPhoto(
+                sourceUri = uri,
+                displayName = displayName
+            )
+        }
+    }
+
+    fun submitCroppedPhotoForAnalysis(
+        context: Context,
+        croppedUri: Uri,
+        sourceUri: Uri,
+        displayName: String
+    ) {
+        photoAnalysisJob?.cancel()
+        _photoCaptureState.value = PhotoCaptureFlowState.Analyzing(
+            croppedUri = croppedUri,
+            sourceUri = sourceUri,
+            displayName = displayName
+        )
+        photoAnalysisJob = viewModelScope.launch {
+            try {
+                val inspected = DocumentAttachmentProcessor.inspectAttachment(context, croppedUri)
+                    .getOrElse {
+                        AttachmentInfo(
+                            uriString = croppedUri.toString(),
+                            displayName = displayName,
+                            mimeType = "image/jpeg",
+                            sizeBytes = 0L,
+                            isPdf = false,
+                            pageCount = 1
+                        )
+                    }
+                val result = repository.analyzeAttachmentForConfirmation(context, inspected)
+                val extracted = result.extractedText?.trim().orEmpty()
+                if (result.status == VerificationStatus.FAILED || result.status == VerificationStatus.UNAVAILABLE) {
+                    if (extracted.isNotBlank()) {
+                        _photoCaptureState.value = PhotoCaptureFlowState.ReviewingOcr(
+                            croppedUri = croppedUri,
+                            sourceUri = sourceUri,
+                            displayName = displayName,
+                            extractedText = extracted,
+                            detectedDiscipline = result.detectedDiscipline ?: Discipline.MATHEMATICS,
+                            extractionStatus = result.status,
+                            ambiguityNote = result.detectedMissingOrAmbiguous,
+                            detectedAttemptText = result.detectedStudentAttempt.orEmpty()
+                        )
+                    } else {
+                        _photoCaptureState.value = PhotoCaptureFlowState.Error(
+                            croppedUri = croppedUri,
+                            sourceUri = sourceUri,
+                            displayName = displayName,
+                            message = result.message
+                        )
+                    }
+                } else {
+                    _photoCaptureState.value = PhotoCaptureFlowState.ReviewingOcr(
+                        croppedUri = croppedUri,
+                        sourceUri = sourceUri,
+                        displayName = displayName,
+                        extractedText = extracted,
+                        detectedDiscipline = result.detectedDiscipline ?: Discipline.MATHEMATICS,
+                        extractionStatus = result.status,
+                        ambiguityNote = result.detectedMissingOrAmbiguous,
+                        detectedAttemptText = result.detectedStudentAttempt.orEmpty()
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _photoCaptureState.value = PhotoCaptureFlowState.Error(
+                    croppedUri = croppedUri,
+                    sourceUri = sourceUri,
+                    displayName = displayName,
+                    message = e.localizedMessage ?: "Failed to analyze photo."
+                )
+            }
+        }
+    }
+
+    fun reopenCropFromReview() {
+        when (val current = _photoCaptureState.value) {
+            is PhotoCaptureFlowState.ReviewingOcr -> {
+                _photoCaptureState.value = PhotoCaptureFlowState.EditingPhoto(
+                    sourceUri = current.sourceUri,
+                    displayName = current.displayName
+                )
+            }
+            is PhotoCaptureFlowState.Error -> {
+                _photoCaptureState.value = PhotoCaptureFlowState.EditingPhoto(
+                    sourceUri = current.sourceUri,
+                    displayName = current.displayName
+                )
+            }
+            else -> Unit
+        }
+    }
+
+    fun retryPhotoAnalysis(context: Context) {
+        when (val current = _photoCaptureState.value) {
+            is PhotoCaptureFlowState.Error -> {
+                submitCroppedPhotoForAnalysis(
+                    context = context,
+                    croppedUri = current.croppedUri,
+                    sourceUri = current.sourceUri,
+                    displayName = current.displayName
+                )
+            }
+            else -> Unit
+        }
+    }
+
+    fun switchCaptureToManualReview() {
+        val current = _photoCaptureState.value
+        val (cropped, source, name) = when (current) {
+            is PhotoCaptureFlowState.Error -> Triple(current.croppedUri, current.sourceUri, current.displayName)
+            is PhotoCaptureFlowState.Analyzing -> {
+                photoAnalysisJob?.cancel()
+                Triple(current.croppedUri, current.sourceUri, current.displayName)
+            }
+            else -> return
+        }
+        _photoCaptureState.value = PhotoCaptureFlowState.ReviewingOcr(
+            croppedUri = cropped,
+            sourceUri = source,
+            displayName = name,
+            extractedText = "",
+            detectedDiscipline = Discipline.MATHEMATICS,
+            extractionStatus = VerificationStatus.UNAVAILABLE,
+            ambiguityNote = "Type or edit the problem statement before confirming."
+        )
+    }
+
+    fun cancelPhotoCaptureFlow() {
+        photoAnalysisJob?.cancel()
+        photoAnalysisJob = null
+        _photoCaptureState.value = PhotoCaptureFlowState.Idle
+    }
+
+    fun confirmAnalyzedProblemAndStart(
+        context: Context,
+        confirmedText: String,
+        discipline: Discipline,
+        croppedUri: Uri,
+        displayName: String,
+        extractionStatus: VerificationStatus,
+        university: String?,
+        faculty: String?,
+        course: String?,
+        studentAttemptText: String? = null,
+        isCheckMyWork: Boolean = false,
+        onCreated: (String) -> Unit
+    ) {
+        val cleanText = confirmedText.trim()
+        if (cleanText.isEmpty()) {
+            _statusMessage.value = "Please enter or edit the problem text before confirming."
+            return
+        }
+        viewModelScope.launch {
+            _isProcessing.value = true
+            try {
+                val attachment = DocumentAttachmentProcessor.inspectAttachment(context, croppedUri)
+                    .getOrNull()
+                    ?: AttachmentInfo(
+                        uriString = croppedUri.toString(),
+                        displayName = displayName,
+                        mimeType = "image/jpeg",
+                        sizeBytes = 0L,
+                        isPdf = false,
+                        pageCount = 1
+                    )
+                val session = repository.createSessionFromInput(
+                    context = context.applicationContext,
+                    problemText = cleanText,
+                    attachment = attachment,
+                    selectedDiscipline = discipline,
+                    university = university,
+                    faculty = faculty,
+                    course = course,
+                    preConfirmedAttachmentText = true,
+                    preExtractedStatus = extractionStatus,
+                    studentAttemptText = studentAttemptText,
+                    isCheckMyWork = isCheckMyWork
+                )
+                _photoCaptureState.value = PhotoCaptureFlowState.Idle
+                _activeStepChoices.value = null
+                _activeSessionId.value = session.id
+                onCreated(session.id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _statusMessage.value = "Could not start tutoring session: ${e.localizedMessage ?: "Unknown error"}"
+            } finally {
+                _isProcessing.value = false
+            }
+        }
+    }
+
     fun clearStatusMessage() {
         _statusMessage.value = null
     }
@@ -180,6 +534,8 @@ class CognivaViewModel(
         university: String?,
         faculty: String?,
         course: String?,
+        studentAttemptText: String? = null,
+        isCheckMyWork: Boolean = false,
         onCreated: (String) -> Unit
     ) {
         val attachment = _pendingAttachment.value
@@ -197,7 +553,9 @@ class CognivaViewModel(
                     selectedDiscipline = selectedDiscipline,
                     university = university,
                     faculty = faculty,
-                    course = course
+                    course = course,
+                    studentAttemptText = studentAttemptText,
+                    isCheckMyWork = isCheckMyWork
                 )
                 _pendingAttachment.value = null
                 _pendingPdfPreview.value = null
@@ -209,6 +567,94 @@ class CognivaViewModel(
                 _statusMessage.value = "Could not start session: ${e.localizedMessage ?: "Unknown error"}"
             } finally {
                 _isProcessing.value = false
+            }
+        }
+    }
+
+    fun launchSimilarProblemFromSession(
+        context: Context,
+        sessionId: String,
+        increaseChallenge: Boolean,
+        university: String?,
+        faculty: String?,
+        onCreated: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            _isGeneratingSimilar.value = true
+            try {
+                val sim = repository.generateSimilarProblemForSession(
+                    sessionId = sessionId,
+                    increaseChallenge = increaseChallenge
+                )
+                if (!sim.success || sim.problemText.isBlank()) {
+                    _statusMessage.value = sim.errorMessage ?: "Could not generate similar practice problem."
+                    return@launch
+                }
+                val session = repository.createSessionFromInput(
+                    context = context.applicationContext,
+                    problemText = sim.problemText,
+                    attachment = null,
+                    selectedDiscipline = sim.discipline,
+                    university = university,
+                    faculty = faculty,
+                    course = null
+                )
+                _activeStepChoices.value = null
+                _activeSessionId.value = session.id
+                if (sim.focusNote.isNotBlank()) {
+                    _statusMessage.value = sim.focusNote
+                }
+                onCreated(session.id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _statusMessage.value = "Could not create similar problem: ${e.localizedMessage ?: "Unknown error"}"
+            } finally {
+                _isGeneratingSimilar.value = false
+            }
+        }
+    }
+
+    fun launchSimilarProblemFromConcept(
+        context: Context,
+        kc: KnowledgeComponentEntity,
+        increaseChallenge: Boolean = false,
+        university: String?,
+        faculty: String?,
+        onCreated: (String) -> Unit
+    ) {
+        viewModelScope.launch {
+            _isGeneratingSimilar.value = true
+            try {
+                val sim = repository.generateSimilarProblemForConcept(
+                    kc = kc,
+                    increaseChallenge = increaseChallenge
+                )
+                if (!sim.success || sim.problemText.isBlank()) {
+                    _statusMessage.value = sim.errorMessage ?: "Could not generate transfer practice problem."
+                    return@launch
+                }
+                val session = repository.createSessionFromInput(
+                    context = context.applicationContext,
+                    problemText = sim.problemText,
+                    attachment = null,
+                    selectedDiscipline = sim.discipline,
+                    university = university,
+                    faculty = faculty,
+                    course = kc.course
+                )
+                _activeStepChoices.value = null
+                _activeSessionId.value = session.id
+                if (sim.focusNote.isNotBlank()) {
+                    _statusMessage.value = sim.focusNote
+                }
+                onCreated(session.id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _statusMessage.value = "Could not generate transfer problem: ${e.localizedMessage ?: "Unknown error"}"
+            } finally {
+                _isGeneratingSimilar.value = false
             }
         }
     }
@@ -368,7 +814,51 @@ class CognivaViewModel(
                 applicableConditions = applicableConditions,
                 sourceReference = sourceReference
             )
-            _statusMessage.value = "Saved '$conceptName' as UNVERIFIED custom entry."
+            _statusMessage.value = "Saved '$conceptName' to your Knowledge Base."
+        }
+    }
+
+    fun extractKnowledgeFromNotes(
+        context: Context,
+        noteText: String,
+        imageUriString: String?,
+        discipline: Discipline?,
+        university: String?,
+        faculty: String?,
+        course: String,
+        sourceReference: String,
+        onComplete: (Boolean) -> Unit
+    ) {
+        viewModelScope.launch {
+            _isExtractingKnowledge.value = true
+            try {
+                val result = repository.extractAndSaveKnowledgeFromNotes(
+                    context = context.applicationContext,
+                    noteText = noteText,
+                    imageUriString = imageUriString,
+                    selectedDiscipline = discipline,
+                    university = university,
+                    faculty = faculty,
+                    course = course,
+                    sourceReference = sourceReference
+                )
+                result.onSuccess { saved ->
+                    _statusMessage.value = "Extracted '${saved.conceptName}' to Knowledge Base."
+                    onComplete(true)
+                }.onFailure { err ->
+                    _statusMessage.value = err.localizedMessage ?: "Could not extract concept."
+                    onComplete(false)
+                }
+            } finally {
+                _isExtractingKnowledge.value = false
+            }
+        }
+    }
+
+    fun deleteKnowledgeComponent(id: String) {
+        viewModelScope.launch {
+            repository.deleteKnowledgeComponent(id)
+            _statusMessage.value = "Removed concept from Knowledge Base."
         }
     }
 

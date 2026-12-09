@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -39,6 +40,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.FactCheck
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.School
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -55,10 +57,14 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,6 +73,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -89,6 +96,7 @@ import com.example.domain.model.SessionState
 import com.example.domain.model.VerificationStatus
 import com.example.ui.components.AiCapabilityBanner
 import com.example.ui.components.MathSymbolBar
+import com.example.ui.components.ProfileAvatarButton
 import com.example.ui.components.VerificationBadge
 import com.example.ui.theme.OxfordNavy
 import java.io.File
@@ -135,14 +143,22 @@ fun StudyWorkspaceScreen(
     aiStatus: VerificationStatus,
     aiNotice: String,
     isProcessing: Boolean,
+    userDisplayName: String,
+    userPhotoUrl: String?,
+    defaultUniversity: String,
+    defaultFaculty: String,
+    onOpenProfile: () -> Unit,
     onAttachUri: (Context, Uri) -> Unit,
+    onPhotoCapturedForEdit: (Context, Uri) -> Unit,
     onClearAttachment: () -> Unit,
     onStartSession: (
         problemText: String,
         discipline: Discipline?,
         university: String?,
         faculty: String?,
-        course: String?
+        course: String?,
+        studentAttemptText: String?,
+        isCheckMyWork: Boolean
     ) -> Unit,
     onResumeSession: (String) -> Unit,
     onDeleteSession: (String) -> Unit,
@@ -151,18 +167,30 @@ fun StudyWorkspaceScreen(
     val context = LocalContext.current
 
     var problemText by rememberSaveable { mutableStateOf("") }
+    var attemptText by rememberSaveable { mutableStateOf("") }
+    var isCheckMyWork by rememberSaveable { mutableStateOf(false) }
+    var activeInputTarget by rememberSaveable { mutableStateOf("problem") }
     var selectedDiscipline by rememberSaveable { mutableStateOf<Discipline?>(null) }
     var showAcademicContext by rememberSaveable { mutableStateOf(false) }
-    var university by rememberSaveable { mutableStateOf("") }
-    var faculty by rememberSaveable { mutableStateOf("") }
+    var university by rememberSaveable { mutableStateOf(defaultUniversity) }
+    var faculty by rememberSaveable { mutableStateOf(defaultFaculty) }
     var course by rememberSaveable { mutableStateOf("") }
     var showCameraRationale by remember { mutableStateOf(false) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
 
+    LaunchedEffect(defaultUniversity, defaultFaculty) {
+        if (university.isBlank() && defaultUniversity.isNotBlank()) {
+            university = defaultUniversity
+        }
+        if (faculty.isBlank() && defaultFaculty.isNotBlank()) {
+            faculty = defaultFaculty
+        }
+    }
+
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
-        uri?.let { onAttachUri(context, it) }
+        uri?.let { onPhotoCapturedForEdit(context, it) }
     }
 
     val pdfPickerLauncher = rememberLauncherForActivityResult(
@@ -175,7 +203,7 @@ fun StudyWorkspaceScreen(
         contract = ActivityResultContracts.TakePicture()
     ) { success ->
         if (success) {
-            pendingCameraUri?.let { onAttachUri(context, it) }
+            pendingCameraUri?.let { onPhotoCapturedForEdit(context, it) }
         }
     }
 
@@ -212,51 +240,61 @@ fun StudyWorkspaceScreen(
             modifier = Modifier
                 .widthIn(max = 680.dp)
                 .fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+            contentPadding = PaddingValues(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Hero Editorial Header
+            // Full-bleed Edge-to-Edge Hero Header
             item {
                 Card(
-                    shape = MaterialTheme.shapes.large,
+                    shape = RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp),
                     elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(176.dp)
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Image(
                             painter = painterResource(id = R.drawable.img_socratic_scholar_1796727804762),
                             contentDescription = "Cogniva AI Socratic study desk illustration",
                             contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
+                            modifier = Modifier.matchParentSize()
                         )
                         Box(
                             modifier = Modifier
-                                .fillMaxSize()
+                                .matchParentSize()
                                 .background(
                                     Brush.verticalGradient(
                                         colors = listOf(
-                                            OxfordNavy.copy(alpha = 0.55f),
-                                            OxfordNavy.copy(alpha = 0.90f)
+                                            OxfordNavy.copy(alpha = 0.50f),
+                                            OxfordNavy.copy(alpha = 0.92f)
                                         )
                                     )
                                 )
                         )
                         Column(
                             modifier = Modifier
-                                .fillMaxSize()
-                                .padding(18.dp),
-                            verticalArrangement = Arrangement.Bottom
+                                .fillMaxWidth()
+                                .statusBarsPadding()
+                                .padding(start = 18.dp, end = 14.dp, top = 10.dp, bottom = 18.dp)
                         ) {
-                            Text(
-                                text = "COGNIVA AI",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = Color(0xFFF0B254)
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "COGNIVA AI",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color(0xFFF0B254)
+                                )
+                                ProfileAvatarButton(
+                                    displayName = userDisplayName,
+                                    photoUrl = userPhotoUrl,
+                                    onDarkSurface = true,
+                                    onClick = onOpenProfile
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(14.dp))
                             Text(
                                 text = "Think Step by Step, Master Deeply",
                                 style = MaterialTheme.typography.headlineSmall,
@@ -273,15 +311,21 @@ fun StudyWorkspaceScreen(
                 }
             }
 
-            // Honest AI Capability Notice
-            item {
-                AiCapabilityBanner(notice = aiNotice, status = aiStatus)
+            // Only show AI capability warning when live AI is unavailable or failing
+            if (aiStatus != VerificationStatus.VERIFIED) {
+                item {
+                    Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                        AiCapabilityBanner(notice = aiNotice, status = aiStatus)
+                    }
+                }
             }
 
             // Multimodal Problem Input Card
             item {
                 Card(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
                     shape = MaterialTheme.shapes.large,
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
@@ -299,6 +343,32 @@ fun StudyWorkspaceScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+
+                        // Learning Mode Toggle: Guide from Start vs Check My Work
+                        SingleChoiceSegmentedButtonRow(
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            SegmentedButton(
+                                selected = !isCheckMyWork,
+                                onClick = { isCheckMyWork = false },
+                                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("mode_guide_button")
+                            ) {
+                                Text("Guide from Start", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            SegmentedButton(
+                                selected = isCheckMyWork,
+                                onClick = { isCheckMyWork = true },
+                                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("mode_check_work_button")
+                            ) {
+                                Text("Check My Work", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
 
                         // Discipline Selector
                         Row(
@@ -329,11 +399,40 @@ fun StudyWorkspaceScreen(
                             maxLines = 6,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .onFocusChanged { if (it.isFocused) activeInputTarget = "problem" }
                                 .testTag("problem_text_input")
                         )
 
+                        AnimatedVisibility(visible = isCheckMyWork) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedTextField(
+                                    value = attemptText,
+                                    onValueChange = { attemptText = it },
+                                    label = { Text("Your attempt / working so far") },
+                                    placeholder = { Text("e.g., Let u = 3x² + 1, y' = 5(3x² + 1)⁴...") },
+                                    minLines = 2,
+                                    maxLines = 5,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .onFocusChanged { if (it.isFocused) activeInputTarget = "attempt" }
+                                        .testTag("student_attempt_input")
+                                )
+                                Text(
+                                    text = "Cogniva will validate your sound steps automatically and start coaching right at the first slip or next step.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
                         MathSymbolBar(
-                            onInsertSymbol = { sym -> problemText += sym }
+                            onInsertSymbol = { sym ->
+                                if (isCheckMyWork && activeInputTarget == "attempt") {
+                                    attemptText += sym
+                                } else {
+                                    problemText += sym
+                                }
+                            }
                         )
 
                         // Multimodal Attachment Buttons
@@ -460,12 +559,9 @@ fun StudyWorkspaceScreen(
                                             contentScale = ContentScale.Crop
                                         )
                                     }
-                                    val attachmentBadgeStatus = if (aiStatus == VerificationStatus.UNAVAILABLE) {
-                                        VerificationStatus.UNAVAILABLE
-                                    } else {
-                                        VerificationStatus.PENDING_REVIEW
+                                    if (aiStatus == VerificationStatus.UNAVAILABLE || aiStatus == VerificationStatus.FAILED) {
+                                        VerificationBadge(status = aiStatus)
                                     }
-                                    VerificationBadge(status = attachmentBadgeStatus)
                                     Text(
                                         text = if (aiStatus == VerificationStatus.UNAVAILABLE) {
                                             stringResource(R.string.ocr_unavailable_notice)
@@ -522,16 +618,22 @@ fun StudyWorkspaceScreen(
 
                         Button(
                             onClick = {
+                                val submittedAttempt = attemptText.trim().takeIf { isCheckMyWork && it.isNotEmpty() }
                                 onStartSession(
                                     problemText,
                                     selectedDiscipline,
                                     university,
                                     faculty,
-                                    course
+                                    course,
+                                    submittedAttempt,
+                                    isCheckMyWork
                                 )
                                 problemText = ""
+                                attemptText = ""
                             },
-                            enabled = !isProcessing && (problemText.isNotBlank() || pendingAttachment != null),
+                            enabled = !isProcessing &&
+                                (problemText.isNotBlank() || pendingAttachment != null) &&
+                                (!isCheckMyWork || attemptText.isNotBlank() || pendingAttachment != null),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .defaultMinSize(minHeight = 52.dp)
@@ -544,9 +646,14 @@ fun StudyWorkspaceScreen(
                                     strokeWidth = 2.dp
                                 )
                             } else {
-                                Icon(Icons.Rounded.AutoAwesome, contentDescription = null)
+                                Icon(
+                                    imageVector = if (isCheckMyWork) Icons.Outlined.FactCheck else Icons.Rounded.AutoAwesome,
+                                    contentDescription = null
+                                )
                                 Spacer(Modifier.width(8.dp))
-                                Text(stringResource(R.string.submit_problem))
+                                Text(
+                                    text = if (isCheckMyWork) "Check My Work" else stringResource(R.string.submit_problem)
+                                )
                             }
                         }
                     }
@@ -555,7 +662,10 @@ fun StudyWorkspaceScreen(
 
             // Explicitly Labeled Illustrative Sample Prompts
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Text(
                         text = "Illustrative University Problem Starters",
                         style = MaterialTheme.typography.titleSmall,
@@ -585,7 +695,8 @@ fun StudyWorkspaceScreen(
             item {
                 Text(
                     text = "Resumable Study Sessions (${sessions.size})",
-                    style = MaterialTheme.typography.titleLarge
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.padding(horizontal = 16.dp)
                 )
             }
 
@@ -594,7 +705,9 @@ fun StudyWorkspaceScreen(
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
                         shape = MaterialTheme.shapes.medium,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
                     ) {
                         Column(
                             modifier = Modifier.padding(20.dp),
@@ -615,11 +728,13 @@ fun StudyWorkspaceScreen(
                 }
             } else {
                 items(sessions, key = { it.id }) { session ->
-                    SessionHistoryCard(
-                        session = session,
-                        onResume = { onResumeSession(session.id) },
-                        onDelete = { onDeleteSession(session.id) }
-                    )
+                    Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                        SessionHistoryCard(
+                            session = session,
+                            onResume = { onResumeSession(session.id) },
+                            onDelete = { onDeleteSession(session.id) }
+                        )
+                    }
                 }
             }
         }
@@ -695,7 +810,9 @@ private fun SessionHistoryCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    VerificationBadge(status = status)
+                    if (status == VerificationStatus.FAILED || status == VerificationStatus.UNAVAILABLE) {
+                        VerificationBadge(status = status)
+                    }
                     Text(
                         text = state.displayName,
                         style = MaterialTheme.typography.labelSmall,

@@ -2,7 +2,6 @@ package com.example.data.repository
 
 import android.content.Context
 import android.util.Log
-import com.example.data.local.AcademicKnowledgeSeed
 import com.example.data.local.dao.CognivaDao
 import com.example.data.local.entity.AuditLogEntity
 import com.example.data.local.entity.ClarificationEventEntity
@@ -13,8 +12,12 @@ import com.example.data.local.entity.LearningAttemptEntity
 import com.example.data.local.entity.ProblemStepEntity
 import com.example.data.local.entity.TutoringSessionEntity
 import com.example.data.remote.FirestoreSyncRepository
+import com.example.data.remote.RemoteUserProfile
+import com.example.domain.ai.AttachmentExtractionResult
 import com.example.domain.ai.CognivaAiGateway
+import com.example.domain.ai.SimilarProblemResult
 import com.example.domain.ai.StepChoicesResult
+import com.example.domain.ai.SynthesizedKnowledgeResult
 import com.example.domain.model.AdaptiveRecommendation
 import com.example.domain.model.AttachmentInfo
 import com.example.domain.model.ConceptMasterySummary
@@ -65,11 +68,11 @@ class CognivaRepository(
 
     suspend fun clearUserScopedLocalCache() {
         dao.clearAllSessions()
-        dao.clearCustomKnowledge()
+        dao.clearAllKnowledge()
     }
 
-    suspend fun syncRemoteStateOnSignIn(displayName: String?): Result<Unit> {
-        val sync = firestoreSync ?: return Result.success(Unit)
+    suspend fun syncRemoteStateOnSignIn(displayName: String?): Result<RemoteUserProfile?> {
+        val sync = firestoreSync ?: return Result.success(null)
         val result = sync.ensureUserProfile(displayName)
         result.onFailure { err ->
             Log.e(REPO_TAG, "Cloud user profile sync failed", err)
@@ -82,7 +85,43 @@ class CognivaRepository(
                 )
             )
         }
-        return result
+        return result.map { it }
+    }
+
+    suspend fun updateUserAcademicProfile(
+        displayName: String,
+        university: String?,
+        faculty: String?
+    ): Result<RemoteUserProfile?> {
+        val sync = firestoreSync ?: return Result.success(
+            RemoteUserProfile(
+                userId = "local",
+                displayName = displayName,
+                university = university?.trim()?.takeIf { it.isNotBlank() },
+                faculty = faculty?.trim()?.takeIf { it.isNotBlank() }
+            )
+        )
+        val result = sync.updateUserAcademicProfile(displayName, university, faculty)
+        result.onSuccess {
+            dao.insertAuditLog(
+                AuditLogEntity(
+                    category = "CLOUD_SYNC",
+                    eventName = "User Profile Updated",
+                    verificationStatus = VerificationStatus.VERIFIED.name,
+                    detail = "Updated academic profile in cloud sync."
+                )
+            )
+        }.onFailure { err ->
+            dao.insertAuditLog(
+                AuditLogEntity(
+                    category = "CLOUD_SYNC",
+                    eventName = "User Profile Update Failed",
+                    verificationStatus = VerificationStatus.FAILED.name,
+                    detail = err.localizedMessage ?: "Firestore user profile update error"
+                )
+            )
+        }
+        return result.map { it }
     }
 
     private fun syncSessionRemote(session: TutoringSessionEntity, isNew: Boolean = false) {
@@ -157,19 +196,10 @@ class CognivaRepository(
     fun observeAuditLogs(): Flow<List<AuditLogEntity>> =
         dao.observeAuditLogs()
 
-    suspend fun ensureSeededKnowledgeBase() {
-        if (dao.countKnowledgeComponents() == 0) {
-            dao.insertKnowledgeComponents(AcademicKnowledgeSeed.verifiedComponents())
-            dao.insertAuditLog(
-                AuditLogEntity(
-                    category = "KNOWLEDGE_BASE",
-                    eventName = "Initial Verified Seed Loaded",
-                    verificationStatus = VerificationStatus.VERIFIED.name,
-                    detail = "Loaded ${AcademicKnowledgeSeed.verifiedComponents().size} textbook-referenced university Knowledge Components."
-                )
-            )
-        }
-    }
+    suspend fun analyzeAttachmentForConfirmation(
+        context: Context,
+        attachment: AttachmentInfo
+    ): AttachmentExtractionResult = aiGateway.extractAttachment(context.applicationContext, attachment)
 
     suspend fun findBestKnowledgeMatch(
         queryText: String,
@@ -266,6 +296,109 @@ class CognivaRepository(
         return entity
     }
 
+    suspend fun extractAndSaveKnowledgeFromNotes(
+        context: Context?,
+        noteText: String,
+        imageUriString: String?,
+        selectedDiscipline: Discipline?,
+        university: String?,
+        faculty: String?,
+        course: String,
+        sourceReference: String
+    ): Result<KnowledgeComponentEntity> {
+        val label = sourceReference.ifBlank { "Student Lecture Note" }
+        val result = aiGateway.extractKnowledgeFromNotes(
+            context = context?.applicationContext,
+            noteText = noteText,
+            imageUriString = imageUriString,
+            selectedDiscipline = selectedDiscipline,
+            sourceLabel = label
+        )
+        if (!result.success) {
+            return Result.failure(IllegalStateException(result.errorMessage ?: "Could not extract concept from note."))
+        }
+        val entity = persistSynthesizedKnowledge(
+            result = result,
+            provenanceType = "EXTRACTED_FROM_NOTE",
+            university = university,
+            faculty = faculty,
+            course = course.ifBlank { "${result.discipline.label} Notes" },
+            sourceReference = label
+        )
+        return Result.success(entity)
+    }
+
+    private suspend fun persistSynthesizedKnowledge(
+        result: SynthesizedKnowledgeResult,
+        provenanceType: String,
+        university: String? = null,
+        faculty: String? = null,
+        course: String = "${result.discipline.label} Study",
+        sourceReference: String = "Synthesized from study session"
+    ): KnowledgeComponentEntity {
+        val entity = KnowledgeComponentEntity(
+            id = "kc_dyn_${UUID.randomUUID().toString().take(8)}",
+            university = university?.takeIf { it.isNotBlank() },
+            faculty = faculty?.takeIf { it.isNotBlank() },
+            department = null,
+            academicLevel = "Personal Study Base",
+            course = course.ifBlank { "${result.discipline.label} Study" },
+            discipline = result.discipline.label,
+            topic = result.topic.ifBlank { "General" },
+            subtopic = result.subtopic.ifBlank { "Core Concept" },
+            conceptName = result.conceptName,
+            definition = result.definition,
+            conceptualExplanation = result.conceptualExplanation.ifBlank { result.definition },
+            prerequisites = result.prerequisites.ifBlank { "Course fundamentals" },
+            scientificPrinciples = result.conceptualExplanation.ifBlank { result.definition },
+            formula = result.formula.ifBlank { "N/A" },
+            symbolDefinitions = result.symbolDefinitions.ifBlank { "See problem context" },
+            applicableConditions = result.applicableConditions.ifBlank { "Verify against course notes" },
+            derivation = result.conceptualExplanation.ifBlank { result.definition },
+            problemSolvingTechniques = result.problemSolvingTechniques.ifBlank { "Apply definition systematically." },
+            workedExample = result.workedExample.ifBlank { "Practiced in Cogniva guided study." },
+            commonMisconceptions = result.commonMisconceptions.ifBlank { "Double-check assumptions before substituting values." },
+            typicalErrors = result.commonMisconceptions.ifBlank { "Check conditions first." },
+            socraticQuestions = result.socraticQuestion.ifBlank { "How does ${result.conceptName} apply here?" },
+            comprehensionCheckQuestion = result.comprehensionQuestion.ifBlank { "Explain when ${result.conceptName} applies." },
+            comprehensionCheckKeyConcept = result.comprehensionKeyConcept.ifBlank { result.conceptName.lowercase(Locale.ROOT) },
+            relatedComponentIds = "",
+            sourceReference = sourceReference,
+            provenanceType = provenanceType,
+            verificationStatus = VerificationStatus.PENDING_REVIEW.name,
+            version = "1.0-dynamic",
+            keywords = result.keywords.ifBlank { "${result.conceptName},${result.topic}".lowercase(Locale.ROOT) }
+        )
+        dao.insertKnowledgeComponent(entity)
+        firestoreSync?.let { sync ->
+            enqueueSync {
+                sync.saveCustomKnowledge(entity).onFailure { err ->
+                    Log.w(REPO_TAG, "Failed to sync dynamic knowledge ${entity.id} to Firestore", err)
+                }
+            }
+        }
+        dao.insertAuditLog(
+            AuditLogEntity(
+                category = "KNOWLEDGE_BASE",
+                eventName = "Dynamic Concept Saved",
+                verificationStatus = VerificationStatus.VERIFIED.name,
+                detail = "Saved '${entity.conceptName}' ($provenanceType) to user Knowledge Base."
+            )
+        )
+        return entity
+    }
+
+    suspend fun deleteKnowledgeComponent(id: String) {
+        dao.deleteKnowledgeComponent(id)
+        firestoreSync?.let { sync ->
+            enqueueSync {
+                sync.deleteCustomKnowledge(id).onFailure { err ->
+                    Log.w(REPO_TAG, "Failed to delete remote knowledge $id", err)
+                }
+            }
+        }
+    }
+
     suspend fun createSessionFromInput(
         context: Context? = null,
         problemText: String,
@@ -273,13 +406,22 @@ class CognivaRepository(
         selectedDiscipline: Discipline?,
         university: String?,
         faculty: String?,
-        course: String?
+        course: String?,
+        preConfirmedAttachmentText: Boolean = false,
+        preExtractedStatus: VerificationStatus? = null,
+        studentAttemptText: String? = null,
+        isCheckMyWork: Boolean = false
     ): TutoringSessionEntity {
-        ensureSeededKnowledgeBase()
-
-        val extractionResult = attachment?.let { aiGateway.extractAttachment(context, it) }
+        val extractionResult = if (preConfirmedAttachmentText || attachment == null) {
+            null
+        } else {
+            aiGateway.extractAttachment(context, attachment)
+        }
         val effectiveText = problemText.trim()
             .ifBlank { extractionResult?.extractedText?.trim().orEmpty() }
+        val effectiveAttempt = studentAttemptText?.trim().orEmpty()
+            .ifBlank { extractionResult?.detectedStudentAttempt?.trim().orEmpty() }
+        val checkWorkActive = isCheckMyWork
         val matchedKc = if (effectiveText.isNotBlank()) {
             findBestKnowledgeMatch(effectiveText, selectedDiscipline)
         } else null
@@ -287,7 +429,7 @@ class CognivaRepository(
         val sessionId = "sess_${UUID.randomUUID().toString().take(10)}"
         val now = System.currentTimeMillis()
 
-        val requiresConfirmation = effectiveText.isBlank() || attachment != null
+        val requiresConfirmation = effectiveText.isBlank() || (attachment != null && !preConfirmedAttachmentText)
         val initialState = if (requiresConfirmation) {
             SessionState.INPUT_VALIDATION
         } else {
@@ -295,7 +437,16 @@ class CognivaRepository(
         }
 
         val plan = if (!requiresConfirmation && effectiveText.isNotBlank()) {
-            aiGateway.buildGuidedProblemPlan(effectiveText, selectedDiscipline, matchedKc)
+            if (checkWorkActive) {
+                aiGateway.buildCheckWorkPlan(
+                    problemText = effectiveText,
+                    studentAttemptText = effectiveAttempt,
+                    selectedDiscipline = selectedDiscipline,
+                    matchedKnowledge = matchedKc
+                )
+            } else {
+                aiGateway.buildGuidedProblemPlan(effectiveText, selectedDiscipline, matchedKc)
+            }
         } else null
 
         val resolvedStatus = plan?.aiStatus?.name ?: aiGateway.capabilityStatus.name
@@ -326,7 +477,9 @@ class CognivaRepository(
             pausedStepIndex = null,
             currentStepIndex = 0,
             totalSteps = plan?.steps?.size ?: 0,
-            extractionStatus = extractionResult?.status?.name ?: VerificationStatus.VERIFIED.name,
+            extractionStatus = preExtractedStatus?.name
+                ?: extractionResult?.status?.name
+                ?: VerificationStatus.VERIFIED.name,
             aiCapabilityStatus = resolvedStatus,
             independentCompleted = false,
             hintsUsedCount = 0,
@@ -392,15 +545,20 @@ class CognivaRepository(
         }
 
         if (!requiresConfirmation && plan != null) {
-            insertStep1TutorPrompt(remoteSessionToCreate, plan)
+            insertInitialPlanDialogue(
+                session = remoteSessionToCreate,
+                plan = plan,
+                studentAttemptText = effectiveAttempt,
+                matchedKc = matchedKc
+            )
         }
 
         dao.insertAuditLog(
             AuditLogEntity(
                 category = "SESSION_LIFECYCLE",
-                eventName = "Session Created ($initialState)",
+                eventName = if (checkWorkActive) "Check-Work Session Created ($initialState)" else "Session Created ($initialState)",
                 verificationStatus = remoteSessionToCreate.aiCapabilityStatus,
-                detail = "Session $sessionId initialized. Attachment=${attachment != null}, OCR=${remoteSessionToCreate.extractionStatus}."
+                detail = "Session $sessionId initialized. Attachment=${attachment != null}, OCR=${remoteSessionToCreate.extractionStatus}, CheckWork=$checkWorkActive."
             )
         )
 
@@ -410,14 +568,21 @@ class CognivaRepository(
     suspend fun confirmProblemStatement(
         sessionId: String,
         confirmedText: String,
-        discipline: Discipline
+        discipline: Discipline,
+        studentAttemptText: String? = null,
+        isCheckMyWork: Boolean = false
     ) {
         val existing = dao.getSessionById(sessionId) ?: return
         val cleanText = confirmedText.trim()
         if (cleanText.isEmpty()) return
 
         val matchedKc = findBestKnowledgeMatch(cleanText, discipline)
-        val plan = aiGateway.buildGuidedProblemPlan(cleanText, discipline, matchedKc)
+        val cleanAttempt = studentAttemptText?.trim().orEmpty()
+        val plan = if (isCheckMyWork) {
+            aiGateway.buildCheckWorkPlan(cleanText, cleanAttempt, discipline, matchedKc)
+        } else {
+            aiGateway.buildGuidedProblemPlan(cleanText, discipline, matchedKc)
+        }
 
         val updated = existing.copy(
             title = plan.title,
@@ -453,14 +618,24 @@ class CognivaRepository(
             )
         )
 
-        insertStep1TutorPrompt(transitioned, plan)
+        insertInitialPlanDialogue(
+            session = transitioned,
+            plan = plan,
+            studentAttemptText = cleanAttempt,
+            matchedKc = matchedKc
+        )
     }
 
     private suspend fun persistPlanStepsAndTransitionSession(
         session: TutoringSessionEntity,
         plan: com.example.domain.ai.GuidedProblemPlan
     ): TutoringSessionEntity {
+        val preDone = if (plan.isCheckWorkMode && plan.aiStatus != VerificationStatus.FAILED) {
+            plan.preCompletedStepCount.coerceIn(0, plan.steps.size)
+        } else 0
+
         val stepEntities = plan.steps.map { bp ->
+            val validatedFromWork = bp.stepIndex < preDone
             ProblemStepEntity(
                 id = "${session.id}_step_${bp.stepIndex}",
                 sessionId = session.id,
@@ -475,15 +650,25 @@ class CognivaRepository(
                 hintLevel3 = bp.hintLevel3,
                 hintLevel4 = bp.hintLevel4,
                 fullExplanation = bp.fullExplanation,
+                completed = validatedFromWork,
+                completedIndependently = validatedFromWork,
                 knowledgeComponentId = bp.knowledgeComponentId,
                 verificationStatus = bp.verificationStatus.name
             )
         }
         dao.insertSteps(stepEntities)
 
+        val allPreDone = preDone >= stepEntities.size && stepEntities.isNotEmpty()
+        val nextActiveIdx = if (stepEntities.isEmpty()) 0 else preDone.coerceIn(0, stepEntities.lastIndex)
+        val nextState = if (allPreDone) {
+            SessionState.INDEPENDENT_CHECK
+        } else {
+            SessionState.WAITING_FOR_STUDENT
+        }
+
         val transitioned = session.copy(
-            sessionState = SessionState.WAITING_FOR_STUDENT.name,
-            currentStepIndex = 0,
+            sessionState = nextState.name,
+            currentStepIndex = nextActiveIdx,
             totalSteps = stepEntities.size,
             updatedAt = System.currentTimeMillis()
         )
@@ -491,11 +676,14 @@ class CognivaRepository(
         return transitioned
     }
 
-    private suspend fun insertStep1TutorPrompt(
+    private suspend fun insertInitialPlanDialogue(
         session: TutoringSessionEntity,
-        plan: com.example.domain.ai.GuidedProblemPlan
+        plan: com.example.domain.ai.GuidedProblemPlan,
+        studentAttemptText: String,
+        matchedKc: KnowledgeComponentEntity?
     ) {
-        val firstStep = dao.getStepsForSession(session.id).firstOrNull()
+        val steps = dao.getStepsForSession(session.id)
+        val firstStep = steps.firstOrNull()
         if (firstStep != null && plan.aiStatus == VerificationStatus.FAILED) {
             insertAndSyncDialogueTurn(
                 DialogueTurnEntity(
@@ -508,6 +696,108 @@ class CognivaRepository(
                     knowledgeComponentId = firstStep.knowledgeComponentId,
                     verificationStatus = firstStep.verificationStatus,
                     isSampleGuidance = plan.isIllustrativeGuidance
+                )
+            )
+            return
+        }
+
+        if (!plan.isCheckWorkMode) return
+
+        val allPreDone = session.sessionState == SessionState.INDEPENDENT_CHECK.name
+        val targetStepIndex = if (allPreDone) null else session.currentStepIndex
+        val activeStep = steps.getOrNull(session.currentStepIndex)
+
+        if (studentAttemptText.isNotBlank()) {
+            insertAndSyncDialogueTurn(
+                DialogueTurnEntity(
+                    sessionId = session.id,
+                    role = DialogueRole.STUDENT.name,
+                    messageType = if (allPreDone) {
+                        DialogueMessageType.INDEPENDENT_VERIFICATION.name
+                    } else {
+                        DialogueMessageType.STUDENT_ATTEMPT.name
+                    },
+                    content = "Submitted attempt:\n$studentAttemptText",
+                    classification = null,
+                    stepIndex = targetStepIndex,
+                    knowledgeComponentId = activeStep?.knowledgeComponentId,
+                    verificationStatus = VerificationStatus.VERIFIED.name,
+                    isSampleGuidance = false
+                )
+            )
+        }
+
+        val diagnosticBody = plan.workDiagnosticSummary.orEmpty()
+        if (allPreDone) {
+            val promptResult = aiGateway.generateIndependentVerificationPrompt(
+                problemText = session.confirmedProblemText.ifBlank { session.rawInputText },
+                completedSteps = steps,
+                matchedKnowledge = matchedKc
+            )
+            val combinedContent = buildString {
+                if (diagnosticBody.isNotBlank()) {
+                    append(diagnosticBody)
+                    append("\n\n")
+                }
+                append("Stage 6 · Independent Verification:\n")
+                append(promptResult.promptText)
+            }
+            insertAndSyncDialogueTurn(
+                DialogueTurnEntity(
+                    sessionId = session.id,
+                    role = DialogueRole.TUTOR.name,
+                    messageType = DialogueMessageType.INDEPENDENT_VERIFICATION.name,
+                    content = combinedContent,
+                    classification = ResponseClassification.CORRECT.name,
+                    stepIndex = null,
+                    knowledgeComponentId = activeStep?.knowledgeComponentId,
+                    verificationStatus = if (promptResult.verificationStatus == VerificationStatus.FAILED) {
+                        VerificationStatus.FAILED.name
+                    } else {
+                        plan.aiStatus.name
+                    },
+                    isSampleGuidance = plan.isIllustrativeGuidance || promptResult.isSampleGuidance
+                )
+            )
+        } else if (diagnosticBody.isNotBlank()) {
+            val creditedPrefix = if (plan.preCompletedStepCount > 0) {
+                "Validated Steps 1–${plan.preCompletedStepCount} from your working.\n\n"
+            } else {
+                ""
+            }
+            insertAndSyncDialogueTurn(
+                DialogueTurnEntity(
+                    sessionId = session.id,
+                    role = DialogueRole.TUTOR.name,
+                    messageType = DialogueMessageType.EVALUATION_FEEDBACK.name,
+                    content = creditedPrefix + diagnosticBody,
+                    classification = if (plan.diagnosedMisconception != null) {
+                        ResponseClassification.INCORRECT.name
+                    } else {
+                        ResponseClassification.PARTIALLY_CORRECT.name
+                    },
+                    stepIndex = targetStepIndex,
+                    knowledgeComponentId = activeStep?.knowledgeComponentId,
+                    verificationStatus = plan.aiStatus.name,
+                    isSampleGuidance = plan.isIllustrativeGuidance
+                )
+            )
+        }
+
+        if (!plan.diagnosedMisconception.isNullOrBlank()) {
+            insertAndSyncLearningAttempt(
+                LearningAttemptEntity(
+                    sessionId = session.id,
+                    knowledgeComponentId = activeStep?.knowledgeComponentId ?: matchedKc?.id ?: "kc_general",
+                    conceptName = matchedKc?.conceptName ?: session.topic,
+                    discipline = session.discipline,
+                    topic = session.topic,
+                    isEligibleIndependent = true,
+                    isCorrect = false,
+                    usedHint = false,
+                    maxHintLevel = 0,
+                    clarificationRequested = false,
+                    misconceptionTag = plan.diagnosedMisconception
                 )
             )
         }
@@ -652,7 +942,7 @@ class CognivaRepository(
                             "Stage 6 · Independent Verification:\n" +
                             promptResult.promptText,
                         classification = eval.classification.name,
-                        stepIndex = currentStep.stepIndex,
+                        stepIndex = null,
                         knowledgeComponentId = currentStep.knowledgeComponentId,
                         verificationStatus = if (promptResult.verificationStatus == VerificationStatus.FAILED) {
                             VerificationStatus.FAILED.name
@@ -872,10 +1162,10 @@ class CognivaRepository(
             DialogueTurnEntity(
                 sessionId = session.id,
                 role = DialogueRole.STUDENT.name,
-                messageType = DialogueMessageType.STUDENT_ATTEMPT.name,
+                messageType = DialogueMessageType.INDEPENDENT_VERIFICATION.name,
                 content = responseText,
                 classification = null,
-                stepIndex = session.currentStepIndex,
+                stepIndex = null,
                 knowledgeComponentId = session.activeKnowledgeComponentId,
                 verificationStatus = VerificationStatus.VERIFIED.name,
                 isSampleGuidance = false
@@ -900,7 +1190,7 @@ class CognivaRepository(
                     messageType = DialogueMessageType.INDEPENDENT_VERIFICATION.name,
                     content = checkEval.feedbackText,
                     classification = ResponseClassification.PARTIALLY_CORRECT.name,
-                    stepIndex = session.currentStepIndex,
+                    stepIndex = null,
                     knowledgeComponentId = session.activeKnowledgeComponentId,
                     verificationStatus = checkEval.verificationStatus.name,
                     isSampleGuidance = checkEval.isSampleGuidance
@@ -919,11 +1209,41 @@ class CognivaRepository(
         dao.updateSession(updatedSession)
         syncSessionRemote(updatedSession)
 
+        // Dynamically distill a study note into Knowledge Base if live AI is active and no near-match exists
+        var resolvedKcId = session.activeKnowledgeComponentId
+        var resolvedConceptName = kc?.conceptName ?: session.topic
+        if (aiGateway.liveAiAvailable && kc == null) {
+            val disc = Discipline.entries.firstOrNull {
+                it.label.equals(session.discipline, ignoreCase = true)
+            } ?: Discipline.MATHEMATICS
+            val synthesized = aiGateway.extractKnowledgeFromSession(
+                problemText = session.confirmedProblemText.ifBlank { session.rawInputText },
+                discipline = disc,
+                topic = session.topic,
+                steps = steps
+            )
+            if (synthesized.success) {
+                val savedKc = persistSynthesizedKnowledge(
+                    result = synthesized,
+                    provenanceType = "LEARNED_IN_SESSION",
+                    university = session.university,
+                    faculty = session.faculty,
+                    course = session.course ?: "${disc.label} Guided Study",
+                    sourceReference = "Distilled from session: ${session.title}"
+                )
+                resolvedKcId = savedKc.id
+                resolvedConceptName = savedKc.conceptName
+                val linkedSession = updatedSession.copy(activeKnowledgeComponentId = savedKc.id)
+                dao.updateSession(linkedSession)
+                syncSessionRemote(linkedSession)
+            }
+        }
+
         insertAndSyncLearningAttempt(
             LearningAttemptEntity(
                 sessionId = session.id,
-                knowledgeComponentId = session.activeKnowledgeComponentId ?: "kc_general",
-                conceptName = kc?.conceptName ?: session.topic,
+                knowledgeComponentId = resolvedKcId ?: "kc_general",
+                conceptName = resolvedConceptName,
                 discipline = session.discipline,
                 topic = session.topic,
                 isEligibleIndependent = allIndependent,
@@ -948,8 +1268,8 @@ class CognivaRepository(
                 messageType = DialogueMessageType.INDEPENDENT_VERIFICATION.name,
                 content = "${checkEval.feedbackText}\n\nSession Complete · $completionLabel",
                 classification = ResponseClassification.CORRECT.name,
-                stepIndex = session.currentStepIndex,
-                knowledgeComponentId = session.activeKnowledgeComponentId,
+                stepIndex = null,
+                knowledgeComponentId = resolvedKcId,
                 verificationStatus = checkEval.verificationStatus.name,
                 isSampleGuidance = checkEval.isSampleGuidance
             )
@@ -1129,13 +1449,53 @@ class CognivaRepository(
                     messageType = DialogueMessageType.INDEPENDENT_VERIFICATION.name,
                     content = "Stage 6 · Independent Verification:\n${promptResult.promptText}",
                     classification = null,
-                    stepIndex = currentStep.stepIndex,
+                    stepIndex = null,
                     knowledgeComponentId = currentStep.knowledgeComponentId,
                     verificationStatus = promptResult.verificationStatus.name,
                     isSampleGuidance = promptResult.isSampleGuidance
                 )
             )
         }
+    }
+
+    suspend fun generateSimilarProblemForSession(
+        sessionId: String,
+        increaseChallenge: Boolean = false
+    ): SimilarProblemResult {
+        val session = dao.getSessionById(sessionId) ?: return SimilarProblemResult(
+            success = false,
+            status = VerificationStatus.FAILED,
+            errorMessage = "Session not found."
+        )
+        val steps = dao.getStepsForSession(sessionId)
+        val kc = session.activeKnowledgeComponentId?.let { dao.getKnowledgeComponentById(it) }
+        val disc = Discipline.entries.firstOrNull {
+            it.label.equals(session.discipline, ignoreCase = true)
+        } ?: Discipline.MATHEMATICS
+
+        return aiGateway.generateSimilarPracticeProblem(
+            previousProblemText = session.confirmedProblemText.ifBlank { session.rawInputText },
+            discipline = disc,
+            conceptName = kc?.conceptName ?: session.topic,
+            steps = steps,
+            increaseChallenge = increaseChallenge
+        )
+    }
+
+    suspend fun generateSimilarProblemForConcept(
+        kc: KnowledgeComponentEntity,
+        increaseChallenge: Boolean = false
+    ): SimilarProblemResult {
+        val disc = Discipline.entries.firstOrNull {
+            it.label.equals(kc.discipline, ignoreCase = true)
+        } ?: Discipline.MATHEMATICS
+        return aiGateway.generateSimilarPracticeProblem(
+            previousProblemText = kc.workedExample.ifBlank { kc.definition },
+            discipline = disc,
+            conceptName = kc.conceptName,
+            steps = emptyList(),
+            increaseChallenge = increaseChallenge
+        )
     }
 
     suspend fun deleteSession(sessionId: String) {

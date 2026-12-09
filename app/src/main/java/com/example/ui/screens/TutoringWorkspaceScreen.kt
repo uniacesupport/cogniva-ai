@@ -40,6 +40,7 @@ import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
@@ -115,6 +116,7 @@ fun TutoringWorkspaceScreen(
     isProcessing: Boolean,
     stepChoices: StepChoicesResult?,
     isGeneratingChoices: Boolean,
+    isGeneratingSimilar: Boolean = false,
     onConfirmProblem: (sessionId: String, text: String, discipline: Discipline) -> Unit,
     onSubmitResponse: (sessionId: String, text: String) -> Unit,
     onToggleStepChoices: (sessionId: String) -> Unit,
@@ -123,6 +125,7 @@ fun TutoringWorkspaceScreen(
     onRevealStep: (sessionId: String) -> Unit,
     onRequestWhyClarification: (sessionId: String, customQuestion: String) -> Unit,
     onRequestHint: (sessionId: String) -> Unit,
+    onTrySimilarProblem: (sessionId: String, increaseChallenge: Boolean) -> Unit = { _, _ -> },
     onNavigateToStudy: () -> Unit,
     onNavigateToProgress: () -> Unit,
     modifier: Modifier = Modifier
@@ -131,6 +134,7 @@ fun TutoringWorkspaceScreen(
         Box(
             modifier = modifier
                 .fillMaxSize()
+                .statusBarsPadding()
                 .padding(24.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -188,6 +192,7 @@ fun TutoringWorkspaceScreen(
     var showWhyDialog by remember { mutableStateOf(false) }
     var customWhyQuestion by remember { mutableStateOf("") }
     val expandedCompletedSteps = remember(session.id) { mutableStateMapOf<Int, Boolean>() }
+    var pendingRevealStepIndex by remember(session.id) { mutableStateOf<Int?>(null) }
 
     val stepTurnsMap = remember(dialogue) {
         dialogue
@@ -198,6 +203,15 @@ fun TutoringWorkspaceScreen(
                     it.stepIndex != null
             }
             .groupBy { it.stepIndex!! }
+    }
+
+    val revealedStepIndices = remember(stepTurnsMap) {
+        stepTurnsMap.filterValues { turns ->
+            turns.any {
+                it.messageType == DialogueMessageType.HINT.name &&
+                    it.content.contains("Revealed ·")
+            }
+        }.keys
     }
 
     val stage6Turns = remember(dialogue) {
@@ -224,9 +238,20 @@ fun TutoringWorkspaceScreen(
     val density = LocalDensity.current
     val isImeVisible = WindowInsets.ime.getBottom(density) > 0
 
-    // Calculate the target index in the LazyColumn so we focus on the active step (or Stage 6)
+    LaunchedEffect(isImeVisible) {
+        if (isImeVisible) {
+            pendingRevealStepIndex = null
+        }
+    }
+
+    val revealedFocusReady = pendingRevealStepIndex != null &&
+        revealedStepIndices.contains(pendingRevealStepIndex)
+
+    // Focus either the freshly revealed step (so its explanation stays in view) or the active step / Stage 6
     val noticeCount = errorNotices.size
     val targetStepLazyIndex = when {
+        revealedFocusReady && steps.isNotEmpty() ->
+            noticeCount + pendingRevealStepIndex!!.coerceIn(0, steps.lastIndex)
         showStage6Card -> noticeCount + steps.size
         steps.isNotEmpty() -> noticeCount + session.currentStepIndex.coerceIn(0, steps.lastIndex)
         else -> 0
@@ -238,20 +263,24 @@ fun TutoringWorkspaceScreen(
         dialogue.lastOrNull()?.id,
         stepChoices?.stepIndex,
         isProcessing,
-        isImeVisible
+        isImeVisible,
+        revealedFocusReady,
+        pendingRevealStepIndex
     ) {
         val totalItems = noticeCount + steps.size + if (showStage6Card) 1 else 0
         if (totalItems > 0 && state != SessionState.INPUT_VALIDATION) {
-            if (isImeVisible) {
+            if (isImeVisible || revealedFocusReady) {
                 delay(120)
             }
             val safeIdx = targetStepLazyIndex.coerceIn(0, totalItems - 1)
             listState.animateScrollToItem(safeIdx)
-            val targetVisible = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == safeIdx }
-            if (targetVisible != null) {
-                val overflow = (targetVisible.offset + targetVisible.size) - listState.layoutInfo.viewportEndOffset
-                if (overflow > 0) {
-                    listState.animateScrollBy(overflow.toFloat())
+            if (!revealedFocusReady) {
+                val targetVisible = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == safeIdx }
+                if (targetVisible != null) {
+                    val overflow = (targetVisible.offset + targetVisible.size) - listState.layoutInfo.viewportEndOffset
+                    if (overflow > 0) {
+                        listState.animateScrollBy(overflow.toFloat())
+                    }
                 }
             }
         }
@@ -280,6 +309,7 @@ fun TutoringWorkspaceScreen(
             confirmButton = {
                 Button(
                     onClick = {
+                        pendingRevealStepIndex = null
                         onRequestWhyClarification(session.id, customWhyQuestion)
                         customWhyQuestion = ""
                         showWhyDialog = false
@@ -365,11 +395,25 @@ fun TutoringWorkspaceScreen(
                             modifier = Modifier.weight(1f)
                         )
 
-                        VerificationBadge(
-                            status = VerificationStatus.entries.firstOrNull {
-                                it.name == session.aiCapabilityStatus
-                            } ?: VerificationStatus.UNAVAILABLE
-                        )
+                        val headerAiStatus = VerificationStatus.entries.firstOrNull {
+                            it.name == session.aiCapabilityStatus
+                        } ?: VerificationStatus.UNAVAILABLE
+                        if (headerAiStatus == VerificationStatus.FAILED || headerAiStatus == VerificationStatus.UNAVAILABLE) {
+                            VerificationBadge(status = headerAiStatus)
+                        } else if (!session.activeKnowledgeComponentId.isNullOrBlank()) {
+                            Surface(
+                                color = StatusVerifiedGreen.copy(alpha = 0.12f),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text(
+                                    text = "From Notes",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = StatusVerifiedGreen,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
                     }
 
                     if (!compactImeLayout && state != SessionState.INPUT_VALIDATION) {
@@ -515,7 +559,8 @@ fun TutoringWorkspaceScreen(
                             step.stepIndex == session.currentStepIndex &&
                             state != SessionState.SESSION_COMPLETED &&
                             state != SessionState.INDEPENDENT_CHECK
-                        val isExpanded = expandedCompletedSteps[step.stepIndex] ?: false
+                        val isExpanded = expandedCompletedSteps[step.stepIndex]
+                            ?: revealedStepIndices.contains(step.stepIndex)
 
                         RoadmapStepItem(
                             step = step,
@@ -529,9 +574,15 @@ fun TutoringWorkspaceScreen(
                             stepChoices = stepChoices,
                             isProcessing = isProcessing,
                             isGeneratingChoices = isGeneratingChoices,
-                            onSelectChoice = { label -> onSelectChoice(session.id, label) },
+                            onSelectChoice = { label ->
+                                pendingRevealStepIndex = null
+                                onSelectChoice(session.id, label)
+                            },
                             onDismissChoices = onDismissChoices,
-                            onRetryAttempt = { text -> onSubmitResponse(session.id, text) }
+                            onRetryAttempt = { text ->
+                                pendingRevealStepIndex = null
+                                onSubmitResponse(session.id, text)
+                            }
                         )
 
                         if (index < steps.lastIndex || showStage6Card) {
@@ -547,7 +598,10 @@ fun TutoringWorkspaceScreen(
                                 turns = stage6Turns,
                                 isCompleted = state == SessionState.SESSION_COMPLETED,
                                 isProcessing = isProcessing && state == SessionState.INDEPENDENT_CHECK,
-                                onRetryAttempt = { text -> onSubmitResponse(session.id, text) }
+                                onRetryAttempt = { text ->
+                                    pendingRevealStepIndex = null
+                                    onSubmitResponse(session.id, text)
+                                }
                             )
                         }
                     }
@@ -588,7 +642,10 @@ fun TutoringWorkspaceScreen(
                                     ) {
                                         if (canUseStepActions) {
                                             OutlinedButton(
-                                                onClick = { onToggleStepChoices(session.id) },
+                                                onClick = {
+                                                    pendingRevealStepIndex = null
+                                                    onToggleStepChoices(session.id)
+                                                },
                                                 enabled = !isProcessing && !isGeneratingChoices,
                                                 shape = RoundedCornerShape(12.dp),
                                                 contentPadding = PaddingValues(horizontal = 12.dp),
@@ -620,7 +677,10 @@ fun TutoringWorkspaceScreen(
                                             }
 
                                             OutlinedButton(
-                                                onClick = { onRevealStep(session.id) },
+                                                onClick = {
+                                                    pendingRevealStepIndex = session.currentStepIndex
+                                                    onRevealStep(session.id)
+                                                },
                                                 enabled = !isProcessing && !isGeneratingChoices,
                                                 shape = RoundedCornerShape(12.dp),
                                                 contentPadding = PaddingValues(horizontal = 12.dp),
@@ -639,7 +699,10 @@ fun TutoringWorkspaceScreen(
                                         }
 
                                         OutlinedButton(
-                                            onClick = { onRequestHint(session.id) },
+                                            onClick = {
+                                                pendingRevealStepIndex = null
+                                                onRequestHint(session.id)
+                                            },
                                             enabled = !isProcessing && canUseStepActions && currentStep.hintsUsedForStep < 5,
                                             shape = RoundedCornerShape(12.dp),
                                             contentPadding = PaddingValues(horizontal = 12.dp),
@@ -743,6 +806,7 @@ fun TutoringWorkspaceScreen(
 
                                         IconButton(
                                             onClick = {
+                                                pendingRevealStepIndex = null
                                                 val payload = studentInput
                                                 studentInput = ""
                                                 onSubmitResponse(session.id, payload)
@@ -778,6 +842,8 @@ fun TutoringWorkspaceScreen(
                     }
                 } else {
                     // Session completed quick action bar in full-screen Tutor mode
+                    var increaseChallenge by rememberSaveable(session.id) { mutableStateOf(false) }
+
                     Surface(
                         color = MaterialTheme.colorScheme.surface,
                         tonalElevation = 2.dp,
@@ -787,43 +853,99 @@ fun TutoringWorkspaceScreen(
                             HorizontalDivider(
                                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
                             )
-                            Row(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                OutlinedButton(
-                                    onClick = onNavigateToProgress,
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .defaultMinSize(minHeight = 48.dp)
-                                        .testTag("view_mastery_button")
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Analytics,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
+                                    Button(
+                                        onClick = {
+                                            onTrySimilarProblem(session.id, increaseChallenge)
+                                        },
+                                        enabled = !isProcessing && !isGeneratingSimilar,
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .defaultMinSize(minHeight = 48.dp)
+                                            .testTag("try_similar_button")
+                                    ) {
+                                        if (isGeneratingSimilar) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(18.dp),
+                                                color = MaterialTheme.colorScheme.onPrimary,
+                                                strokeWidth = 2.dp
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Text("Generating Practice…", maxLines = 1)
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Rounded.AutoAwesome,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = if (increaseChallenge) "Try Exam Twist" else "Try Similar Problem",
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+
+                                    FilterChip(
+                                        selected = increaseChallenge,
+                                        onClick = { increaseChallenge = !increaseChallenge },
+                                        enabled = !isGeneratingSimilar,
+                                        label = { Text("Exam Twist", maxLines = 1) },
+                                        modifier = Modifier
+                                            .defaultMinSize(minHeight = 48.dp)
+                                            .testTag("exam_twist_chip")
                                     )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("View Mastery", maxLines = 1)
                                 }
-                                Button(
-                                    onClick = onNavigateToStudy,
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .defaultMinSize(minHeight = 48.dp)
-                                        .testTag("new_problem_button")
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Add,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("New Problem", maxLines = 1)
+                                    OutlinedButton(
+                                        onClick = onNavigateToProgress,
+                                        enabled = !isGeneratingSimilar,
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .defaultMinSize(minHeight = 48.dp)
+                                            .testTag("view_mastery_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Analytics,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("View Mastery", maxLines = 1)
+                                    }
+                                    OutlinedButton(
+                                        onClick = onNavigateToStudy,
+                                        enabled = !isGeneratingSimilar,
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .defaultMinSize(minHeight = 48.dp)
+                                            .testTag("new_problem_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Add,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("New Problem", maxLines = 1)
+                                    }
                                 }
                             }
                         }
@@ -877,7 +999,9 @@ private fun ProblemConfirmationPane(
                             style = MaterialTheme.typography.titleLarge,
                             modifier = Modifier.weight(1f)
                         )
-                        VerificationBadge(status = extractionStatus)
+                        if (extractionStatus == VerificationStatus.FAILED || extractionStatus == VerificationStatus.UNAVAILABLE) {
+                            VerificationBadge(status = extractionStatus)
+                        }
                     }
 
                     Text(

@@ -59,6 +59,12 @@ interface CognivaDao {
     @Query("DELETE FROM tutoring_sessions")
     suspend fun clearAllSessions()
 
+    @Query("DELETE FROM knowledge_components WHERE id = :id")
+    suspend fun deleteKnowledgeComponent(id: String)
+
+    @Query("DELETE FROM knowledge_components")
+    suspend fun clearAllKnowledge()
+
     @Query("DELETE FROM knowledge_components WHERE provenanceType = 'STUDENT_UPLOADED'")
     suspend fun clearCustomKnowledge()
 

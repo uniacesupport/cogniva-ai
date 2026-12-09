@@ -1,17 +1,18 @@
 package com.example
 
+import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
@@ -20,7 +21,6 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.MenuBook
@@ -29,10 +29,7 @@ import androidx.compose.material.icons.outlined.Analytics
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Psychology
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
@@ -41,8 +38,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -54,7 +49,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -64,16 +58,22 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.data.preferences.AppPreferences
+import com.example.data.preferences.AppThemeMode
 import com.example.domain.model.Discipline
+import com.example.domain.model.SessionState
 import com.example.firebase.AuthScreen
 import com.example.firebase.configureAppCheck
 import com.example.firebase.signOutUser
 import com.example.ui.screens.KnowledgeBaseScreen
+import com.example.ui.screens.ProblemCaptureOverlay
+import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.ProgressDashboardScreen
 import com.example.ui.screens.StudyWorkspaceScreen
 import com.example.ui.screens.TutoringWorkspaceScreen
 import com.example.ui.theme.CognivaTheme
 import com.example.ui.viewmodel.CognivaViewModel
+import com.example.ui.viewmodel.PhotoCaptureFlowState
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
@@ -81,12 +81,14 @@ import com.google.firebase.auth.auth
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.launch
 
 object CognivaRoutes {
     const val STUDY = "study"
     const val TUTOR = "tutor"
     const val KNOWLEDGE = "knowledge"
     const val PROGRESS = "progress"
+    const val PROFILE = "profile"
 }
 
 private data class NavDestinationItem(
@@ -145,8 +147,34 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         configureAppCheck(this, intent)
         enableEdgeToEdge()
+        val appPreferences = AppPreferences(applicationContext)
         setContent {
-            CognivaTheme {
+            val themeMode by appPreferences.themeMode.collectAsStateWithLifecycle(
+                initialValue = AppThemeMode.AUTO
+            )
+            val useDarkTheme = when (themeMode) {
+                AppThemeMode.AUTO -> isSystemInDarkTheme()
+                AppThemeMode.LIGHT -> false
+                AppThemeMode.DARK -> true
+            }
+            val themeScope = rememberCoroutineScope()
+
+            LaunchedEffect(useDarkTheme) {
+                enableEdgeToEdge(
+                    statusBarStyle = if (useDarkTheme) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    },
+                    navigationBarStyle = if (useDarkTheme) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    }
+                )
+            }
+
+            CognivaTheme(darkTheme = useDarkTheme) {
                 val authFlow = remember { authStateFlow() }
                 val currentUser by authFlow.collectAsStateWithLifecycle(
                     initialValue = Firebase.auth.currentUser
@@ -161,7 +189,12 @@ class MainActivity : ComponentActivity() {
                         CognivaAppRoot(
                             currentUserId = user.uid,
                             displayName = user.displayName,
-                            email = user.email
+                            email = user.email,
+                            photoUrl = user.photoUrl?.toString(),
+                            themeMode = themeMode,
+                            onSelectTheme = { mode ->
+                                themeScope.launch { appPreferences.setThemeMode(mode) }
+                            }
                         )
                     }
                 }
@@ -170,12 +203,14 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CognivaAppRoot(
     currentUserId: String,
     displayName: String?,
-    email: String?
+    email: String?,
+    photoUrl: String?,
+    themeMode: AppThemeMode,
+    onSelectTheme: (AppThemeMode) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -202,6 +237,7 @@ fun CognivaAppRoot(
     val auditLogs by viewModel.auditLogs.collectAsStateWithLifecycle()
     val conceptMastery by viewModel.conceptMastery.collectAsStateWithLifecycle()
     val recommendations by viewModel.adaptiveRecommendations.collectAsStateWithLifecycle()
+    val userProfile by viewModel.userProfile.collectAsStateWithLifecycle()
 
     val activeSession by viewModel.activeSession.collectAsStateWithLifecycle()
     val activeSteps by viewModel.activeSteps.collectAsStateWithLifecycle()
@@ -213,6 +249,9 @@ fun CognivaAppRoot(
     val isProcessing by viewModel.isProcessing.collectAsStateWithLifecycle()
     val activeStepChoices by viewModel.activeStepChoices.collectAsStateWithLifecycle()
     val isGeneratingChoices by viewModel.isGeneratingChoices.collectAsStateWithLifecycle()
+    val photoCaptureState by viewModel.photoCaptureState.collectAsStateWithLifecycle()
+    val isExtractingKnowledge by viewModel.isExtractingKnowledge.collectAsStateWithLifecycle()
+    val isGeneratingSimilar by viewModel.isGeneratingSimilar.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -233,69 +272,27 @@ fun CognivaAppRoot(
         }
     }
 
+    fun openProfile() {
+        navController.navigate(CognivaRoutes.PROFILE) {
+            launchSingleTop = true
+        }
+    }
+
     val isFullScreenTutor = currentRoute == CognivaRoutes.TUTOR && activeSession != null
+    val isProfileRoute = currentRoute == CognivaRoutes.PROFILE
+    val hideChromeBars = isFullScreenTutor || isProfileRoute
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val useRail = maxWidth >= 600.dp && !isFullScreenTutor
+        val useRail = maxWidth >= 600.dp && !hideChromeBars
 
         Scaffold(
             modifier = Modifier.fillMaxSize(),
-            contentWindowInsets = if (isFullScreenTutor) {
-                WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
-            } else {
-                WindowInsets.safeDrawing
-            },
+            contentWindowInsets = WindowInsets.safeDrawing.only(
+                WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom
+            ),
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
-            topBar = {
-                if (!isFullScreenTutor) {
-                    TopAppBar(
-                        title = {
-                            Column {
-                                Text(
-                                    text = stringResource(R.string.app_name),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                val scholarSubtitle = displayName?.takeIf { it.isNotBlank() }
-                                    ?: email?.takeIf { it.isNotBlank() }
-                                if (scholarSubtitle != null) {
-                                    Text(
-                                        text = scholarSubtitle,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        },
-                        actions = {
-                            IconButton(
-                                onClick = {
-                                    signOutUser(
-                                        credentialManager = credentialManager,
-                                        scope = scope
-                                    )
-                                },
-                                modifier = Modifier
-                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                                    .testTag("sign_out_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Outlined.Logout,
-                                    contentDescription = "Sign out of Google account"
-                                )
-                            }
-                        },
-                        colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = MaterialTheme.colorScheme.surface
-                        )
-                    )
-                }
-            },
             bottomBar = {
-                if (!useRail && !isFullScreenTutor) {
+                if (!useRail && !hideChromeBars) {
                     NavigationBar(windowInsets = WindowInsets.navigationBars) {
                         NAV_ITEMS.forEach { item ->
                             val selected = currentRoute == item.route
@@ -358,9 +355,15 @@ fun CognivaAppRoot(
                                 aiStatus = viewModel.aiStatus,
                                 aiNotice = viewModel.aiCapabilityNotice,
                                 isProcessing = isProcessing,
+                                userDisplayName = userProfile.displayName,
+                                userPhotoUrl = photoUrl,
+                                defaultUniversity = userProfile.university,
+                                defaultFaculty = userProfile.faculty,
+                                onOpenProfile = { openProfile() },
                                 onAttachUri = { ctx, uri -> viewModel.selectAttachmentUri(ctx, uri) },
+                                onPhotoCapturedForEdit = { ctx, uri -> viewModel.openPhotoEditor(ctx, uri) },
                                 onClearAttachment = { viewModel.clearAttachment() },
-                                onStartSession = { text, disc, uni, fac, crs ->
+                                onStartSession = { text, disc, uni, fac, crs, attempt, checkWork ->
                                     viewModel.startNewSession(
                                         context = context,
                                         problemText = text,
@@ -368,6 +371,8 @@ fun CognivaAppRoot(
                                         university = uni,
                                         faculty = fac,
                                         course = crs,
+                                        studentAttemptText = attempt,
+                                        isCheckMyWork = checkWork,
                                         onCreated = { navigateToTab(CognivaRoutes.TUTOR) }
                                     )
                                 },
@@ -389,6 +394,7 @@ fun CognivaAppRoot(
                                 isProcessing = isProcessing,
                                 stepChoices = activeStepChoices,
                                 isGeneratingChoices = isGeneratingChoices,
+                                isGeneratingSimilar = isGeneratingSimilar,
                                 onConfirmProblem = { sid, text, disc ->
                                     viewModel.confirmProblemStatement(sid, text, disc)
                                 },
@@ -413,6 +419,16 @@ fun CognivaAppRoot(
                                 onRequestHint = { sid ->
                                     viewModel.requestNextHint(sid)
                                 },
+                                onTrySimilarProblem = { sid, challenge ->
+                                    viewModel.launchSimilarProblemFromSession(
+                                        context = context,
+                                        sessionId = sid,
+                                        increaseChallenge = challenge,
+                                        university = userProfile.university.takeIf { it.isNotBlank() },
+                                        faculty = userProfile.faculty.takeIf { it.isNotBlank() },
+                                        onCreated = { navigateToTab(CognivaRoutes.TUTOR) }
+                                    )
+                                },
                                 onNavigateToStudy = { navigateToTab(CognivaRoutes.STUDY) },
                                 onNavigateToProgress = { navigateToTab(CognivaRoutes.PROGRESS) }
                             )
@@ -421,6 +437,14 @@ fun CognivaAppRoot(
                         composable(CognivaRoutes.KNOWLEDGE) {
                             KnowledgeBaseScreen(
                                 knowledgeComponents = knowledgeComponents,
+                                aiAvailable = viewModel.aiAvailable,
+                                isExtracting = isExtractingKnowledge,
+                                isGeneratingSimilar = isGeneratingSimilar,
+                                userDisplayName = userProfile.displayName,
+                                userPhotoUrl = photoUrl,
+                                defaultUniversity = userProfile.university,
+                                defaultFaculty = userProfile.faculty,
+                                onOpenProfile = { openProfile() },
                                 onAddCustomEntry = { uni, fac, crs, disc, top, name, def, form, cond, src ->
                                     viewModel.addCustomKnowledgeEntry(
                                         university = uni,
@@ -435,6 +459,22 @@ fun CognivaAppRoot(
                                         sourceReference = src
                                     )
                                 },
+                                onExtractFromNotes = { ctx, noteText, imgUri, disc, uni, fac, crs, src, onComplete ->
+                                    viewModel.extractKnowledgeFromNotes(
+                                        context = ctx,
+                                        noteText = noteText,
+                                        imageUriString = imgUri,
+                                        discipline = disc,
+                                        university = uni,
+                                        faculty = fac,
+                                        course = crs,
+                                        sourceReference = src,
+                                        onComplete = onComplete
+                                    )
+                                },
+                                onDeleteConcept = { id ->
+                                    viewModel.deleteKnowledgeComponent(id)
+                                },
                                 onPracticeConcept = { kc ->
                                     val disc = Discipline.entries.firstOrNull {
                                         it.label.equals(kc.discipline, ignoreCase = true)
@@ -443,9 +483,19 @@ fun CognivaAppRoot(
                                         context = context,
                                         problemText = "Guide me through applying ${kc.conceptName}: ${kc.workedExample}",
                                         selectedDiscipline = disc,
-                                        university = kc.university,
-                                        faculty = kc.faculty,
+                                        university = kc.university ?: userProfile.university.takeIf { it.isNotBlank() },
+                                        faculty = kc.faculty ?: userProfile.faculty.takeIf { it.isNotBlank() },
                                         course = kc.course,
+                                        onCreated = { navigateToTab(CognivaRoutes.TUTOR) }
+                                    )
+                                },
+                                onTryTransferConcept = { kc ->
+                                    viewModel.launchSimilarProblemFromConcept(
+                                        context = context,
+                                        kc = kc,
+                                        increaseChallenge = false,
+                                        university = kc.university ?: userProfile.university.takeIf { it.isNotBlank() },
+                                        faculty = kc.faculty ?: userProfile.faculty.takeIf { it.isNotBlank() },
                                         onCreated = { navigateToTab(CognivaRoutes.TUTOR) }
                                     )
                                 }
@@ -460,15 +510,60 @@ fun CognivaAppRoot(
                                 recommendations = recommendations,
                                 auditLogs = auditLogs,
                                 aiStatus = viewModel.aiStatus,
+                                userDisplayName = userProfile.displayName,
+                                userPhotoUrl = photoUrl,
+                                onOpenProfile = { openProfile() },
                                 onLaunchRecommendedPrompt = { prompt ->
                                     viewModel.startNewSession(
                                         context = context,
                                         problemText = prompt,
                                         selectedDiscipline = null,
-                                        university = null,
-                                        faculty = null,
+                                        university = userProfile.university.takeIf { it.isNotBlank() },
+                                        faculty = userProfile.faculty.takeIf { it.isNotBlank() },
                                         course = null,
                                         onCreated = { navigateToTab(CognivaRoutes.TUTOR) }
+                                    )
+                                }
+                            )
+                        }
+
+                        composable(CognivaRoutes.PROFILE) {
+                            val independentSolves = sessions.count {
+                                it.sessionState == SessionState.SESSION_COMPLETED.name && it.independentCompleted
+                            }
+                            val eligibleIndependent = learningAttempts.filter { it.isEligibleIndependent }
+                            val accuracyPct = if (eligibleIndependent.isNotEmpty()) {
+                                (eligibleIndependent.count { it.isCorrect }.toDouble() / eligibleIndependent.size) * 100.0
+                            } else {
+                                null
+                            }
+
+                            ProfileScreen(
+                                profileState = userProfile,
+                                email = email,
+                                photoUrl = photoUrl,
+                                themeMode = themeMode,
+                                aiStatus = viewModel.aiStatus,
+                                aiNotice = viewModel.aiCapabilityNotice,
+                                totalSessions = sessions.size,
+                                independentSolves = independentSolves,
+                                savedConceptsCount = knowledgeComponents.size,
+                                independentAccuracyPct = accuracyPct,
+                                onBack = { navController.popBackStack() },
+                                onSelectTheme = onSelectTheme,
+                                onSaveAcademicProfile = { name, uni, fac, onDone ->
+                                    viewModel.updateAcademicProfile(name, uni, fac, onDone)
+                                },
+                                onRefreshCloudSync = { viewModel.refreshCloudProfile() },
+                                onClearTemporaryCache = { viewModel.clearTemporaryCache(context) },
+                                onNavigateToProgress = {
+                                    navController.popBackStack()
+                                    navigateToTab(CognivaRoutes.PROGRESS)
+                                },
+                                onSignOut = {
+                                    signOutUser(
+                                        credentialManager = credentialManager,
+                                        scope = scope
                                     )
                                 }
                             )
@@ -476,6 +571,41 @@ fun CognivaAppRoot(
                     }
                 }
             }
+        }
+
+        if (photoCaptureState !is PhotoCaptureFlowState.Idle) {
+            ProblemCaptureOverlay(
+                flowState = photoCaptureState,
+                isStartingSession = isProcessing,
+                onCancel = { viewModel.cancelPhotoCaptureFlow() },
+                onCropConfirmed = { croppedUri, sourceUri, displayName ->
+                    viewModel.submitCroppedPhotoForAnalysis(
+                        context = context,
+                        croppedUri = croppedUri,
+                        sourceUri = sourceUri,
+                        displayName = displayName
+                    )
+                },
+                onReCrop = { viewModel.reopenCropFromReview() },
+                onRetryAnalysis = { viewModel.retryPhotoAnalysis(context) },
+                onSwitchToManual = { viewModel.switchCaptureToManualReview() },
+                onConfirmProblem = { confirmedText, discipline, croppedUri, displayName, extractionStatus, attemptText, checkWork ->
+                    viewModel.confirmAnalyzedProblemAndStart(
+                        context = context,
+                        confirmedText = confirmedText,
+                        discipline = discipline,
+                        croppedUri = croppedUri,
+                        displayName = displayName,
+                        extractionStatus = extractionStatus,
+                        university = userProfile.university.takeIf { it.isNotBlank() },
+                        faculty = userProfile.faculty.takeIf { it.isNotBlank() },
+                        course = null,
+                        studentAttemptText = attemptText,
+                        isCheckMyWork = checkWork,
+                        onCreated = { navigateToTab(CognivaRoutes.TUTOR) }
+                    )
+                }
+            )
         }
     }
 }

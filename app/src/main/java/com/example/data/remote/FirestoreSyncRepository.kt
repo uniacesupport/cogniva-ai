@@ -100,6 +100,15 @@ data class RemoteCustomKnowledge(
     val updatedAt: Timestamp? = null
 )
 
+@Keep
+@IgnoreExtraProperties
+data class RemoteUserProfile(
+    val userId: String = "",
+    val displayName: String = "",
+    val university: String? = null,
+    val faculty: String? = null
+)
+
 class FirestoreSyncRepository(
     private val db: FirebaseFirestore
 ) {
@@ -115,7 +124,7 @@ class FirestoreSyncRepository(
         auth.currentUser?.uid
             ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
 
-    suspend fun ensureUserProfile(displayName: String?): Result<Unit> {
+    suspend fun ensureUserProfile(displayName: String?): Result<RemoteUserProfile> {
         var path = "users"
         return try {
             val uid = requireUserId()
@@ -132,19 +141,89 @@ class FirestoreSyncRepository(
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
+                Result.success(
+                    RemoteUserProfile(
+                        userId = uid,
+                        displayName = safeName,
+                        university = null,
+                        faculty = null
+                    )
+                )
             } else {
+                val existingName = snap.getString("displayName")?.takeIf { it.isNotBlank() } ?: safeName
+                val existingUni = snap.getString("university")?.takeIf { it.isNotBlank() }
+                val existingFac = snap.getString("faculty")?.takeIf { it.isNotBlank() }
                 docRef.update(
                     mapOf(
-                        "displayName" to safeName,
+                        "displayName" to existingName.take(120),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
+                Result.success(
+                    RemoteUserProfile(
+                        userId = uid,
+                        displayName = existingName,
+                        university = existingUni,
+                        faculty = existingFac
+                    )
+                )
             }
-            Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateUserAcademicProfile(
+        displayName: String,
+        university: String?,
+        faculty: String?
+    ): Result<RemoteUserProfile> {
+        var path = "users"
+        return try {
+            val uid = requireUserId()
+            val docRef = db.collection("users").document(uid)
+            path = docRef.path
+            val cleanName = displayName.trim().takeIf { it.isNotBlank() }?.take(120)
+                ?: auth.currentUser?.displayName?.takeIf { it.isNotBlank() }?.take(120)
+                ?: "Cogniva Scholar"
+            val cleanUni = university?.trim()?.takeIf { it.isNotBlank() }?.take(160)
+            val cleanFac = faculty?.trim()?.takeIf { it.isNotBlank() }?.take(160)
+            val snap = docRef.get().await()
+            if (!snap.exists()) {
+                val payload = mutableMapOf<String, Any?>(
+                    "userId" to uid,
+                    "displayName" to cleanName,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (cleanUni != null) payload["university"] = cleanUni
+                if (cleanFac != null) payload["faculty"] = cleanFac
+                docRef.set(payload).await()
+            } else {
+                docRef.update(
+                    mapOf(
+                        "displayName" to cleanName,
+                        "university" to cleanUni,
+                        "faculty" to cleanFac,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(
+                RemoteUserProfile(
+                    userId = uid,
+                    displayName = cleanName,
+                    university = cleanUni,
+                    faculty = cleanFac
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }
@@ -344,6 +423,7 @@ class FirestoreSyncRepository(
             val uid = requireUserId()
             val docRef = db.collection("users").document(uid).collection("customKnowledge").document(kc.id)
             path = docRef.path
+            val safeStatus = if (kc.verificationStatus == "PENDING_REVIEW") "PENDING_REVIEW" else "UNVERIFIED"
             val payload = mapOf(
                 "userId" to uid,
                 "university" to kc.university?.take(160),
@@ -356,7 +436,7 @@ class FirestoreSyncRepository(
                 "formula" to kc.formula.take(1000),
                 "applicableConditions" to kc.applicableConditions.take(2000),
                 "sourceReference" to kc.sourceReference.take(500),
-                "verificationStatus" to "UNVERIFIED",
+                "verificationStatus" to safeStatus,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             ).filterValues { it != null }
@@ -366,6 +446,22 @@ class FirestoreSyncRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteCustomKnowledge(kcId: String): Result<Unit> {
+        var path = "users/unknown/customKnowledge/$kcId"
+        return try {
+            val uid = requireUserId()
+            val docRef = db.collection("users").document(uid).collection("customKnowledge").document(kcId)
+            path = docRef.path
+            docRef.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
             Result.failure(e)
         }
     }

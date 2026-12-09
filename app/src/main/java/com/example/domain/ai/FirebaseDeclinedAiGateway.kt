@@ -287,7 +287,20 @@ class FirebaseDeclinedAiGateway : CognivaAiGateway {
         steps: List<ProblemStepEntity>,
         matchedKnowledge: KnowledgeComponentEntity?
     ): IndependentCheckEvaluation {
-        val lower = studentExplanation.lowercase(Locale.ROOT)
+        val lower = studentExplanation.lowercase(Locale.ROOT).trim()
+        val isClarificationRequest = lower.contains("explain") ||
+            lower.contains("what do you mean") ||
+            lower.contains("don't understand") ||
+            lower.endsWith("?")
+        if (isClarificationRequest) {
+            return IndependentCheckEvaluation(
+                passed = false,
+                feedbackText = "Final Verification asks you to briefly explain in your own words why the key step (${matchedKnowledge?.conceptName ?: steps.lastOrNull()?.expectedPrinciple ?: "your chosen method"}) worked for this specific problem before finishing.",
+                verificationStatus = VerificationStatus.UNAVAILABLE,
+                isSampleGuidance = true
+            )
+        }
+
         val wordCount = studentExplanation.split(Regex("\\s+")).filter { it.isNotBlank() }.size
         val stepTokens = steps.flatMap { it.expectedKeywords.split(",") }
             .map { it.trim().lowercase(Locale.ROOT) }
@@ -336,6 +349,29 @@ class FirebaseDeclinedAiGateway : CognivaAiGateway {
             isSampleGuidance = true
         )
     }
+
+    override suspend fun extractKnowledgeFromSession(
+        problemText: String,
+        discipline: Discipline,
+        topic: String,
+        steps: List<ProblemStepEntity>
+    ): SynthesizedKnowledgeResult = SynthesizedKnowledgeResult(
+        success = false,
+        status = VerificationStatus.UNAVAILABLE,
+        errorMessage = "Automatic study-note synthesis requires live Gemini AI."
+    )
+
+    override suspend fun extractKnowledgeFromNotes(
+        context: android.content.Context?,
+        noteText: String,
+        imageUriString: String?,
+        selectedDiscipline: Discipline?,
+        sourceLabel: String
+    ): SynthesizedKnowledgeResult = SynthesizedKnowledgeResult(
+        success = false,
+        status = VerificationStatus.UNAVAILABLE,
+        errorMessage = "AI concept extraction requires Firebase AI Logic. Add a manual concept entry instead."
+    )
 
     private fun inferDiscipline(lower: String, kc: KnowledgeComponentEntity?): Discipline {
         if (kc != null) {
@@ -790,5 +826,50 @@ class FirebaseDeclinedAiGateway : CognivaAiGateway {
             knowledgeComponentId = kc?.id,
             verificationStatus = VerificationStatus.UNAVAILABLE
         )
+    )
+
+    override suspend fun buildCheckWorkPlan(
+        problemText: String,
+        studentAttemptText: String,
+        selectedDiscipline: Discipline?,
+        matchedKnowledge: KnowledgeComponentEntity?
+    ): GuidedProblemPlan {
+        val basePlan = buildGuidedProblemPlan(problemText, selectedDiscipline, matchedKnowledge)
+        val combinedLower = (studentAttemptText + "\n" + problemText).lowercase(Locale.ROOT)
+        val misconceptionFeedback = detectKnownMisconception(combinedLower, matchedKnowledge?.id)
+        val summary = buildString {
+            append("[Local Work Check · Live AI Unavailable]\n")
+            if (misconceptionFeedback != null) {
+                append(misconceptionFeedback)
+            } else {
+                append(
+                    "Full line-by-line solution inspection requires live Gemini AI (declined during setup). " +
+                        "Walk through Step 1 below so Cogniva can check your reasoning using local rules."
+                )
+            }
+        }
+        return basePlan.copy(
+            isCheckWorkMode = true,
+            preCompletedStepCount = 0,
+            workDiagnosticSummary = summary,
+            diagnosedMisconception = if (misconceptionFeedback != null) {
+                matchedKnowledge?.commonMisconceptions ?: "Misconception detected via local check"
+            } else null,
+            aiStatus = if (matchedKnowledge != null) VerificationStatus.PARTIALLY_VERIFIED else VerificationStatus.UNAVAILABLE
+        )
+    }
+
+    override suspend fun generateSimilarPracticeProblem(
+        previousProblemText: String,
+        discipline: Discipline,
+        conceptName: String,
+        steps: List<ProblemStepEntity>,
+        increaseChallenge: Boolean
+    ): SimilarProblemResult = SimilarProblemResult(
+        success = false,
+        discipline = discipline,
+        targetConceptName = conceptName,
+        status = VerificationStatus.UNAVAILABLE,
+        errorMessage = "Generating fresh transfer practice problems requires live Gemini AI (declined during setup)."
     )
 }

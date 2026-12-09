@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -41,6 +42,7 @@ import com.example.domain.model.ConceptMasterySummary
 import com.example.domain.model.SessionState
 import com.example.domain.model.VerificationStatus
 import com.example.ui.components.MetricSummaryTile
+import com.example.ui.components.ProfileAvatarButton
 import com.example.ui.components.VerificationBadge
 import java.util.Locale
 
@@ -52,6 +54,9 @@ fun ProgressDashboardScreen(
     recommendations: List<AdaptiveRecommendation>,
     auditLogs: List<AuditLogEntity>,
     aiStatus: VerificationStatus,
+    userDisplayName: String,
+    userPhotoUrl: String?,
+    onOpenProfile: () -> Unit,
     onLaunchRecommendedPrompt: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -85,16 +90,30 @@ fun ProgressDashboardScreen(
         LazyColumn(
             modifier = Modifier
                 .widthIn(max = 680.dp)
-                .fillMaxSize(),
+                .fillMaxSize()
+                .statusBarsPadding(),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "Evidence-Based Mastery",
-                        style = MaterialTheme.typography.headlineMedium
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Evidence-Based Mastery",
+                            style = MaterialTheme.typography.headlineMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        ProfileAvatarButton(
+                            displayName = userDisplayName,
+                            photoUrl = userPhotoUrl,
+                            onDarkSurface = false,
+                            onClick = onOpenProfile
+                        )
+                    }
                     Text(
                         text = "Every metric below is computed strictly from logged attempts. Assisted hints are never counted as independent mastery.",
                         style = MaterialTheme.typography.bodySmall,
@@ -203,7 +222,11 @@ fun ProgressDashboardScreen(
                                     color = MaterialTheme.colorScheme.secondary,
                                     fontWeight = FontWeight.Bold
                                 )
-                                VerificationBadge(status = rec.verificationStatus)
+                                if (rec.verificationStatus == VerificationStatus.FAILED ||
+                                    rec.verificationStatus == VerificationStatus.UNAVAILABLE
+                                ) {
+                                    VerificationBadge(status = rec.verificationStatus)
+                                }
                             }
                             Text(text = rec.title, style = MaterialTheme.typography.titleMedium)
                             Text(

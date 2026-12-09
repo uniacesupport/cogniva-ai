@@ -49,7 +49,6 @@ import com.example.data.local.entity.ProblemStepEntity
 import com.example.domain.ai.StepChoicesResult
 import com.example.domain.model.DialogueMessageType
 import com.example.domain.model.DialogueRole
-import com.example.domain.model.ResponseClassification
 import com.example.domain.model.VerificationStatus
 import com.example.ui.theme.ScholarCobalt
 import com.example.ui.theme.ScholarCobaltDark
@@ -128,7 +127,10 @@ fun RoadmapStepItem(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        StepModePill(independent = step.completedIndependently)
+                        StepModePill(
+                            independent = step.completedIndependently,
+                            creditedFromWork = turnsForStep.isEmpty() && step.completedIndependently
+                        )
                         Icon(
                             imageVector = if (isExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
                             contentDescription = if (isExpanded) "Collapse step" else "Expand step",
@@ -354,9 +356,12 @@ fun StepDialogueList(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
+                            val isRevealedTurn = msgType == DialogueMessageType.HINT &&
+                                turn.content.contains("Revealed ·")
                             val label = when {
                                 status == VerificationStatus.FAILED -> "AI Connection Notice"
                                 msgType == DialogueMessageType.CLARIFICATION_EXPLANATION -> "Why Did We Do That?"
+                                isRevealedTurn -> "Revealed Explanation"
                                 msgType == DialogueMessageType.HINT -> "Guided Hint"
                                 msgType == DialogueMessageType.INDEPENDENT_VERIFICATION -> "Independent Check"
                                 else -> "Cogniva Tutor"
@@ -367,23 +372,21 @@ fun StepDialogueList(
                                 color = if (status == VerificationStatus.FAILED) StatusUnavailableCrimson else MaterialTheme.colorScheme.primary,
                                 fontWeight = FontWeight.SemiBold
                             )
-                            VerificationBadge(status = status)
-                        }
-
-                        if (!turn.classification.isNullOrBlank()) {
-                            val cls = ResponseClassification.entries.firstOrNull { it.name == turn.classification }
-                            if (cls != null) {
-                                Text(
-                                    text = cls.displayName,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (cls == ResponseClassification.CORRECT) StatusVerifiedGreen else StatusPartialAmber,
-                                    fontWeight = FontWeight.Medium
-                                )
+                            if (status == VerificationStatus.FAILED || status == VerificationStatus.UNAVAILABLE) {
+                                VerificationBadge(status = status)
                             }
                         }
 
+                        val displayContent = if (msgType == DialogueMessageType.HINT &&
+                            turn.content.contains("Revealed ·") &&
+                            turn.content.contains("\n")
+                        ) {
+                            turn.content.substringAfter("\n")
+                        } else {
+                            turn.content
+                        }
                         MathFormattedText(
-                            text = turn.content,
+                            text = displayContent,
                             style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 21.sp),
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -482,13 +485,17 @@ private fun StepChoicesSelector(
 }
 
 @Composable
-private fun StepModePill(independent: Boolean) {
+private fun StepModePill(independent: Boolean, creditedFromWork: Boolean = false) {
     Surface(
         color = if (independent) StatusVerifiedContainer else StatusPartialContainer,
         shape = RoundedCornerShape(8.dp)
     ) {
         Text(
-            text = if (independent) "Independent" else "Assisted",
+            text = when {
+                creditedFromWork -> "Validated"
+                independent -> "Independent"
+                else -> "Assisted"
+            },
             style = MaterialTheme.typography.labelSmall,
             color = if (independent) StatusVerifiedGreen else StatusPartialAmber,
             fontWeight = FontWeight.SemiBold,

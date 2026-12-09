@@ -12,7 +12,9 @@ data class AttachmentExtractionResult(
     val extractedText: String?,
     val status: VerificationStatus,
     val message: String,
-    val detectedMissingOrAmbiguous: String
+    val detectedMissingOrAmbiguous: String,
+    val detectedDiscipline: Discipline? = null,
+    val detectedStudentAttempt: String? = null
 )
 
 data class PlannedStepBlueprint(
@@ -43,7 +45,21 @@ data class GuidedProblemPlan(
     val steps: List<PlannedStepBlueprint>,
     val aiStatus: VerificationStatus,
     val isIllustrativeGuidance: Boolean,
-    val capabilityNotice: String
+    val capabilityNotice: String,
+    val isCheckWorkMode: Boolean = false,
+    val preCompletedStepCount: Int = 0,
+    val workDiagnosticSummary: String? = null,
+    val diagnosedMisconception: String? = null
+)
+
+data class SimilarProblemResult(
+    val success: Boolean,
+    val problemText: String = "",
+    val discipline: Discipline = Discipline.MATHEMATICS,
+    val targetConceptName: String = "",
+    val focusNote: String = "",
+    val status: VerificationStatus = VerificationStatus.UNAVAILABLE,
+    val errorMessage: String? = null
 )
 
 data class ReasoningEvaluation(
@@ -97,6 +113,29 @@ data class StepChoicesResult(
     val isSampleGuidance: Boolean
 )
 
+data class SynthesizedKnowledgeResult(
+    val success: Boolean,
+    val status: VerificationStatus,
+    val errorMessage: String? = null,
+    val discipline: Discipline = Discipline.MATHEMATICS,
+    val topic: String = "",
+    val subtopic: String = "",
+    val conceptName: String = "",
+    val definition: String = "",
+    val conceptualExplanation: String = "",
+    val prerequisites: String = "",
+    val formula: String = "",
+    val symbolDefinitions: String = "",
+    val applicableConditions: String = "",
+    val problemSolvingTechniques: String = "",
+    val workedExample: String = "",
+    val commonMisconceptions: String = "",
+    val keywords: String = "",
+    val socraticQuestion: String = "",
+    val comprehensionQuestion: String = "",
+    val comprehensionKeyConcept: String = ""
+)
+
 /**
  * Governed gateway for all AI-backed capabilities in Cogniva AI.
  */
@@ -112,6 +151,21 @@ interface CognivaAiGateway {
         selectedDiscipline: Discipline?,
         matchedKnowledge: KnowledgeComponentEntity?
     ): GuidedProblemPlan
+
+    suspend fun buildCheckWorkPlan(
+        problemText: String,
+        studentAttemptText: String,
+        selectedDiscipline: Discipline?,
+        matchedKnowledge: KnowledgeComponentEntity?
+    ): GuidedProblemPlan
+
+    suspend fun generateSimilarPracticeProblem(
+        previousProblemText: String,
+        discipline: Discipline,
+        conceptName: String,
+        steps: List<ProblemStepEntity>,
+        increaseChallenge: Boolean = false
+    ): SimilarProblemResult
 
     suspend fun evaluateStudentReasoning(
         step: ProblemStepEntity,
@@ -156,4 +210,19 @@ interface CognivaAiGateway {
         matchedKnowledge: KnowledgeComponentEntity?,
         recentDialogue: List<String> = emptyList()
     ): StepChoicesResult
+
+    suspend fun extractKnowledgeFromSession(
+        problemText: String,
+        discipline: Discipline,
+        topic: String,
+        steps: List<ProblemStepEntity>
+    ): SynthesizedKnowledgeResult
+
+    suspend fun extractKnowledgeFromNotes(
+        context: Context?,
+        noteText: String,
+        imageUriString: String?,
+        selectedDiscipline: Discipline?,
+        sourceLabel: String
+    ): SynthesizedKnowledgeResult
 }
