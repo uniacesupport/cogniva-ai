@@ -1,7 +1,11 @@
 package com.example.ui.screens
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -19,35 +23,49 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.outlined.Analytics
+import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
 import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.FastForward
+import androidx.compose.material.icons.rounded.Functions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -55,42 +73,58 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.local.entity.DialogueTurnEntity
 import com.example.data.local.entity.ProblemStepEntity
 import com.example.data.local.entity.TutoringSessionEntity
+import com.example.domain.ai.StepChoicesResult
 import com.example.domain.model.DialogueMessageType
 import com.example.domain.model.DialogueRole
 import com.example.domain.model.Discipline
-import com.example.domain.model.ResponseClassification
 import com.example.domain.model.SessionState
 import com.example.domain.model.VerificationStatus
+import com.example.ui.components.MathFormattedText
 import com.example.ui.components.MathSymbolBar
+import com.example.ui.components.RoadmapStepItem
 import com.example.ui.components.SessionStateRibbon
+import com.example.ui.components.Stage6VerificationCard
 import com.example.ui.components.VerificationBadge
-import com.example.ui.theme.StatusPartialAmber
-import com.example.ui.theme.StatusPartialContainer
-import com.example.ui.theme.StatusVerifiedContainer
+import com.example.ui.theme.NightScholarBg
+import com.example.ui.theme.ScholarCobalt
+import com.example.ui.theme.ScholarCobaltDark
+import com.example.ui.theme.StatusUnavailableContainer
+import com.example.ui.theme.StatusUnavailableCrimson
 import com.example.ui.theme.StatusVerifiedGreen
+import kotlinx.coroutines.delay
 
 @Composable
 fun TutoringWorkspaceScreen(
     session: TutoringSessionEntity?,
     steps: List<ProblemStepEntity>,
     dialogue: List<DialogueTurnEntity>,
+    isProcessing: Boolean,
+    stepChoices: StepChoicesResult?,
+    isGeneratingChoices: Boolean,
     onConfirmProblem: (sessionId: String, text: String, discipline: Discipline) -> Unit,
     onSubmitResponse: (sessionId: String, text: String) -> Unit,
+    onToggleStepChoices: (sessionId: String) -> Unit,
+    onSelectChoice: (sessionId: String, choiceLabel: String) -> Unit,
+    onDismissChoices: () -> Unit,
+    onRevealStep: (sessionId: String) -> Unit,
     onRequestWhyClarification: (sessionId: String, customQuestion: String) -> Unit,
     onRequestHint: (sessionId: String) -> Unit,
     onNavigateToStudy: () -> Unit,
+    onNavigateToProgress: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     if (session == null) {
@@ -138,31 +172,84 @@ fun TutoringWorkspaceScreen(
         return
     }
 
+    BackHandler(enabled = true) {
+        onNavigateToStudy()
+    }
+
     val state = SessionState.entries.firstOrNull { it.name == session.sessionState }
         ?: SessionState.WAITING_FOR_STUDENT
     val currentStep = steps.getOrNull(session.currentStepIndex)
     val listState = rememberLazyListState()
 
     var studentInput by rememberSaveable(session.id) { mutableStateOf("") }
+    var showMathSymbols by rememberSaveable(session.id) { mutableStateOf(false) }
+    var problemExpanded by rememberSaveable(session.id) { mutableStateOf(false) }
+    var hasTruncatedProblem by remember(session.id) { mutableStateOf(false) }
     var showWhyDialog by remember { mutableStateOf(false) }
     var customWhyQuestion by remember { mutableStateOf("") }
+    val expandedCompletedSteps = remember(session.id) { mutableStateMapOf<Int, Boolean>() }
+
+    val stepTurnsMap = remember(dialogue) {
+        dialogue
+            .filter {
+                it.role != DialogueRole.SYSTEM_NOTICE.name &&
+                    it.messageType != DialogueMessageType.PROBLEM_SUBMISSION.name &&
+                    it.messageType != DialogueMessageType.INDEPENDENT_VERIFICATION.name &&
+                    it.stepIndex != null
+            }
+            .groupBy { it.stepIndex!! }
+    }
+
+    val stage6Turns = remember(dialogue) {
+        dialogue.filter {
+            it.messageType == DialogueMessageType.INDEPENDENT_VERIFICATION.name ||
+                (it.stepIndex == null &&
+                    it.role != DialogueRole.SYSTEM_NOTICE.name &&
+                    it.messageType != DialogueMessageType.PROBLEM_SUBMISSION.name)
+        }
+    }
+
+    val errorNotices = remember(dialogue) {
+        dialogue.filter {
+            it.role == DialogueRole.SYSTEM_NOTICE.name &&
+                (it.verificationStatus == VerificationStatus.FAILED.name ||
+                    it.verificationStatus == VerificationStatus.UNAVAILABLE.name)
+        }
+    }
+
+    val showStage6Card = state == SessionState.INDEPENDENT_CHECK ||
+        state == SessionState.SESSION_COMPLETED ||
+        stage6Turns.isNotEmpty()
 
     val density = LocalDensity.current
     val isImeVisible = WindowInsets.ime.getBottom(density) > 0
-    val hasActiveStepCard = currentStep != null &&
-        state != SessionState.SESSION_COMPLETED &&
-        state != SessionState.INPUT_VALIDATION
-    val totalListItems = dialogue.size + if (hasActiveStepCard) 1 else 0
 
-    LaunchedEffect(totalListItems, dialogue.lastOrNull()?.id, isImeVisible) {
-        if (totalListItems > 0) {
+    // Calculate the target index in the LazyColumn so we focus on the active step (or Stage 6)
+    val noticeCount = errorNotices.size
+    val targetStepLazyIndex = when {
+        showStage6Card -> noticeCount + steps.size
+        steps.isNotEmpty() -> noticeCount + session.currentStepIndex.coerceIn(0, steps.lastIndex)
+        else -> 0
+    }
+
+    LaunchedEffect(
+        session.currentStepIndex,
+        dialogue.size,
+        dialogue.lastOrNull()?.id,
+        stepChoices?.stepIndex,
+        isProcessing,
+        isImeVisible
+    ) {
+        val totalItems = noticeCount + steps.size + if (showStage6Card) 1 else 0
+        if (totalItems > 0 && state != SessionState.INPUT_VALIDATION) {
             if (isImeVisible) {
                 delay(120)
             }
-            listState.animateScrollToItem(totalListItems - 1)
-            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()
-            if (lastVisible != null && lastVisible.index == totalListItems - 1) {
-                val overflow = (lastVisible.offset + lastVisible.size) - listState.layoutInfo.viewportEndOffset
+            val safeIdx = targetStepLazyIndex.coerceIn(0, totalItems - 1)
+            listState.animateScrollToItem(safeIdx)
+            val targetVisible = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == safeIdx }
+            if (targetVisible != null) {
+                val overflow = (targetVisible.offset + targetVisible.size) - listState.layoutInfo.viewportEndOffset
                 if (overflow > 0) {
                     listState.animateScrollBy(overflow.toFloat())
                 }
@@ -184,7 +271,7 @@ fun TutoringWorkspaceScreen(
                         value = customWhyQuestion,
                         onValueChange = { customWhyQuestion = it },
                         label = { Text("What would you like clarified?") },
-                        placeholder = { Text("e.g., Why did we differentiate both sides?") },
+                        placeholder = { Text("e.g., Why did we resolve perpendicular components?") },
                         minLines = 2,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -210,6 +297,12 @@ fun TutoringWorkspaceScreen(
         )
     }
 
+    val accentBlue = if (MaterialTheme.colorScheme.background == NightScholarBg) {
+        ScholarCobaltDark
+    } else {
+        ScholarCobalt
+    }
+
     BoxWithConstraints(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
@@ -220,44 +313,58 @@ fun TutoringWorkspaceScreen(
                 .widthIn(max = 720.dp)
                 .fillMaxSize()
         ) {
-            // Top Session Header & State Machine Ribbon
+            // Full-Screen Top Bar + Problem Header ("X" close, problem statement, step progress)
             Surface(
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 1.dp,
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
-                    modifier = Modifier.padding(
-                        horizontal = 16.dp,
-                        vertical = if (compactImeLayout) 6.dp else 10.dp
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(if (compactImeLayout) 4.dp else 8.dp)
+                    modifier = Modifier
+                        .statusBarsPadding()
+                        .padding(
+                            top = 4.dp,
+                            bottom = if (compactImeLayout) 8.dp else 12.dp
+                        ),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 6.dp, end = 20.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = session.title,
-                                style = MaterialTheme.typography.titleMedium
+                        IconButton(
+                            onClick = onNavigateToStudy,
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .testTag("close_tutor_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Close tutoring session",
+                                tint = MaterialTheme.colorScheme.onSurface
                             )
-                            if (!compactImeLayout) {
-                                Text(
-                                    text = buildString {
-                                        append(session.discipline)
-                                        append(" · ")
-                                        append(session.topic)
-                                        if (!session.course.isNullOrBlank()) {
-                                            append(" · ${session.course}")
-                                        }
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
                         }
+
+                        Text(
+                            text = when {
+                                compactImeLayout && steps.isNotEmpty() ->
+                                    "Step ${(session.currentStepIndex + 1).coerceAtMost(steps.size)} of ${steps.size}"
+                                state == SessionState.INPUT_VALIDATION ->
+                                    "Confirm Problem · ${session.discipline}"
+                                else ->
+                                    "Your Problem · ${session.discipline}"
+                            },
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+
                         VerificationBadge(
                             status = VerificationStatus.entries.firstOrNull {
                                 it.name == session.aiCapabilityStatus
@@ -265,62 +372,110 @@ fun TutoringWorkspaceScreen(
                         )
                     }
 
-                    SessionStateRibbon(
-                        sessionState = state,
-                        currentStepIndex = session.currentStepIndex,
-                        totalSteps = session.totalSteps,
-                        pausedStepIndex = session.pausedStepIndex
-                    )
+                    if (!compactImeLayout && state != SessionState.INPUT_VALIDATION) {
+                        val problemDisplay = session.confirmedProblemText.ifBlank { session.rawInputText }
+                        if (problemDisplay.isNotBlank()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp)
+                                    .clickable(enabled = hasTruncatedProblem || problemExpanded) {
+                                        problemExpanded = !problemExpanded
+                                    },
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                MathFormattedText(
+                                    text = problemDisplay,
+                                    style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 21.sp),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = when {
+                                        problemExpanded -> Int.MAX_VALUE
+                                        isImeVisible -> 2
+                                        else -> 3
+                                    },
+                                    overflow = TextOverflow.Ellipsis,
+                                    onTextLayout = { layoutResult ->
+                                        if (!problemExpanded) {
+                                            hasTruncatedProblem = layoutResult.hasVisualOverflow
+                                        }
+                                    }
+                                )
+                                if (hasTruncatedProblem || problemExpanded) {
+                                    Text(
+                                        text = if (problemExpanded) "Show less" else "Show full problem",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.Medium
+                                        ),
+                                        color = accentBlue
+                                    )
+                                }
+                            }
+                        }
+                    }
 
-                    if (!compactImeLayout && state != SessionState.INPUT_VALIDATION && state != SessionState.SESSION_COMPLETED && currentStep != null) {
+                    if (steps.isNotEmpty() && state != SessionState.INPUT_VALIDATION) {
+                        val completedCount = steps.count { it.completed }
+                        val stepStatusLabel = when (state) {
+                            SessionState.SESSION_COMPLETED -> "Completed $completedCount/${steps.size}"
+                            SessionState.INDEPENDENT_CHECK -> "Final Check"
+                            else -> "Step ${(session.currentStepIndex + 1).coerceAtMost(steps.size)}/${steps.size}"
+                        }
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            OutlinedButton(
-                                onClick = { showWhyDialog = true },
-                                enabled = state != SessionState.CLARIFICATION_REQUESTED,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .testTag("why_did_we_do_that_button"),
-                                contentPadding = PaddingValues(horizontal = 10.dp)
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Outlined.HelpOutline, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(stringResource(R.string.why_did_we_do_that), maxLines = 1)
+                                steps.forEach { step ->
+                                    val isCurrent = !step.completed &&
+                                        step.stepIndex == session.currentStepIndex &&
+                                        state != SessionState.SESSION_COMPLETED &&
+                                        state != SessionState.INDEPENDENT_CHECK
+                                    val segmentColor = when {
+                                        step.completed -> StatusVerifiedGreen
+                                        isCurrent -> accentBlue
+                                        else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(if (isCurrent) 1.6f else 1f)
+                                            .height(4.dp)
+                                            .clip(CircleShape)
+                                            .background(segmentColor)
+                                    )
+                                }
                             }
+                            Text(
+                                text = stepStatusLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
 
-                            OutlinedButton(
-                                onClick = { onRequestHint(session.id) },
-                                enabled = state != SessionState.CLARIFICATION_REQUESTED &&
-                                    state != SessionState.INDEPENDENT_CHECK &&
-                                    currentStep.hintsUsedForStep < 5,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .testTag("request_hint_button"),
-                                contentPadding = PaddingValues(horizontal = 10.dp)
-                            ) {
-                                Icon(Icons.Outlined.Lightbulb, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = if (currentStep.hintsUsedForStep == 0) {
-                                        "Need a Hint"
-                                    } else {
-                                        "Hint (${currentStep.hintsUsedForStep}/5)"
-                                    },
-                                    maxLines = 1
-                                )
-                            }
+                    if (state == SessionState.CLARIFICATION_REQUESTED ||
+                        state == SessionState.SESSION_COMPLETED
+                    ) {
+                        Box(modifier = Modifier.padding(horizontal = 20.dp)) {
+                            SessionStateRibbon(
+                                sessionState = state,
+                                currentStepIndex = session.currentStepIndex,
+                                totalSteps = session.totalSteps,
+                                pausedStepIndex = session.pausedStepIndex
+                            )
                         }
                     }
                 }
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
 
-            // Problem Confirmation Stage (INPUT_VALIDATION) or Dialogue Stream
             if (state == SessionState.INPUT_VALIDATION) {
                 ProblemConfirmationPane(
                     session = session,
@@ -334,73 +489,341 @@ fun TutoringWorkspaceScreen(
                     state = listState,
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        .fillMaxWidth()
                 ) {
-                    if (currentStep != null && state != SessionState.SESSION_COMPLETED) {
-                        item(key = "active_step_card") {
-                            CurrentStepBanner(
-                                step = currentStep,
-                                isClarifying = state == SessionState.CLARIFICATION_REQUESTED
+                    itemsIndexed(errorNotices, key = { _, turn -> "notice_${turn.id}" }) { _, notice ->
+                        Surface(
+                            color = StatusUnavailableContainer.copy(alpha = 0.6f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            shape = MaterialTheme.shapes.medium,
+                            border = BorderStroke(1.dp, StatusUnavailableCrimson.copy(alpha = 0.3f))
+                        ) {
+                            Text(
+                                text = notice.content,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = StatusUnavailableCrimson,
+                                modifier = Modifier.padding(12.dp)
                             )
                         }
                     }
 
-                    items(dialogue, key = { it.id }) { turn ->
-                        DialogueBubbleCard(turn = turn)
+                    itemsIndexed(steps, key = { _, step -> step.id }) { index, step ->
+                        val isCompleted = step.completed
+                        val isActive = !isCompleted &&
+                            step.stepIndex == session.currentStepIndex &&
+                            state != SessionState.SESSION_COMPLETED &&
+                            state != SessionState.INDEPENDENT_CHECK
+                        val isExpanded = expandedCompletedSteps[step.stepIndex] ?: false
+
+                        RoadmapStepItem(
+                            step = step,
+                            isActive = isActive,
+                            isCompleted = isCompleted,
+                            isExpanded = isExpanded,
+                            onToggleExpand = {
+                                expandedCompletedSteps[step.stepIndex] = !isExpanded
+                            },
+                            turnsForStep = stepTurnsMap[step.stepIndex].orEmpty(),
+                            stepChoices = stepChoices,
+                            isProcessing = isProcessing,
+                            isGeneratingChoices = isGeneratingChoices,
+                            onSelectChoice = { label -> onSelectChoice(session.id, label) },
+                            onDismissChoices = onDismissChoices,
+                            onRetryAttempt = { text -> onSubmitResponse(session.id, text) }
+                        )
+
+                        if (index < steps.lastIndex || showStage6Card) {
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                            )
+                        }
+                    }
+
+                    if (showStage6Card) {
+                        item(key = "stage_6_card") {
+                            Stage6VerificationCard(
+                                turns = stage6Turns,
+                                isCompleted = state == SessionState.SESSION_COMPLETED,
+                                isProcessing = isProcessing && state == SessionState.INDEPENDENT_CHECK,
+                                onRetryAttempt = { text -> onSubmitResponse(session.id, text) }
+                            )
+                        }
                     }
                 }
 
-                // Bottom Reasoning Composer
+                // Bottom Action Pills + Sleek Pill Input Bar
                 if (state != SessionState.SESSION_COMPLETED) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 1.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                            )
+
+                            Column(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                val canUseStepActions = currentStep != null &&
+                                    state != SessionState.CLARIFICATION_REQUESTED &&
+                                    state != SessionState.INDEPENDENT_CHECK
+                                val choicesOpenForStep = stepChoices != null &&
+                                    stepChoices.stepIndex == session.currentStepIndex
+
+                                // Horizontal Action Pill Strip
+                                if (currentStep != null && state != SessionState.INDEPENDENT_CHECK) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (canUseStepActions) {
+                                            OutlinedButton(
+                                                onClick = { onToggleStepChoices(session.id) },
+                                                enabled = !isProcessing && !isGeneratingChoices,
+                                                shape = RoundedCornerShape(12.dp),
+                                                contentPadding = PaddingValues(horizontal = 12.dp),
+                                                modifier = Modifier
+                                                    .defaultMinSize(minHeight = 48.dp)
+                                                    .testTag("give_choices_button")
+                                            ) {
+                                                if (isGeneratingChoices) {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier.size(16.dp),
+                                                        strokeWidth = 2.dp
+                                                    )
+                                                } else {
+                                                    Icon(
+                                                        imageVector = if (choicesOpenForStep) {
+                                                            Icons.Rounded.CheckBox
+                                                        } else {
+                                                            Icons.Outlined.CheckBoxOutlineBlank
+                                                        },
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(
+                                                    text = if (choicesOpenForStep) "Hide Choices" else "Give Me Choices",
+                                                    maxLines = 1
+                                                )
+                                            }
+
+                                            OutlinedButton(
+                                                onClick = { onRevealStep(session.id) },
+                                                enabled = !isProcessing && !isGeneratingChoices,
+                                                shape = RoundedCornerShape(12.dp),
+                                                contentPadding = PaddingValues(horizontal = 12.dp),
+                                                modifier = Modifier
+                                                    .defaultMinSize(minHeight = 48.dp)
+                                                    .testTag("reveal_step_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.FastForward,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Reveal Step ${session.currentStepIndex + 1}", maxLines = 1)
+                                            }
+                                        }
+
+                                        OutlinedButton(
+                                            onClick = { onRequestHint(session.id) },
+                                            enabled = !isProcessing && canUseStepActions && currentStep.hintsUsedForStep < 5,
+                                            shape = RoundedCornerShape(12.dp),
+                                            contentPadding = PaddingValues(horizontal = 12.dp),
+                                            modifier = Modifier
+                                                .defaultMinSize(minHeight = 48.dp)
+                                                .testTag("request_hint_button")
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.Lightbulb,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = if (currentStep.hintsUsedForStep == 0) {
+                                                    "Hint"
+                                                } else {
+                                                    "Hint (${currentStep.hintsUsedForStep}/5)"
+                                                },
+                                                maxLines = 1
+                                            )
+                                        }
+
+                                        OutlinedButton(
+                                            onClick = { showWhyDialog = true },
+                                            enabled = !isProcessing && state != SessionState.CLARIFICATION_REQUESTED,
+                                            shape = RoundedCornerShape(12.dp),
+                                            contentPadding = PaddingValues(horizontal = 12.dp),
+                                            modifier = Modifier
+                                                .defaultMinSize(minHeight = 48.dp)
+                                                .testTag("why_did_we_do_that_button")
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.HelpOutline,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Why?", maxLines = 1)
+                                        }
+                                    }
+                                }
+
+                                AnimatedVisibility(visible = showMathSymbols) {
+                                    MathSymbolBar(onInsertSymbol = { sym -> studentInput += sym })
+                                }
+
+                                // Sleek Pill Composer ("Answer or ask a question")
+                                Surface(
+                                    shape = RoundedCornerShape(28.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        IconButton(
+                                            onClick = { showMathSymbols = !showMathSymbols },
+                                            modifier = Modifier
+                                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                                .testTag("toggle_math_symbols_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Functions,
+                                                contentDescription = "Toggle math symbol bar",
+                                                tint = if (showMathSymbols) accentBlue else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+
+                                        TextField(
+                                            value = studentInput,
+                                            onValueChange = { studentInput = it },
+                                            placeholder = {
+                                                Text(
+                                                    text = when (state) {
+                                                        SessionState.CLARIFICATION_REQUESTED -> "Answer the comprehension check…"
+                                                        SessionState.INDEPENDENT_CHECK -> "Explain why the method worked…"
+                                                        else -> "Answer or ask a question"
+                                                    },
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            },
+                                            maxLines = 4,
+                                            colors = TextFieldDefaults.colors(
+                                                focusedContainerColor = Color.Transparent,
+                                                unfocusedContainerColor = Color.Transparent,
+                                                disabledContainerColor = Color.Transparent,
+                                                focusedIndicatorColor = Color.Transparent,
+                                                unfocusedIndicatorColor = Color.Transparent,
+                                                disabledIndicatorColor = Color.Transparent
+                                            ),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("student_reasoning_input")
+                                        )
+
+                                        IconButton(
+                                            onClick = {
+                                                val payload = studentInput
+                                                studentInput = ""
+                                                onSubmitResponse(session.id, payload)
+                                            },
+                                            enabled = !isProcessing && studentInput.isNotBlank(),
+                                            modifier = Modifier
+                                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                                .clip(CircleShape)
+                                                .testTag("submit_reasoning_button")
+                                        ) {
+                                            if (isProcessing) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(20.dp),
+                                                    strokeWidth = 2.dp,
+                                                    color = accentBlue
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Rounded.Send,
+                                                    contentDescription = stringResource(R.string.send_reasoning),
+                                                    tint = if (studentInput.isNotBlank()) {
+                                                        accentBlue
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // Session completed quick action bar in full-screen Tutor mode
                     Surface(
                         color = MaterialTheme.colorScheme.surface,
                         tonalElevation = 2.dp,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            MathSymbolBar(onInsertSymbol = { sym -> studentInput += sym })
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                            )
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.Bottom,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                OutlinedTextField(
-                                    value = studentInput,
-                                    onValueChange = { studentInput = it },
-                                    label = {
-                                        Text(
-                                            when (state) {
-                                                SessionState.CLARIFICATION_REQUESTED -> "Answer the comprehension check..."
-                                                SessionState.INDEPENDENT_CHECK -> "Explain the method in your own words..."
-                                                else -> "Share your reasoning for this step..."
-                                            }
-                                        )
-                                    },
-                                    maxLines = 4,
+                                OutlinedButton(
+                                    onClick = onNavigateToProgress,
+                                    shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .testTag("student_reasoning_input")
-                                )
-                                Button(
-                                    onClick = {
-                                        val payload = studentInput
-                                        studentInput = ""
-                                        onSubmitResponse(session.id, payload)
-                                    },
-                                    enabled = studentInput.isNotBlank(),
-                                    modifier = Modifier
-                                        .defaultMinSize(minWidth = 52.dp, minHeight = 52.dp)
-                                        .testTag("submit_reasoning_button")
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .testTag("view_mastery_button")
                                 ) {
                                     Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.Send,
-                                        contentDescription = stringResource(R.string.send_reasoning)
+                                        imageVector = Icons.Outlined.Analytics,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
                                     )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("View Mastery", maxLines = 1)
+                                }
+                                Button(
+                                    onClick = onNavigateToStudy,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .testTag("new_problem_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Add,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("New Problem", maxLines = 1)
                                 }
                             }
                         }
@@ -537,133 +960,6 @@ private fun ProblemConfirmationPane(
                         Spacer(Modifier.width(8.dp))
                         Text(stringResource(R.string.confirm_problem))
                     }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CurrentStepBanner(
-    step: ProblemStepEntity,
-    isClarifying: Boolean
-) {
-    Surface(
-        color = if (isClarifying) StatusPartialContainer.copy(alpha = 0.65f) else MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
-        shape = MaterialTheme.shapes.medium,
-        border = BorderStroke(
-            1.dp,
-            if (isClarifying) StatusPartialAmber.copy(alpha = 0.4f) else MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)
-        ),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Text(
-                text = if (isClarifying) "PAUSED AT: ${step.title}" else "ACTIVE STEP: ${step.title}",
-                style = MaterialTheme.typography.labelMedium,
-                color = if (isClarifying) StatusPartialAmber else MaterialTheme.colorScheme.secondary,
-                fontWeight = FontWeight.Bold
-            )
-            Text(
-                text = step.operationSummary,
-                style = MaterialTheme.typography.bodySmall
-            )
-        }
-    }
-}
-
-@Composable
-private fun DialogueBubbleCard(turn: DialogueTurnEntity) {
-    val role = DialogueRole.entries.firstOrNull { it.name == turn.role } ?: DialogueRole.TUTOR
-    val msgType = DialogueMessageType.entries.firstOrNull { it.name == turn.messageType }
-        ?: DialogueMessageType.SOCRATIC_PROMPT
-    val status = VerificationStatus.entries.firstOrNull { it.name == turn.verificationStatus }
-        ?: VerificationStatus.UNAVAILABLE
-
-    val alignment = when (role) {
-        DialogueRole.STUDENT -> Alignment.End
-        DialogueRole.TUTOR, DialogueRole.SYSTEM_NOTICE -> Alignment.Start
-    }
-
-    val containerColor = when {
-        role == DialogueRole.STUDENT -> MaterialTheme.colorScheme.primary
-        msgType == DialogueMessageType.CLARIFICATION_EXPLANATION -> StatusVerifiedContainer.copy(alpha = 0.72f)
-        msgType == DialogueMessageType.HINT -> StatusPartialContainer.copy(alpha = 0.78f)
-        role == DialogueRole.SYSTEM_NOTICE -> MaterialTheme.colorScheme.surfaceVariant
-        else -> MaterialTheme.colorScheme.surface
-    }
-
-    val textColor = when (role) {
-        DialogueRole.STUDENT -> MaterialTheme.colorScheme.onPrimary
-        else -> MaterialTheme.colorScheme.onSurface
-    }
-
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = alignment
-    ) {
-        Surface(
-            color = containerColor,
-            shape = RoundedCornerShape(16.dp),
-            border = if (role == DialogueRole.STUDENT) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            tonalElevation = if (role == DialogueRole.TUTOR) 1.dp else 0.dp,
-            modifier = Modifier.widthIn(max = 580.dp)
-        ) {
-            Column(
-                modifier = Modifier.padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    val header = when {
-                        role == DialogueRole.STUDENT -> "Your Reasoning"
-                        msgType == DialogueMessageType.CLARIFICATION_EXPLANATION -> "Why Did We Do That?"
-                        msgType == DialogueMessageType.HINT -> "Progressive Hint"
-                        msgType == DialogueMessageType.INDEPENDENT_VERIFICATION -> "Independent Verification"
-                        role == DialogueRole.SYSTEM_NOTICE -> "System Capability Notice"
-                        else -> "Cogniva Socratic Tutor"
-                    }
-                    Text(
-                        text = header,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (role == DialogueRole.STUDENT) textColor.copy(alpha = 0.9f) else MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.Bold
-                    )
-
-                    if (role != DialogueRole.STUDENT) {
-                        VerificationBadge(status = status)
-                    }
-                }
-
-                if (!turn.classification.isNullOrBlank()) {
-                    val cls = ResponseClassification.entries.firstOrNull { it.name == turn.classification }
-                    if (cls != null) {
-                        Text(
-                            text = "Assessment: ${cls.displayName}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (cls == ResponseClassification.CORRECT) StatusVerifiedGreen else StatusPartialAmber
-                        )
-                    }
-                }
-
-                Text(
-                    text = turn.content,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = textColor
-                )
-
-                if (turn.isSampleGuidance) {
-                    Text(
-                        text = "Illustrative local Socratic guidance",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
             }
         }

@@ -9,12 +9,14 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
@@ -209,6 +211,8 @@ fun CognivaAppRoot(
     val pendingPdfPreview by viewModel.pendingPdfPreview.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
     val isProcessing by viewModel.isProcessing.collectAsStateWithLifecycle()
+    val activeStepChoices by viewModel.activeStepChoices.collectAsStateWithLifecycle()
+    val isGeneratingChoices by viewModel.isGeneratingChoices.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -229,61 +233,69 @@ fun CognivaAppRoot(
         }
     }
 
+    val isFullScreenTutor = currentRoute == CognivaRoutes.TUTOR && activeSession != null
+
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val useRail = maxWidth >= 600.dp
+        val useRail = maxWidth >= 600.dp && !isFullScreenTutor
 
         Scaffold(
             modifier = Modifier.fillMaxSize(),
-            contentWindowInsets = WindowInsets.safeDrawing,
+            contentWindowInsets = if (isFullScreenTutor) {
+                WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
+            } else {
+                WindowInsets.safeDrawing
+            },
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
             topBar = {
-                TopAppBar(
-                    title = {
-                        Column {
-                            Text(
-                                text = stringResource(R.string.app_name),
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            val scholarSubtitle = displayName?.takeIf { it.isNotBlank() }
-                                ?: email?.takeIf { it.isNotBlank() }
-                            if (scholarSubtitle != null) {
+                if (!isFullScreenTutor) {
+                    TopAppBar(
+                        title = {
+                            Column {
                                 Text(
-                                    text = scholarSubtitle,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    text = stringResource(R.string.app_name),
+                                    style = MaterialTheme.typography.titleMedium,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                val scholarSubtitle = displayName?.takeIf { it.isNotBlank() }
+                                    ?: email?.takeIf { it.isNotBlank() }
+                                if (scholarSubtitle != null) {
+                                    Text(
+                                        text = scholarSubtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
-                        }
-                    },
-                    actions = {
-                        IconButton(
-                            onClick = {
-                                signOutUser(
-                                    credentialManager = credentialManager,
-                                    scope = scope
+                        },
+                        actions = {
+                            IconButton(
+                                onClick = {
+                                    signOutUser(
+                                        credentialManager = credentialManager,
+                                        scope = scope
+                                    )
+                                },
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .testTag("sign_out_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.Logout,
+                                    contentDescription = "Sign out of Google account"
                                 )
-                            },
-                            modifier = Modifier
-                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                                .testTag("sign_out_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Outlined.Logout,
-                                contentDescription = "Sign out of Google account"
-                            )
-                        }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surface
+                            }
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = MaterialTheme.colorScheme.surface
+                        )
                     )
-                )
+                }
             },
             bottomBar = {
-                if (!useRail) {
+                if (!useRail && !isFullScreenTutor) {
                     NavigationBar(windowInsets = WindowInsets.navigationBars) {
                         NAV_ITEMS.forEach { item ->
                             val selected = currentRoute == item.route
@@ -374,11 +386,26 @@ fun CognivaAppRoot(
                                 session = activeSession,
                                 steps = activeSteps,
                                 dialogue = activeDialogue,
+                                isProcessing = isProcessing,
+                                stepChoices = activeStepChoices,
+                                isGeneratingChoices = isGeneratingChoices,
                                 onConfirmProblem = { sid, text, disc ->
                                     viewModel.confirmProblemStatement(sid, text, disc)
                                 },
                                 onSubmitResponse = { sid, text ->
                                     viewModel.submitStudentResponse(sid, text)
+                                },
+                                onToggleStepChoices = { sid ->
+                                    viewModel.toggleOrLoadStepChoices(sid)
+                                },
+                                onSelectChoice = { sid, choiceLabel ->
+                                    viewModel.submitChoiceResponse(sid, choiceLabel)
+                                },
+                                onDismissChoices = {
+                                    activeSession?.id?.let { viewModel.toggleOrLoadStepChoices(it) }
+                                },
+                                onRevealStep = { sid ->
+                                    viewModel.revealCurrentStep(sid)
                                 },
                                 onRequestWhyClarification = { sid, q ->
                                     viewModel.requestWhyClarification(sid, q)
@@ -386,7 +413,8 @@ fun CognivaAppRoot(
                                 onRequestHint = { sid ->
                                     viewModel.requestNextHint(sid)
                                 },
-                                onNavigateToStudy = { navigateToTab(CognivaRoutes.STUDY) }
+                                onNavigateToStudy = { navigateToTab(CognivaRoutes.STUDY) },
+                                onNavigateToProgress = { navigateToTab(CognivaRoutes.PROGRESS) }
                             )
                         }
 

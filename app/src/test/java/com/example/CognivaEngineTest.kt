@@ -160,4 +160,50 @@ class CognivaEngineTest {
         )
         assertTrue(accepted.passed)
     }
+
+    @Test
+    fun `math formatter cleans latex symbols and produces readable textbook notation`() {
+        val formatted = com.example.ui.components.formatAcademicMathText(
+            "Let \$F_1\$ be 20 N, \\theta = 120^\\circ, and x^2 + y^2 = R^2."
+        )
+        val text = formatted.text
+        assertTrue(text.contains("F1"))
+        assertTrue(text.contains("θ = 120°"))
+        assertFalse(text.contains("\\theta"))
+        assertFalse(text.contains("$"))
+    }
+
+    @Test
+    fun `step choices generation returns options tailored to active step`() = runBlocking {
+        val kc = AcademicKnowledgeSeed.verifiedComponents().first { it.id == "kc_phys_vector_resultant" }
+        val plan = gateway.buildGuidedProblemPlan(
+            problemText = "Two forces act at an angle of 120 degrees with larger force 20 N.",
+            selectedDiscipline = Discipline.PHYSICS,
+            matchedKnowledge = kc
+        )
+        val step0 = com.example.data.local.entity.ProblemStepEntity(
+            id = "s_0",
+            sessionId = "sess",
+            stepIndex = 0,
+            title = plan.steps[0].title,
+            promptQuestion = plan.steps[0].promptQuestion,
+            expectedKeywords = plan.steps[0].expectedKeywords,
+            expectedPrinciple = plan.steps[0].expectedPrinciple,
+            operationSummary = plan.steps[0].operationSummary,
+            hintLevel1 = plan.steps[0].hintLevel1,
+            hintLevel2 = plan.steps[0].hintLevel2,
+            hintLevel3 = plan.steps[0].hintLevel3,
+            hintLevel4 = plan.steps[0].hintLevel4,
+            fullExplanation = plan.steps[0].fullExplanation,
+            knowledgeComponentId = kc.id,
+            verificationStatus = VerificationStatus.VERIFIED.name
+        )
+        val choices = gateway.generateStepChoices(
+            problemText = "Two forces act at an angle of 120 degrees with larger force 20 N.",
+            currentStep = step0,
+            matchedKnowledge = kc
+        )
+        assertEquals(0, choices.stepIndex)
+        assertTrue(choices.options.size >= 3)
+    }
 }

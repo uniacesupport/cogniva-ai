@@ -14,6 +14,7 @@ import com.example.data.local.entity.ProblemStepEntity
 import com.example.data.local.entity.TutoringSessionEntity
 import com.example.data.remote.FirestoreSyncRepository
 import com.example.domain.ai.CognivaAiGateway
+import com.example.domain.ai.StepChoicesResult
 import com.example.domain.model.AdaptiveRecommendation
 import com.example.domain.model.AttachmentInfo
 import com.example.domain.model.ConceptMasterySummary
@@ -495,20 +496,13 @@ class CognivaRepository(
         plan: com.example.domain.ai.GuidedProblemPlan
     ) {
         val firstStep = dao.getStepsForSession(session.id).firstOrNull()
-        if (firstStep != null) {
-            val content = if (plan.aiStatus == VerificationStatus.FAILED) {
-                firstStep.promptQuestion
-            } else {
-                "Let's work through this together.\n\n" +
-                    "Given: ${plan.givenSummary}\nRequired: ${plan.requiredSummary}\n\n" +
-                    firstStep.promptQuestion
-            }
+        if (firstStep != null && plan.aiStatus == VerificationStatus.FAILED) {
             insertAndSyncDialogueTurn(
                 DialogueTurnEntity(
                     sessionId = session.id,
                     role = DialogueRole.TUTOR.name,
                     messageType = DialogueMessageType.SOCRATIC_PROMPT.name,
-                    content = content,
+                    content = firstStep.promptQuestion,
                     classification = null,
                     stepIndex = 0,
                     knowledgeComponentId = firstStep.knowledgeComponentId,
@@ -628,10 +622,10 @@ class CognivaRepository(
                         sessionId = sessionId,
                         role = DialogueRole.TUTOR.name,
                         messageType = DialogueMessageType.EVALUATION_FEEDBACK.name,
-                        content = "${eval.feedbackText}\n\nNext (${nextStep.title}):\n${nextStep.promptQuestion}",
+                        content = eval.feedbackText,
                         classification = eval.classification.name,
-                        stepIndex = nextStep.stepIndex,
-                        knowledgeComponentId = nextStep.knowledgeComponentId,
+                        stepIndex = currentStep.stepIndex,
+                        knowledgeComponentId = currentStep.knowledgeComponentId,
                         verificationStatus = eval.verificationStatus.name,
                         isSampleGuidance = eval.isSampleGuidance
                     )
@@ -1015,6 +1009,133 @@ class CognivaRepository(
                 isSampleGuidance = false
             )
         )
+    }
+
+    suspend fun generateChoicesForCurrentStep(sessionId: String): StepChoicesResult? {
+        val session = dao.getSessionById(sessionId) ?: return null
+        if (session.sessionState == SessionState.SESSION_COMPLETED.name ||
+            session.sessionState == SessionState.INPUT_VALIDATION.name ||
+            session.sessionState == SessionState.INDEPENDENT_CHECK.name
+        ) return null
+
+        val steps = dao.getStepsForSession(sessionId)
+        val currentStep = steps.getOrNull(session.currentStepIndex) ?: return null
+        val matchedKc = currentStep.knowledgeComponentId?.let { dao.getKnowledgeComponentById(it) }
+        val recentDialogue = dao.getDialogueForSession(sessionId)
+            .filter { it.role != DialogueRole.SYSTEM_NOTICE.name }
+            .takeLast(4)
+            .map { "${it.role}: ${it.content}" }
+
+        return aiGateway.generateStepChoices(
+            problemText = session.confirmedProblemText.ifBlank { session.rawInputText },
+            currentStep = currentStep,
+            matchedKnowledge = matchedKc,
+            recentDialogue = recentDialogue
+        )
+    }
+
+    suspend fun revealCurrentStep(sessionId: String) {
+        val session = dao.getSessionById(sessionId) ?: return
+        if (session.sessionState == SessionState.SESSION_COMPLETED.name ||
+            session.sessionState == SessionState.INPUT_VALIDATION.name ||
+            session.sessionState == SessionState.INDEPENDENT_CHECK.name
+        ) return
+
+        val steps = dao.getStepsForSession(sessionId)
+        val currentStep = steps.getOrNull(session.currentStepIndex) ?: return
+        val matchedKc = currentStep.knowledgeComponentId?.let { dao.getKnowledgeComponentById(it) }
+
+        dao.updateStep(
+            currentStep.copy(
+                completed = true,
+                completedIndependently = false,
+                hintsUsedForStep = 5
+            )
+        )
+
+        dao.insertHintEvent(
+            HintEventEntity(
+                sessionId = sessionId,
+                stepIndex = currentStep.stepIndex,
+                hintLevel = HintLevel.FULL_EXPLANATION.level,
+                hintText = currentStep.fullExplanation,
+                knowledgeComponentId = currentStep.knowledgeComponentId
+            )
+        )
+
+        insertAndSyncLearningAttempt(
+            LearningAttemptEntity(
+                sessionId = sessionId,
+                knowledgeComponentId = currentStep.knowledgeComponentId ?: "kc_general",
+                conceptName = matchedKc?.conceptName ?: session.topic,
+                discipline = session.discipline,
+                topic = session.topic,
+                isEligibleIndependent = false,
+                isCorrect = false,
+                usedHint = true,
+                maxHintLevel = HintLevel.FULL_EXPLANATION.level,
+                clarificationRequested = false,
+                misconceptionTag = "Step revealed"
+            )
+        )
+
+        insertAndSyncDialogueTurn(
+            DialogueTurnEntity(
+                sessionId = sessionId,
+                role = DialogueRole.TUTOR.name,
+                messageType = DialogueMessageType.HINT.name,
+                content = "Step ${currentStep.stepIndex + 1} Revealed · ${currentStep.title}\n${currentStep.fullExplanation}",
+                classification = null,
+                stepIndex = currentStep.stepIndex,
+                knowledgeComponentId = currentStep.knowledgeComponentId,
+                verificationStatus = currentStep.verificationStatus,
+                isSampleGuidance = false
+            )
+        )
+
+        val nextIndex = currentStep.stepIndex + 1
+        val nextStep = steps.getOrNull(nextIndex)
+        if (nextStep != null) {
+            val updated = session.copy(
+                currentStepIndex = nextIndex,
+                sessionState = SessionState.WAITING_FOR_STUDENT.name,
+                hintsUsedCount = session.hintsUsedCount + 1,
+                pausedFromState = null,
+                pausedStepIndex = null,
+                updatedAt = System.currentTimeMillis()
+            )
+            dao.updateSession(updated)
+            syncSessionRemote(updated)
+        } else {
+            val updated = session.copy(
+                sessionState = SessionState.INDEPENDENT_CHECK.name,
+                hintsUsedCount = session.hintsUsedCount + 1,
+                pausedFromState = null,
+                pausedStepIndex = null,
+                updatedAt = System.currentTimeMillis()
+            )
+            dao.updateSession(updated)
+            syncSessionRemote(updated)
+
+            val promptResult = aiGateway.generateIndependentVerificationPrompt(
+                problemText = session.confirmedProblemText.ifBlank { session.rawInputText },
+                completedSteps = steps,
+                matchedKnowledge = matchedKc
+            )
+            insertAndSyncDialogueTurn(
+                DialogueTurnEntity(
+                    sessionId = sessionId,
+                    role = DialogueRole.TUTOR.name,
+                    messageType = DialogueMessageType.INDEPENDENT_VERIFICATION.name,
+                    content = "Stage 6 · Independent Verification:\n${promptResult.promptText}",
+                    classification = null,
+                    stepIndex = currentStep.stepIndex,
+                    knowledgeComponentId = currentStep.knowledgeComponentId,
+                    verificationStatus = promptResult.verificationStatus.name,
+                    isSampleGuidance = promptResult.isSampleGuidance
+                )
+            )
+        }
     }
 
     suspend fun deleteSession(sessionId: String) {

@@ -138,6 +138,20 @@ class FirebaseAiGateway : CognivaAiGateway {
         )
     )
 
+    private val stepChoicesSchema = Schema.obj(
+        properties = mapOf(
+            "promptCaption" to Schema.string(description = "Short 1-line instruction introducing the choices for this step"),
+            "choices" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "label" to Schema.string(description = "Concise, self-contained student reasoning statement or algebraic expression")
+                    )
+                ),
+                description = "3 to 4 distinct reasoning choices: 1 conceptually sound choice and 2 to 3 plausible misconceptions for this exact step"
+            )
+        )
+    )
+
     private fun createStructuredModel(
         modelName: String,
         level: ThinkingLevel,
@@ -172,6 +186,9 @@ class FirebaseAiGateway : CognivaAiGateway {
 
     private val primaryCheckEvalModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, checkEvaluationSchema) }
     private val fallbackCheckEvalModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, checkEvaluationSchema) }
+
+    private val primaryChoicesModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, stepChoicesSchema) }
+    private val fallbackChoicesModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, stepChoicesSchema) }
 
     private fun isTransientAiFailure(e: Exception): Boolean {
         if (e is RequestTimeoutException || e is QuotaExceededException) return true
@@ -305,8 +322,9 @@ class FirebaseAiGateway : CognivaAiGateway {
                 Break the following university problem into 2 to 4 sequential Socratic steps.
                 RULES:
                 - NEVER reveal the complete solution upfront.
-                - Step 1 must ask the student to identify givens, unknowns, or applicable conditions.
-                - Each step asks ONE focused Socratic question and includes 4 progressive hint levels + fullExplanation.
+                - Step 1 must ask the student to define/identify the givens, variables, or governing conditions cleanly.
+                - Each step should read cleanly like a concise textbook step prompt (2-3 sentences max) and include 4 progressive hint levels + fullExplanation.
+                - Use clean readable math notation like F_1, F_2, x^2, θ = 120°, √, ∫, or Σ without wrapping prose in raw LaTeX dollar-sign fences.
                 - Selected discipline hint: ${selectedDiscipline?.label ?: "Auto-detect"}.
                 $kcContext
 
@@ -689,6 +707,71 @@ class FirebaseAiGateway : CognivaAiGateway {
             IndependentCheckEvaluation(
                 passed = false,
                 feedbackText = "Live Gemini verification failed (${e.localizedMessage ?: "error"}). Your explanation is preserved — please retry submitting.",
+                verificationStatus = VerificationStatus.FAILED,
+                isSampleGuidance = false
+            )
+        }
+    }
+
+    override suspend fun generateStepChoices(
+        problemText: String,
+        currentStep: ProblemStepEntity,
+        matchedKnowledge: KnowledgeComponentEntity?,
+        recentDialogue: List<String>
+    ): StepChoicesResult {
+        val dialogueContext = if (recentDialogue.isEmpty()) {
+            "None yet."
+        } else {
+            recentDialogue.takeLast(4).joinToString("\n")
+        }
+
+        val prompt = content {
+            text(
+                """
+                Generate 3 to 4 multiple-choice reasoning options for a university student currently working on this Socratic step:
+                Problem: $problemText
+                Current Step (${currentStep.title}): ${currentStep.promptQuestion}
+                Expected Principle: ${currentStep.expectedPrinciple}
+                Verified Knowledge Misconception Note: ${matchedKnowledge?.commonMisconceptions ?: "None"}
+
+                Recent Dialogue:
+                $dialogueContext
+
+                RULES:
+                - Exactly 1 option should be the sound reasoning/expression for this step; 2 to 3 options should reflect realistic student misconceptions or traps without looking absurd.
+                - Keep each option concise (1 sentence or compact equation, max ~18 words).
+                - Use clean notation like F_1, x^2, θ = 120° (avoid raw LaTeX dollar-sign fences).
+                - Do NOT label which option is correct. Randomize position.
+                """.trimIndent()
+            )
+        }
+
+        return try {
+            val rawJson = runWithFallback(primaryChoicesModel, fallbackChoicesModel) { model ->
+                streamJson(model, prompt)
+            }
+            val json = JSONObject(rawJson)
+            val arr = json.getJSONArray("choices")
+            val options = (0 until arr.length()).mapNotNull { idx ->
+                val label = arr.getJSONObject(idx).optString("label", "").trim()
+                if (label.isNotEmpty()) StepChoiceOption(id = "choice_$idx", label = label) else null
+            }
+            if (options.isEmpty()) throw IllegalStateException("Empty choices returned")
+            StepChoicesResult(
+                stepIndex = currentStep.stepIndex,
+                promptCaption = json.optString("promptCaption", "Choose the reasoning that best fits this step:"),
+                options = options,
+                verificationStatus = if (matchedKnowledge != null) VerificationStatus.VERIFIED else VerificationStatus.PARTIALLY_VERIFIED,
+                isSampleGuidance = false
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to generate step choices via Gemini", e)
+            StepChoicesResult(
+                stepIndex = currentStep.stepIndex,
+                promptCaption = "Could not load choices (${e.localizedMessage ?: "error"}). Please type your reasoning or retry.",
+                options = emptyList(),
                 verificationStatus = VerificationStatus.FAILED,
                 isSampleGuidance = false
             )

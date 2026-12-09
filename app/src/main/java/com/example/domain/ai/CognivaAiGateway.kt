@@ -84,6 +84,19 @@ data class IndependentCheckEvaluation(
     val isSampleGuidance: Boolean
 )
 
+data class StepChoiceOption(
+    val id: String,
+    val label: String
+)
+
+data class StepChoicesResult(
+    val stepIndex: Int,
+    val promptCaption: String,
+    val options: List<StepChoiceOption>,
+    val verificationStatus: VerificationStatus,
+    val isSampleGuidance: Boolean
+)
+
 /**
  * Governed gateway for all AI-backed capabilities in Cogniva AI.
  */
@@ -136,4 +149,11 @@ interface CognivaAiGateway {
         steps: List<ProblemStepEntity>,
         matchedKnowledge: KnowledgeComponentEntity?
     ): IndependentCheckEvaluation
+
+    suspend fun generateStepChoices(
+        problemText: String,
+        currentStep: ProblemStepEntity,
+        matchedKnowledge: KnowledgeComponentEntity?,
+        recentDialogue: List<String> = emptyList()
+    ): StepChoicesResult
 }

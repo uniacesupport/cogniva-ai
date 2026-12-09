@@ -312,6 +312,31 @@ class FirebaseDeclinedAiGateway : CognivaAiGateway {
         )
     }
 
+    override suspend fun generateStepChoices(
+        problemText: String,
+        currentStep: ProblemStepEntity,
+        matchedKnowledge: KnowledgeComponentEntity?,
+        recentDialogue: List<String>
+    ): StepChoicesResult {
+        val principle = currentStep.expectedPrinciple
+        val distraction1 = matchedKnowledge?.commonMisconceptions?.take(90)
+            ?.takeIf { it.isNotBlank() }
+            ?: "Skip straight to plugging in numbers without checking conditions."
+        val distraction2 = "Assume symmetry or standard values hold without checking ${currentStep.operationSummary.lowercase(Locale.ROOT)}."
+        val options = listOf(
+            StepChoiceOption("choice_0", "Apply $principle carefully to connect givens to the unknown."),
+            StepChoiceOption("choice_1", distraction1),
+            StepChoiceOption("choice_2", distraction2)
+        )
+        return StepChoicesResult(
+            stepIndex = currentStep.stepIndex,
+            promptCaption = "[Illustrative Local Choices · Live AI Unavailable] Pick the strongest next step:",
+            options = options,
+            verificationStatus = if (matchedKnowledge != null) VerificationStatus.PARTIALLY_VERIFIED else VerificationStatus.UNAVAILABLE,
+            isSampleGuidance = true
+        )
+    }
+
     private fun inferDiscipline(lower: String, kc: KnowledgeComponentEntity?): Discipline {
         if (kc != null) {
             return Discipline.entries.firstOrNull {

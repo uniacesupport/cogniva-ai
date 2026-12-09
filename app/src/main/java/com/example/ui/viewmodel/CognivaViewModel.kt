@@ -21,6 +21,7 @@ import com.example.data.local.entity.TutoringSessionEntity
 import com.example.data.remote.FirestoreSyncRepository
 import com.example.data.repository.CognivaRepository
 import com.example.domain.ai.FirebaseAiGateway
+import com.example.domain.ai.StepChoicesResult
 import com.example.domain.engine.DocumentAttachmentProcessor
 import com.example.domain.model.AdaptiveRecommendation
 import com.example.domain.model.AttachmentInfo
@@ -122,6 +123,12 @@ class CognivaViewModel(
     private val _isProcessing = MutableStateFlow(false)
     val isProcessing: StateFlow<Boolean> = _isProcessing.asStateFlow()
 
+    private val _activeStepChoices = MutableStateFlow<StepChoicesResult?>(null)
+    val activeStepChoices: StateFlow<StepChoicesResult?> = _activeStepChoices.asStateFlow()
+
+    private val _isGeneratingChoices = MutableStateFlow(false)
+    val isGeneratingChoices: StateFlow<Boolean> = _isGeneratingChoices.asStateFlow()
+
     init {
         viewModelScope.launch(Dispatchers.IO) {
             if (clearLocalUserCacheOnStart) {
@@ -162,6 +169,7 @@ class CognivaViewModel(
     }
 
     fun openSession(sessionId: String) {
+        _activeStepChoices.value = null
         _activeSessionId.value = sessionId
     }
 
@@ -226,6 +234,7 @@ class CognivaViewModel(
 
     fun submitStudentResponse(sessionId: String, responseText: String) {
         if (responseText.isBlank()) return
+        _activeStepChoices.value = null
         viewModelScope.launch {
             _isProcessing.value = true
             try {
@@ -240,7 +249,57 @@ class CognivaViewModel(
         }
     }
 
+    fun toggleOrLoadStepChoices(sessionId: String) {
+        val stepIndex = activeSession.value?.currentStepIndex
+        val existing = _activeStepChoices.value
+        if (existing != null && existing.stepIndex == stepIndex) {
+            _activeStepChoices.value = null
+            return
+        }
+        viewModelScope.launch {
+            _isGeneratingChoices.value = true
+            try {
+                val res = repository.generateChoicesForCurrentStep(sessionId)
+                if (res != null) {
+                    if (res.options.isEmpty()) {
+                        _statusMessage.value = res.promptCaption
+                    } else {
+                        _activeStepChoices.value = res
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _statusMessage.value = "Could not load choices: ${e.localizedMessage ?: "Unknown error"}"
+            } finally {
+                _isGeneratingChoices.value = false
+            }
+        }
+    }
+
+    fun submitChoiceResponse(sessionId: String, choiceLabel: String) {
+        _activeStepChoices.value = null
+        submitStudentResponse(sessionId, choiceLabel)
+    }
+
+    fun revealCurrentStep(sessionId: String) {
+        _activeStepChoices.value = null
+        viewModelScope.launch {
+            _isProcessing.value = true
+            try {
+                repository.revealCurrentStep(sessionId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _statusMessage.value = "Could not reveal step: ${e.localizedMessage ?: "Unknown error"}"
+            } finally {
+                _isProcessing.value = false
+            }
+        }
+    }
+
     fun requestWhyClarification(sessionId: String, customQuestion: String) {
+        _activeStepChoices.value = null
         viewModelScope.launch {
             _isProcessing.value = true
             try {
@@ -256,6 +315,7 @@ class CognivaViewModel(
     }
 
     fun requestNextHint(sessionId: String) {
+        _activeStepChoices.value = null
         viewModelScope.launch {
             _isProcessing.value = true
             try {
