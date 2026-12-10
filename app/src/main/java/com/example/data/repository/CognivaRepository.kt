@@ -1358,9 +1358,9 @@ class CognivaRepository(
         )
 
         val completionLabel = if (allIndependent) {
-            "Completed Independently (Zero Hints Used)"
+            "Completed Independently"
         } else {
-            "Completed with Guided Hints (${session.hintsUsedCount} hint(s) recorded as Assisted Performance)"
+            "Completed with Guided Support"
         }
 
         insertAndSyncDialogueTurn(

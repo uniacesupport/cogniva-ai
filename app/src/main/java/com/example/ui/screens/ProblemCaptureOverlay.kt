@@ -516,7 +516,7 @@ private fun DoesThisLookRightScreen(
                                     state.ambiguityNote.isNotBlank() &&
                                     !state.ambiguityNote.equals("none", ignoreCase = true)
                                 ) {
-                                    Text(
+                                    MathFormattedText(
                                         text = "Note: ${state.ambiguityNote}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant

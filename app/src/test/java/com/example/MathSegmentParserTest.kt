@@ -24,8 +24,13 @@ class MathSegmentParserTest {
     }
 
     @Test
-    fun promotesInlineStructuralLatexToDisplayBlockWhileKeepingCurrency() {
-        val raw = "Budget is \$50 and force ratio is \$\\frac{F_1}{\\sin 30^\\circ} = \\frac{F_2}{\\sin 150^\\circ}\$."
+    fun keepsInlineMathInlineAndPromotesStandaloneStructuralEquation() {
+        val inlineVectors = "The forces are (weight, \$\\vec{W} = m\\vec{g}\$) and the normal force (\$\\vec{N}\$)."
+        val inlineSegments = splitMathSegments(inlineVectors)
+        assertEquals(1, inlineSegments.size)
+        assertTrue(inlineSegments[0] is MathSegment.Prose)
+
+        val raw = "Budget is \$50 and force ratio is:\n\$\\frac{F_1}{\\sin 30^\\circ} = \\frac{F_2}{\\sin 150^\\circ}\$"
         val segments = splitMathSegments(raw)
 
         assertTrue(segments.any { it is MathSegment.Prose && it.text.contains("\$50") })
@@ -48,5 +53,94 @@ class MathSegmentParserTest {
         assertTrue(plain.contains("F2"))
         // Subscript spans should be present with subtle baseline shift (no huge gap)
         assertTrue(formatted.spanStyles.any { it.item.baselineShift != null && it.item.baselineShift!!.multiplier > -0.25f })
+    }
+
+    @Test
+    fun formatsUnifiedStixMathRunsAndKeepsUnitsUpright() {
+        val formatted = formatAcademicMathText(
+            "Thus, \$mg \\sin(\\theta) = m a_x\$ with \$g = 9.8\\text{ m/s}^2\$, \$a = 9.8 \\times \\frac{\\sqrt{2}}{2} \\approx 6.93 m/s^2\$, and an 8 kg crate."
+        )
+        val plain = formatted.text
+
+        assertTrue(plain.contains("mg sin(θ) = m ax"))
+        assertTrue(plain.contains("g = 9.8 m/s2"))
+        assertTrue(plain.contains("√2⁄2"))
+        assertTrue(plain.contains("6.93 m/s2"))
+        assertTrue(plain.contains("8 kg"))
+
+        val mgStart = plain.indexOf("mg")
+        assertTrue(
+            formatted.spanStyles.any {
+                it.start <= mgStart && it.end >= mgStart + 2 &&
+                    it.item.fontStyle == androidx.compose.ui.text.font.FontStyle.Italic &&
+                    it.item.fontFamily == com.example.ui.theme.StixTwoMathFontFamily
+            }
+        )
+
+        val sinStart = plain.indexOf("sin")
+        assertEquals(
+            false,
+            formatted.spanStyles.any {
+                it.start < sinStart + 3 && it.end > sinStart &&
+                    it.item.fontStyle == androidx.compose.ui.text.font.FontStyle.Italic
+            }
+        )
+
+        val unitsChecks = listOf("9.8 m/s2", "6.93 m/s2", "8 kg")
+        for (phrase in unitsChecks) {
+            val idx = plain.indexOf(phrase)
+            assertTrue("Expected '$phrase' in '$plain'", idx >= 0)
+            val unitStart = idx + phrase.indexOfAny(charArrayOf('m', 'k'))
+            val unitEnd = idx + phrase.length
+            assertEquals(
+                "Units in '$phrase' should stay upright",
+                false,
+                formatted.spanStyles.any {
+                    it.start < unitEnd && it.end > unitStart &&
+                        it.item.fontStyle == androidx.compose.ui.text.font.FontStyle.Italic
+                }
+            )
+        }
+    }
+
+    @Test
+    fun keepsPlainProseAccelerationUnitsUpright() {
+        val formatted = formatAcademicMathText(
+            "Assuming g = 9.8 m/s² for an 8 kg crate, we get a = 6.93 m/s²."
+        )
+        val plain = formatted.text
+        for (phrase in listOf("9.8 m/s²", "8 kg", "6.93 m/s²")) {
+            val idx = plain.indexOf(phrase)
+            val unitStart = idx + phrase.indexOfAny(charArrayOf('m', 'k'))
+            val unitEnd = idx + phrase.length
+            assertEquals(
+                "Prose units in '$phrase' must not be italicized",
+                false,
+                formatted.spanStyles.any {
+                    it.start < unitEnd && it.end > unitStart &&
+                        it.item.fontStyle == androidx.compose.ui.text.font.FontStyle.Italic
+                }
+            )
+        }
+    }
+
+    @Test
+    fun formatsDifferentialsCompositionDegreesAndChemistryInline() {
+        val diff = formatAcademicMathText("dy/dx = (dy/du) \\times (du/dx) | (f \\circ g)'(x) = f'(g(x)) \\cdot g'(x) | 120^\\circ")
+        assertTrue(diff.text.contains("×"))
+        assertTrue(diff.text.contains("∘"))
+        assertTrue(diff.text.contains("120°"))
+        assertTrue(diff.spanStyles.any { it.item.fontStyle == androidx.compose.ui.text.font.FontStyle.Italic })
+
+        val chem = formatAcademicMathText("\\ce{H2O + CO2 -> H2CO3}")
+        assertTrue(chem.text.contains("H2O + CO2 → H2CO3"))
+        assertTrue(chem.spanStyles.any { it.item.baselineShift != null })
+    }
+
+    @Test
+    fun detectsDisplayMathForStructuralFormulas() {
+        assertTrue(com.example.ui.components.hasDisplayMath("\$\\oint V_k = 0\$"))
+        assertTrue(com.example.ui.components.hasDisplayMath("\$\$\\frac{dy}{dx} = 2x\$\$"))
+        assertEquals(false, com.example.ui.components.hasDisplayMath("Ohm: V = I R"))
     }
 }

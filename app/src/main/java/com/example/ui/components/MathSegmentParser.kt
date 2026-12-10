@@ -6,7 +6,7 @@ sealed interface MathSegment {
 }
 
 private val STRUCTURAL_LATEX_REGEX = Regex(
-    """\\(?:[dt]?frac|sqrt|int|iint|iiint|oint|sum|prod|lim|begin|binom|vec|overrightarrow|hat|bar|overline|underline|dot|ddot|xrightarrow|rightleftharpoons|ce|matrix|pmatrix|bmatrix|cases)\b"""
+    """\\(?:[dt]?frac|sqrt|int|iint|iiint|oint|sum|prod|lim|begin|binom|xrightarrow|rightleftharpoons|ce|matrix|pmatrix|bmatrix|cases)\b"""
 )
 
 private val DISPLAY_BLOCK_REGEX = Regex(
@@ -14,9 +14,16 @@ private val DISPLAY_BLOCK_REGEX = Regex(
 )
 
 /**
+ * Returns true when [raw] contains structural or display LaTeX that should be routed
+ * dynamically to the offline KaTeX renderer.
+ */
+fun hasDisplayMath(raw: String): Boolean =
+    splitMathSegments(raw).any { it is MathSegment.DisplayMath }
+
+/**
  * Splits academic prose and LaTeX content dynamically into:
- * - [MathSegment.Prose] rendered by native Compose Text with calibrated STIX typography
- * - [MathSegment.DisplayMath] rendered by the bundled offline KaTeX engine
+ * - [MathSegment.Prose] rendered inline by native Compose Text with unified STIX math runs
+ * - [MathSegment.DisplayMath] rendered by the bundled offline KaTeX engine for block equations
  */
 fun splitMathSegments(raw: String): List<MathSegment> {
     if (raw.isBlank()) return emptyList()
@@ -26,7 +33,7 @@ fun splitMathSegments(raw: String): List<MathSegment> {
 
     for (match in DISPLAY_BLOCK_REGEX.findAll(raw)) {
         if (match.range.first > cursor) {
-            appendProseOrStructuralInline(raw.substring(cursor, match.range.first), rawSegments)
+            appendLineAwareProse(raw.substring(cursor, match.range.first), rawSegments)
         }
         val latex = (match.groupValues[1].ifBlank { match.groupValues[2] }).trim()
         if (latex.isNotEmpty()) {
@@ -36,7 +43,7 @@ fun splitMathSegments(raw: String): List<MathSegment> {
     }
 
     if (cursor < raw.length) {
-        appendProseOrStructuralInline(raw.substring(cursor), rawSegments)
+        appendLineAwareProse(raw.substring(cursor), rawSegments)
     }
 
     // Merge consecutive prose chunks cleanly
@@ -58,59 +65,6 @@ fun splitMathSegments(raw: String): List<MathSegment> {
         }
     }
     return merged
-}
-
-private fun appendProseOrStructuralInline(chunk: String, out: MutableList<MathSegment>) {
-    if (chunk.isEmpty()) return
-
-    var cursor = 0
-    var i = 0
-    val len = chunk.length
-
-    while (i < len) {
-        // Check \( ... \)
-        if (chunk.startsWith("\\(", i)) {
-            val close = chunk.indexOf("\\)", i + 2)
-            if (close > i + 2) {
-                val inner = chunk.substring(i + 2, close).trim()
-                if (STRUCTURAL_LATEX_REGEX.containsMatchIn(inner)) {
-                    if (i > cursor) {
-                        appendLineAwareProse(chunk.substring(cursor, i), out)
-                    }
-                    out.add(MathSegment.DisplayMath(inner))
-                    cursor = close + 2
-                }
-                i = close + 2
-                continue
-            }
-        }
-
-        // Check unescaped $ ... $ while ignoring currency tokens like $50 or $12.99
-        if (chunk[i] == '$' && (i == 0 || chunk[i - 1] != '\\')) {
-            if (isCurrencyToken(chunk, i)) {
-                i++
-                continue
-            }
-            val close = findClosingDollar(chunk, i + 1)
-            if (close > i + 1) {
-                val inner = chunk.substring(i + 1, close).trim()
-                if (STRUCTURAL_LATEX_REGEX.containsMatchIn(inner)) {
-                    if (i > cursor) {
-                        appendLineAwareProse(chunk.substring(cursor, i), out)
-                    }
-                    out.add(MathSegment.DisplayMath(inner))
-                    cursor = close + 1
-                }
-                i = close + 1
-                continue
-            }
-        }
-        i++
-    }
-
-    if (cursor < chunk.length) {
-        appendLineAwareProse(chunk.substring(cursor), out)
-    }
 }
 
 internal fun isCurrencyToken(text: String, dollarIndex: Int): Boolean {

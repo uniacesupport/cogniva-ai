@@ -179,9 +179,8 @@ fun KatexEquationView(
     }
 
     Surface(
-        color = resolvedColor.copy(alpha = 0.045f),
+        color = Color.Transparent,
         shape = RoundedCornerShape(10.dp),
-        border = BorderStroke(0.75.dp, resolvedColor.copy(alpha = 0.12f)),
         modifier = modifier
             .fillMaxWidth()
             .testTag("katex_equation_card")

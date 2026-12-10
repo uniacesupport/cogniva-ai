@@ -37,7 +37,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.domain.model.SessionState
 import com.example.domain.model.VerificationStatus
-import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.StatusPartialAmber
 import com.example.ui.theme.StatusPartialContainer
 import com.example.ui.theme.StatusUnavailableContainer
@@ -46,6 +45,7 @@ import com.example.ui.theme.StatusUnverifiedContainer
 import com.example.ui.theme.StatusUnverifiedSlate
 import com.example.ui.theme.StatusVerifiedContainer
 import com.example.ui.theme.StatusVerifiedGreen
+import com.example.ui.theme.StixTwoMathFontFamily
 
 @Composable
 fun VerificationBadge(
@@ -226,7 +226,7 @@ fun MathSymbolBar(
                 label = {
                     Text(
                         text = symbol,
-                        fontFamily = JetBrainsMonoFontFamily,
+                        fontFamily = StixTwoMathFontFamily,
                         style = MaterialTheme.typography.titleSmall
                     )
                 },

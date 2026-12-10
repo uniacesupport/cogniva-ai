@@ -2,6 +2,10 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
@@ -348,10 +352,11 @@ private fun DrillActiveContent(
             if (question.scenarioSnippet.isNotBlank()) {
                 item {
                     Surface(
-                        shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.fillMaxWidth()
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.34f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .animateContentSize(animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing))
                     ) {
                         Column(
                             modifier = Modifier.padding(16.dp),
@@ -385,17 +390,18 @@ private fun DrillActiveContent(
 
             // Question Prompt
             item {
-                Card(
-                    shape = MaterialTheme.shapes.medium,
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth()
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.24f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .animateContentSize(animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing))
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(
+                        MathFormattedText(
                             text = question.title,
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onSurface
@@ -435,6 +441,7 @@ private fun DrillActiveContent(
                         border = BorderStroke(if (isSelected || (isEvaluated && opt.isCorrect)) 1.5.dp else 1.dp, borderColor),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .animateContentSize(animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing))
                             .clip(MaterialTheme.shapes.medium)
                             .clickable(enabled = !state.isEvaluating && state.evaluationResult == null) {
                                 onSelectOption(opt.id)
@@ -468,7 +475,7 @@ private fun DrillActiveContent(
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 if (isEvaluated && opt.explanation.isNotBlank()) {
-                                    Text(
+                                    MathFormattedText(
                                         text = opt.explanation,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = if (opt.isCorrect) StatusVerifiedGreen else MaterialTheme.colorScheme.onSurfaceVariant
@@ -507,14 +514,23 @@ private fun DrillActiveContent(
             }
 
             // Evaluation Result Section
-            if (state.evaluationResult != null) {
-                val result = state.evaluationResult
-                item {
+            item(key = "drill_evaluation_card") {
+                AnimatedVisibility(
+                    visible = state.evaluationResult != null,
+                    enter = fadeIn(animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing)) +
+                        expandVertically(
+                            expandFrom = Alignment.Top,
+                            animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing)
+                        )
+                ) {
+                    val result = state.evaluationResult ?: return@AnimatedVisibility
                     Surface(
-                        shape = MaterialTheme.shapes.large,
-                        color = if (result.isCorrect) StatusVerifiedContainer else StatusUnavailableContainer,
-                        border = BorderStroke(1.dp, if (result.isCorrect) StatusVerifiedGreen else StatusUnavailableCrimson),
-                        modifier = Modifier.fillMaxWidth()
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (result.isCorrect) StatusVerifiedContainer.copy(alpha = 0.40f) else StatusUnavailableContainer.copy(alpha = 0.50f),
+                        border = if (result.isCorrect) null else BorderStroke(1.dp, StatusUnavailableCrimson.copy(alpha = 0.42f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .animateContentSize(animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing))
                     ) {
                         Column(
                             modifier = Modifier.padding(18.dp),
@@ -542,7 +558,7 @@ private fun DrillActiveContent(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             if (result.underlyingPrinciple.isNotBlank()) {
-                                Text(
+                                MathFormattedText(
                                     text = "Principle: ${result.underlyingPrinciple}",
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant

@@ -51,6 +51,7 @@ import com.example.domain.model.AdaptiveRecommendation
 import com.example.domain.model.ConceptMasterySummary
 import com.example.domain.model.SessionState
 import com.example.domain.model.VerificationStatus
+import com.example.ui.components.MathFormattedText
 import com.example.ui.components.MetricSummaryTile
 import com.example.ui.components.ProfileAvatarButton
 import com.example.ui.components.VerificationBadge
@@ -251,7 +252,7 @@ fun ProgressDashboardScreen(
                                         selected = false,
                                         onClick = { onStartMistakeDrill(misconception) },
                                         label = {
-                                            Text(
+                                            MathFormattedText(
                                                 text = "🎯 ${misconception.take(36)}${if (misconception.length > 36) "…" else ""}",
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
@@ -347,8 +348,12 @@ fun ProgressDashboardScreen(
                                     VerificationBadge(status = rec.verificationStatus)
                                 }
                             }
-                            Text(text = rec.title, style = MaterialTheme.typography.titleMedium)
-                            Text(
+                            MathFormattedText(
+                                text = rec.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            MathFormattedText(
                                 text = rec.rationale,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -400,11 +405,12 @@ fun ProgressDashboardScreen(
                             modifier = Modifier.padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text(
+                            MathFormattedText(
                                 text = summary.conceptName,
-                                style = MaterialTheme.typography.titleMedium
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface
                             )
-                            Text(
+                            MathFormattedText(
                                 text = "${summary.discipline} · ${summary.topic}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -486,7 +492,7 @@ fun ProgressDashboardScreen(
                             )
                             VerificationBadge(status = status)
                         }
-                        Text(
+                        MathFormattedText(
                             text = log.detail,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant

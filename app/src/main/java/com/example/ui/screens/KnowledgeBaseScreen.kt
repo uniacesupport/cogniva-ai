@@ -5,6 +5,9 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -72,19 +75,21 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.local.entity.KnowledgeComponentEntity
 import com.example.domain.model.Discipline
 import com.example.ui.components.MathFormattedText
 import com.example.ui.components.ProfileAvatarButton
-import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.components.hasDisplayMath
 import com.example.ui.theme.OxfordNavy
 import com.example.ui.theme.ScholarCobalt
 import com.example.ui.theme.StatusPartialAmber
 import com.example.ui.theme.StatusPartialContainer
 import com.example.ui.theme.StatusVerifiedContainer
 import com.example.ui.theme.StatusVerifiedGreen
+import com.example.ui.theme.StixTwoMathFontFamily
 
 @Composable
 fun KnowledgeBaseScreen(
@@ -419,32 +424,37 @@ fun KnowledgeBaseScreen(
                                 KnowledgeSourceBadge(provenanceType = kc.provenanceType)
                             }
 
-                            Text(
+                            MathFormattedText(
                                 text = kc.conceptName,
-                                style = MaterialTheme.typography.titleMedium
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface
                             )
 
-                            Text(
+                            MathFormattedText(
                                 text = "${kc.topic} → ${kc.subtopic}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
 
                             if (kc.formula.isNotBlank() && kc.formula != "N/A") {
+                                val formulaHasDisplayMath = remember(kc.formula) { hasDisplayMath(kc.formula) }
                                 Surface(
-                                    color = MaterialTheme.colorScheme.surfaceVariant,
-                                    shape = MaterialTheme.shapes.extraSmall,
-                                    modifier = Modifier.fillMaxWidth()
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.34f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .animateContentSize(animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing))
                                 ) {
                                     MathFormattedText(
                                         text = kc.formula,
-                                        style = MaterialTheme.typography.bodySmall.copy(
-                                            fontFamily = JetBrainsMonoFontFamily
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontFamily = StixTwoMathFontFamily,
+                                            lineHeight = 20.sp
                                         ),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 2,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = if (formulaHasDisplayMath) Int.MAX_VALUE else 3,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
                                     )
                                 }
                             }
@@ -528,7 +538,11 @@ private fun KnowledgeDetailDialog(
                         Text("Delete")
                     }
                 }
-                Text(kc.conceptName, style = MaterialTheme.typography.headlineSmall)
+                MathFormattedText(
+                    text = kc.conceptName,
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
                 Text(
                     text = listOfNotNull(
                         kc.university,
@@ -547,7 +561,7 @@ private fun KnowledgeDetailDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 DetailSection("Definition", kc.definition)
-                DetailSection("Formula & Notation", "${kc.formula}\n\n${kc.symbolDefinitions}", mono = true)
+                DetailSection("Formula & Notation", "${kc.formula}\n\n${kc.symbolDefinitions}", mathTypography = true)
                 DetailSection("Applicable Conditions", kc.applicableConditions)
                 DetailSection("Conceptual Explanation", kc.conceptualExplanation)
                 DetailSection("Step-by-Step Method", kc.problemSolvingTechniques)
@@ -611,7 +625,7 @@ private fun KnowledgeDetailDialog(
 }
 
 @Composable
-private fun DetailSection(title: String, body: String, mono: Boolean = false) {
+private fun DetailSection(title: String, body: String, mathTypography: Boolean = false) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(
             text = title,
@@ -622,7 +636,8 @@ private fun DetailSection(title: String, body: String, mono: Boolean = false) {
         MathFormattedText(
             text = body,
             style = MaterialTheme.typography.bodySmall.copy(
-                fontFamily = if (mono) JetBrainsMonoFontFamily else MaterialTheme.typography.bodySmall.fontFamily
+                fontFamily = if (mathTypography) StixTwoMathFontFamily else MaterialTheme.typography.bodySmall.fontFamily,
+                lineHeight = 19.sp
             ),
             color = MaterialTheme.colorScheme.onSurface
         )

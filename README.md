@@ -15,8 +15,8 @@ Cogniva AI is a native Android Socratic university learning platform built with 
   - Evaluates student reasoning turn by turn, supports progressive hints (up to 5 levels), multiple-choice step scaffolding (**Give Me Choices**), **Reveal Step**, **"Why?"** clarification pauses (with Knowledge Component lookup and comprehension checks before resuming), and **Stage 6 Independent Verification**.
   - **Retryable Recovery**: Failed turns and failed initial step-planning calls expose in-place **Retry** / **Retry Step Planning** actions without duplicating error cards or stacking failed turns.
 - **Hybrid Math & Chemistry Rendering (`MathSegmentParser`, `MathText`, `KatexEquationView`)**
-  - Inline prose & formulas render cleanly using the bundled **`STIX Two Text`** font (`app/src/main/res/font/stix_two_text.ttf`) with currency-safe `$` scanning (`$50`, `$12.50` stay currency, while `$...$` renders math).
-  - Display equations (`$$...$$`) and chemistry notation (`\ce{...}`) render offline via bundled **KaTeX + `mhchem`** and `.woff2` fonts in `app/src/main/assets/katex/`.
+  - Inline `$...$` / `\(...\)` expressions stay inline within sentences using unified **`STIX Two Text`** typography while keeping math function names (`sin`, `cos`, `ln`, etc.), `\text`/`\mathrm`, and SI units (`m/s²`, `kg`, `N`) upright and preserving literal currency (`$50`).
+  - Standalone and block display equations (`$$...$$`, `\[...\]`) and chemistry notation (`\ce{...}`) render in calm, borderless containers via bundled offline **KaTeX + `mhchem`** and `.woff2` fonts in `app/src/main/assets/katex/`.
 - **Personal Knowledge Base & Drills (`KnowledgeBaseScreen`, `ActiveRecallDrillOverlay`)**
   - Browse pre-seeded and custom university Knowledge Components, add custom entries, or extract structured concepts directly from lecture notes/images with AI.
   - Generate fresh similar or **"Exam Twist"** transfer problems directly from a concept card or completed session, and practice **Active Recall** or **Spot-the-Error** drills.

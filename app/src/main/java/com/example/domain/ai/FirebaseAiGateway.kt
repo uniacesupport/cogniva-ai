@@ -934,6 +934,7 @@ class FirebaseAiGateway : CognivaAiGateway {
                 - If correct: validate their insight and reinforce the governing principle (${drill.underlyingPrinciple}).
                 - If incorrect: diagnose specifically what misconception was applied and explain the correction without shame.
                 - Set isCorrect = true only if the student demonstrated genuine understanding.
+                - Format mathematical expressions cleanly using standard LaTeX ($...$ inline and $$...$$ for complex fractions/equations).
                 """.trimIndent()
             )
         }
@@ -1152,6 +1153,7 @@ class FirebaseAiGateway : CognivaAiGateway {
                 - Evaluate whether the student understood the core condition/principle behind that clarification.
                 - Set passed = true only if their answer reflects genuine understanding (not vague or off-topic).
                 - Write concise, context-driven feedback referencing what the student said and connecting back to ${pausedStep?.operationSummary ?: "the paused step"}. Never use canned boilerplate.
+                - Format any formulas cleanly with standard LaTeX ($...$ inline and $$...$$ for display equations).
                 """.trimIndent()
             )
         }
@@ -1197,7 +1199,7 @@ class FirebaseAiGateway : CognivaAiGateway {
                 $stepsSummary
                 Knowledge Concept: ${matchedKnowledge?.conceptName ?: "General reasoning"}
 
-                Write ONE concise, problem-specific independent verification question (Stage 6) asking the student to explain in their own words why this method worked for their exact problem or what would change if a key quantity/assumption shifted. Do NOT give generic boilerplate.
+                Write ONE concise, problem-specific independent verification question (Stage 6) asking the student to explain in their own words why this method worked for their exact problem or what would change if a key quantity/assumption shifted. Do NOT give generic boilerplate. Format any math cleanly with standard LaTeX ($...$ inline and $$...$$ for display equations).
                 """.trimIndent()
             )
         }
@@ -1249,6 +1251,7 @@ class FirebaseAiGateway : CognivaAiGateway {
                 - Set passed = true only if the student accurately explained the reasoning behind the solution in their own words (grounded in this problem).
                 - If passed = false on an explanation attempt, pinpoint what is missing or imprecise and ask a specific follow-up question tailored to their answer and problem.
                 - If passed = true, acknowledge the exact insight they explained well without robotic boilerplate.
+                - Format mathematical expressions cleanly using standard LaTeX ($...$ inline and $$...$$ for complex equations).
                 """.trimIndent()
             )
         }

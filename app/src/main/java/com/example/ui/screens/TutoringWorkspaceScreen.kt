@@ -3,6 +3,9 @@ package com.example.ui.screens
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -327,9 +330,10 @@ fun TutoringWorkspaceScreen(
             title = { Text("Why did we do that?") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
+                    MathFormattedText(
                         text = "Cogniva will pause Step ${session.currentStepIndex + 1} (${currentStep?.operationSummary ?: "current step"}), retrieve the underlying Knowledge Component, check your understanding, and return right here.",
-                        style = MaterialTheme.typography.bodySmall
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     OutlinedTextField(
                         value = customWhyQuestion,
@@ -459,6 +463,7 @@ fun TutoringWorkspaceScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 20.dp)
+                                    .animateContentSize(animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing))
                                     .clickable(enabled = hasTruncatedProblem || problemExpanded) {
                                         problemExpanded = !problemExpanded
                                     },
@@ -567,6 +572,7 @@ fun TutoringWorkspaceScreen(
             } else {
                 LazyColumn(
                     state = listState,
+                    contentPadding = PaddingValues(bottom = 16.dp),
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()

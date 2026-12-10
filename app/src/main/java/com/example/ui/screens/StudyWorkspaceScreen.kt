@@ -95,6 +95,7 @@ import com.example.domain.model.Discipline
 import com.example.domain.model.SessionState
 import com.example.domain.model.VerificationStatus
 import com.example.ui.components.AiCapabilityBanner
+import com.example.ui.components.MathFormattedText
 import com.example.ui.components.MathSymbolBar
 import com.example.ui.components.ProfileAvatarButton
 import com.example.ui.components.VerificationBadge
@@ -771,9 +772,10 @@ private fun SessionHistoryCard(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
+                    MathFormattedText(
                         text = session.title,
                         style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -794,9 +796,10 @@ private fun SessionHistoryCard(
                 }
             }
 
-            Text(
+            MathFormattedText(
                 text = session.confirmedProblemText.ifBlank { session.rawInputText }.ifBlank { "Attachment awaiting confirmation" },
                 style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )

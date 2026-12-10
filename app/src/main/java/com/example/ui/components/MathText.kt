@@ -53,6 +53,10 @@ private val LATEX_SYMBOLS = listOf(
     "\\tau" to "τ",
     "\\rho" to "ρ",
     "\\eta" to "η",
+    "\\nu" to "ν",
+    "\\kappa" to "κ",
+    "\\psi" to "ψ",
+    "\\Psi" to "Ψ",
     "\\cdot" to "·",
     "\\times" to "×",
     "\\div" to "÷",
@@ -69,7 +73,11 @@ private val LATEX_SYMBOLS = listOf(
     "\\propto" to "∝",
     "\\infty" to "∞",
     "\\sqrt" to "√",
+    "\\oint" to "∮",
+    "\\iint" to "∬",
+    "\\iiint" to "∭",
     "\\sum" to "Σ",
+    "\\prod" to "Π",
     "\\int" to "∫",
     "\\partial" to "∂",
     "\\nabla" to "∇",
@@ -77,17 +85,37 @@ private val LATEX_SYMBOLS = listOf(
     "\\parallel" to "∥",
     "\\angle" to "∠",
     "\\degree" to "°",
-    "\\circ" to "°",
+    "\\in" to "∈",
+    "\\notin" to "∉",
+    "\\subset" to "⊂",
+    "\\subseteq" to "⊆",
+    "\\forall" to "∀",
+    "\\exists" to "∃",
+    "\\therefore" to "∴",
+    "\\because" to "∵",
+    "\\ast" to "∗",
+    "\\oplus" to "⊕",
+    "\\otimes" to "⊗",
+    "\\circ" to "∘",
     "\\sin" to "sin",
     "\\cos" to "cos",
     "\\tan" to "tan",
     "\\sec" to "sec",
     "\\csc" to "csc",
     "\\cot" to "cot",
+    "\\arcsin" to "arcsin",
+    "\\arccos" to "arccos",
+    "\\arctan" to "arctan",
+    "\\sinh" to "sinh",
+    "\\cosh" to "cosh",
+    "\\tanh" to "tanh",
     "\\log" to "log",
     "\\ln" to "ln",
     "\\exp" to "exp",
-    "\\lim" to "lim"
+    "\\lim" to "lim",
+    "\\max" to "max",
+    "\\min" to "min",
+    "\\det" to "det"
 )
 
 private val GREEK_WORDS_TO_SYMBOLS = mapOf(
@@ -110,52 +138,243 @@ private val GREEK_WORD_REGEX = Regex(
     RegexOption.IGNORE_CASE
 )
 private val MATH_PI_WORD_REGEX = Regex("""(?<=[\d(\s=+\-*/·×])\bpi\b|\bpi\b(?=[\s)=+\-*/·×^])""")
-private val FRAC_REGEX = Regex("""\\[dt]?frac\{([^{}]+)\}\{([^{}]+)\}""")
-private val TEXT_MACRO_REGEX = Regex("""\\(?:text|mathrm|mathbf)\{([^{}]+)\}""")
-private val VEC_MACRO_REGEX = Regex("""\\(?:vec|overrightarrow)\{([^{}]+)\}""")
-private val HAT_MACRO_REGEX = Regex("""\\hat\{\\?(imath|jmath|[a-zA-Z])\}""")
-private val BAR_MACRO_REGEX = Regex("""\\(?:bar|overline)\{([^{}]+)\}""")
+private val CHEM_SUBSCRIPT_REGEX = Regex("""([A-Za-z\)])(\d+)""")
+
+private const val UPRIGHT_START = '\uE001'
+private const val UPRIGHT_END = '\uE002'
+private const val BOLD_UPRIGHT_START = '\uE003'
+private const val BOLD_UPRIGHT_END = '\uE004'
+private const val FRAC_START = '\uE005'
+private const val FRAC_MID = '\uE006'
+private const val FRAC_END = '\uE007'
+
+private val COMBINING_MARKS = setOf('\u20D7', '\u0302', '\u0304')
+
+private val MATH_FUNCTION_NAMES = setOf(
+    "sin", "cos", "tan", "csc", "sec", "cot",
+    "arcsin", "arccos", "arctan", "sinh", "cosh", "tanh",
+    "log", "ln", "exp", "lim", "max", "min", "sup", "inf",
+    "det", "dim", "ker", "gcd", "lcm", "mod", "arg", "deg"
+)
+
+private val MULTI_CHAR_UNITS = setOf(
+    "kg", "mg", "ug", "cm", "mm", "km", "um", "nm",
+    "ms", "us", "ns", "min", "hr", "hrs",
+    "Hz", "kHz", "MHz", "GHz", "rad", "deg", "mol", "mmol",
+    "kPa", "MPa", "GPa", "Pa", "kJ", "MJ", "kW", "MW",
+    "mV", "kV", "mA", "uA", "mL", "uL", "eV", "keV", "MeV",
+    "atm", "bar", "cal", "kcal", "mph", "fps", "rpm"
+)
+
+private val SINGLE_CHAR_UNITS = setOf("m", "s", "g", "N", "J", "W", "V", "A", "K", "C", "L", "h")
 
 private val SUBSCRIPT_BASELINE = BaselineShift(-0.16f)
 private val SUPERSCRIPT_BASELINE = BaselineShift(0.28f)
+private val FRAC_NUM_BASELINE = BaselineShift(0.22f)
+private val FRAC_DEN_BASELINE = BaselineShift(-0.14f)
+
+private data class InlineRun(
+    val text: String,
+    val isMath: Boolean,
+    val isBold: Boolean
+)
 
 /**
  * Formats academic prose and inline mathematical notation (subscripts like F_1, superscripts like x^2 or 120°,
- * inline LaTeX symbols, Greek parameters, and math variable emphasis) into crisp STIX typography with
- * uniform paragraph line spacing.
+ * inline LaTeX runs in unified STIX typography, Greek parameters, chemistry notation, differentials, and
+ * upright SI units) with uniform paragraph line spacing.
  */
 fun formatAcademicMathText(raw: String): AnnotatedString {
     if (raw.isEmpty()) return AnnotatedString("")
 
-    var normalized = raw
-        .replace("\\(", "")
-        .replace("\\)", "")
-        .replace("\\[", "")
-        .replace("\\]", "")
-        .replace("$$", "")
-
-    // Strip paired inline $...$ fences while keeping literal currency numbers like $50 untouched
-    normalized = stripInlineDollarFences(normalized)
-
-    normalized = TEXT_MACRO_REGEX.replace(normalized) { it.groupValues[1] }
-    normalized = VEC_MACRO_REGEX.replace(normalized) { "${it.groupValues[1]}\u20D7" }
-    normalized = HAT_MACRO_REGEX.replace(normalized) { m ->
-        when (m.groupValues[1]) {
-            "imath", "i" -> "î"
-            "jmath", "j" -> "ĵ"
-            else -> "${m.groupValues[1]}\u0302"
+    val runs = splitInlineRuns(raw)
+    return buildAnnotatedString {
+        for (run in runs) {
+            if (run.text.isEmpty()) continue
+            val normalized = normalizeAcademicChunk(run.text)
+            if (run.isBold) {
+                withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                    appendFormattedChunk(normalized, inMathMode = run.isMath)
+                }
+            } else {
+                appendFormattedChunk(normalized, inMathMode = run.isMath)
+            }
         }
     }
-    normalized = BAR_MACRO_REGEX.replace(normalized) { "${it.groupValues[1]}\u0304" }
-    normalized = FRAC_REGEX.replace(normalized) { m ->
-        "(${m.groupValues[1]})/(${m.groupValues[2]})"
+}
+
+private fun splitInlineRuns(raw: String): List<InlineRun> {
+    val runs = mutableListOf<InlineRun>()
+    val proseBuf = StringBuilder()
+    var i = 0
+    val len = raw.length
+    var inBold = false
+
+    fun flushProse() {
+        if (proseBuf.isNotEmpty()) {
+            runs.add(InlineRun(proseBuf.toString(), isMath = false, isBold = inBold))
+            proseBuf.clear()
+        }
     }
-    for ((cmd, sym) in LATEX_SYMBOLS) {
-        normalized = normalized.replace(cmd, sym)
+
+    while (i < len) {
+        // Markdown bold **...** outside math runs
+        if (raw.startsWith("**", i)) {
+            if (inBold) {
+                flushProse()
+                inBold = false
+                i += 2
+                continue
+            } else {
+                val close = raw.indexOf("**", i + 2)
+                val paraBreak = raw.indexOf("\n\n", i + 2)
+                if (close > i + 2 && close - i < 240 && (paraBreak == -1 || close < paraBreak)) {
+                    flushProse()
+                    inBold = true
+                    i += 2
+                    continue
+                }
+            }
+        }
+
+        // Display/inline LaTeX delimiters: $$, \[, \(, and paired non-currency $...$
+        if (raw.startsWith("$$", i)) {
+            val close = raw.indexOf("$$", i + 2)
+            if (close > i + 2) {
+                flushProse()
+                runs.add(InlineRun(raw.substring(i + 2, close), isMath = true, isBold = inBold))
+                i = close + 2
+                continue
+            }
+        }
+        if (raw.startsWith("\\[", i)) {
+            val close = raw.indexOf("\\]", i + 2)
+            if (close > i + 2) {
+                flushProse()
+                runs.add(InlineRun(raw.substring(i + 2, close), isMath = true, isBold = inBold))
+                i = close + 2
+                continue
+            }
+        }
+        if (raw.startsWith("\\(", i)) {
+            val close = raw.indexOf("\\)", i + 2)
+            if (close > i + 2) {
+                flushProse()
+                runs.add(InlineRun(raw.substring(i + 2, close), isMath = true, isBold = inBold))
+                i = close + 2
+                continue
+            }
+        }
+        if (raw[i] == '$' && (i == 0 || raw[i - 1] != '\\') && !isCurrencyToken(raw, i)) {
+            val close = findClosingDollar(raw, i + 1)
+            if (close > i + 1) {
+                flushProse()
+                runs.add(InlineRun(raw.substring(i + 1, close), isMath = true, isBold = inBold))
+                i = close + 1
+                continue
+            }
+        }
+
+        proseBuf.append(raw[i])
+        i++
     }
+    flushProse()
+    return runs
+}
+
+private fun normalizeAcademicChunk(chunk: String): String {
+    var normalized = chunk
+
+    // Normalize inline \ce{...} chemistry formulas as upright protected spans with subscripts/arrows
+    normalized = replaceBraceCommand(normalized, setOf("\\ce"), argCount = 1) { args ->
+        val inner = args[0]
+            .replace("<=>", "⇌")
+            .replace("<->", "⇌")
+            .replace("->", "→")
+        val withSubscripts = CHEM_SUBSCRIPT_REGEX.replace(inner) { sm ->
+            "${sm.groupValues[1]}_{${sm.groupValues[2]}}"
+        }
+        "$UPRIGHT_START$withSubscripts$UPRIGHT_END"
+    }
+
+    // Protect \text, \mathrm, \operatorname, \mathbf as upright spans inside math
+    normalized = replaceBraceCommand(
+        normalized,
+        setOf("\\text", "\\mathrm", "\\textrm", "\\textsf", "\\operatorname"),
+        argCount = 1
+    ) { args ->
+        "$UPRIGHT_START${args[0]}$UPRIGHT_END"
+    }
+    normalized = replaceBraceCommand(
+        normalized,
+        setOf("\\mathbf", "\\boldsymbol"),
+        argCount = 1
+    ) { args ->
+        "$BOLD_UPRIGHT_START${args[0]}$BOLD_UPRIGHT_END"
+    }
+
+    // Handle degree exponents before replacing standalone \circ (used for function composition f \circ g)
     normalized = normalized
+        .replace("^{\\circ}", "°")
         .replace("^\\circ", "°")
         .replace("^o", "°")
+
+    // Delimiter sizing & spacing commands
+    normalized = normalized
+        .replace("\\left(", "(")
+        .replace("\\right)", ")")
+        .replace("\\left[", "[")
+        .replace("\\right]", "]")
+        .replace("\\left|", "|")
+        .replace("\\right|", "|")
+        .replace("\\left\\{", "{")
+        .replace("\\right\\}", "}")
+        .replace("\\left.", "")
+        .replace("\\right.", "")
+        .replace("\\qquad", "   ")
+        .replace("\\quad", "  ")
+        .replace("\\;", " ")
+        .replace("\\:", " ")
+        .replace("\\,", " ")
+        .replace("\\!", "")
+
+    // Vector, hat, and bar accents
+    normalized = replaceBraceCommand(normalized, setOf("\\vec", "\\overrightarrow"), argCount = 1) { args ->
+        "${args[0]}\u20D7"
+    }
+    normalized = replaceBraceCommand(normalized, setOf("\\hat"), argCount = 1) { args ->
+        when (args[0].trim()) {
+            "\\imath", "i" -> "î"
+            "\\jmath", "j" -> "ĵ"
+            else -> "${args[0]}\u0302"
+        }
+    }
+    normalized = replaceBraceCommand(normalized, setOf("\\bar", "\\overline"), argCount = 1) { args ->
+        "${args[0]}\u0304"
+    }
+
+    // Brace-balanced \sqrt{...}
+    normalized = replaceBraceCommand(normalized, setOf("\\sqrt"), argCount = 1) { args ->
+        val inner = replaceLatexSymbols(args[0]).trim()
+        val isSimple = inner.none { it.isWhitespace() || it in setOf('+', '-', '=', '<', '>') }
+        if (isSimple) "√$inner" else "√($inner)"
+    }
+
+    // Brace-balanced \frac / \dfrac / \tfrac
+    normalized = replaceBraceCommand(normalized, setOf("\\frac", "\\dfrac", "\\tfrac"), argCount = 2) { args ->
+        val num = replaceLatexSymbols(args[0]).trim()
+        val den = replaceLatexSymbols(args[1]).trim()
+        val compact = num.length <= 5 && den.length <= 5 &&
+            num.none { it.isWhitespace() || it in setOf('+', '-', '=', '/', '_', '^', '{', '}', UPRIGHT_START, UPRIGHT_END, FRAC_START, FRAC_MID, FRAC_END) } &&
+            den.none { it.isWhitespace() || it in setOf('+', '-', '=', '/', '_', '^', '{', '}', UPRIGHT_START, UPRIGHT_END, FRAC_START, FRAC_MID, FRAC_END) }
+        if (compact) {
+            "$FRAC_START$num$FRAC_MID$den$FRAC_END"
+        } else {
+            "${wrapFractionPart(num)}/${wrapFractionPart(den)}"
+        }
+    }
+
+    normalized = replaceLatexSymbols(normalized)
 
     // Normalize common unprefixed Greek variable words (e.g., cos(theta) -> cos(θ))
     normalized = GREEK_WORD_REGEX.replace(normalized) { m ->
@@ -164,100 +383,61 @@ fun formatAcademicMathText(raw: String): AnnotatedString {
     }
     normalized = MATH_PI_WORD_REGEX.replace(normalized) { "π" }
 
-    return buildAnnotatedString {
-        var i = 0
-        val len = normalized.length
-
-        while (i < len) {
-            // **bold** emphasis
-            if (normalized.startsWith("**", i)) {
-                val close = normalized.indexOf("**", i + 2)
-                if (close > i + 2 && close - i < 180) {
-                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
-                        appendMathRun(normalized.substring(i + 2, close))
-                    }
-                    i = close + 2
-                    continue
-                }
-            }
-
-            // Variable with subscript/superscript: e.g., F_1, F_{net}, x^2, 10^{-3}
-            val nextChar = normalized.getOrNull(i + 1)
-            val curr = normalized[i]
-            if ((curr.isLetterOrDigit() || curr == ')' || curr == ']') && (nextChar == '_' || nextChar == '^')) {
-                val baseStart = i
-                var j = i
-                while (j < len && (normalized[j].isLetterOrDigit() || normalized[j] == ')' || normalized[j] == ']')) {
-                    j++
-                }
-                val base = normalized.substring(baseStart, j)
-                val op = normalized.getOrNull(j)
-                if (op == '_' || op == '^') {
-                    val isSub = op == '_'
-                    val argStart = j + 1
-                    val (argText, nextIndex) = readScriptArgument(normalized, argStart)
-                    if (argText.isNotEmpty()) {
-                        if (base.length <= 2 && base.all { it.isLetter() }) {
-                            withStyle(
-                                SpanStyle(
-                                    fontFamily = StixTwoMathFontFamily,
-                                    fontStyle = FontStyle.Italic
-                                )
-                            ) {
-                                append(base)
-                            }
-                        } else {
-                            append(base)
-                        }
-                        if (!isSub && (argText == "°" || argText == "o")) {
-                            append("°")
-                        } else {
-                            withStyle(
-                                SpanStyle(
-                                    fontSize = 0.68.em,
-                                    baselineShift = if (isSub) SUBSCRIPT_BASELINE else SUPERSCRIPT_BASELINE,
-                                    fontFamily = StixTwoMathFontFamily
-                                )
-                            ) {
-                                append(argText)
-                            }
-                        }
-                        i = nextIndex
-                        continue
-                    }
-                }
-            }
-
-            // Standalone single-letter math variables in equations or after variable-introducing words
-            if (curr.isLetter() && isStandaloneMathVariable(normalized, i)) {
-                withStyle(
-                    SpanStyle(
-                        fontFamily = StixTwoMathFontFamily,
-                        fontStyle = FontStyle.Italic
-                    )
-                ) {
-                    append(curr)
-                }
-                i++
-                continue
-            }
-
-            append(curr)
-            i++
-        }
-    }
+    return normalized
 }
 
-private fun stripInlineDollarFences(text: String): String {
-    if (!text.contains('$')) return text
+private fun wrapFractionPart(part: String): String {
+    val needsParens = part.any { it.isWhitespace() || it in setOf('+', '-', '=', '/', '*', '×', '·') }
+    return if (needsParens && !(part.startsWith("(") && part.endsWith(")"))) "($part)" else part
+}
+
+private fun replaceLatexSymbols(text: String): String {
+    var result = text
+    for ((cmd, sym) in LATEX_SYMBOLS) {
+        result = result.replace(cmd, sym)
+    }
+    return result
+}
+
+private fun replaceBraceCommand(
+    text: String,
+    commands: Set<String>,
+    argCount: Int,
+    transform: (List<String>) -> String
+): String {
+    if (!text.contains('\\')) return text
     val out = StringBuilder(text.length)
     var i = 0
     while (i < text.length) {
-        if (text[i] == '$' && (i == 0 || text[i - 1] != '\\') && !isCurrencyToken(text, i)) {
-            val close = findClosingDollar(text, i + 1)
-            if (close > i + 1) {
-                out.append(text, i + 1, close)
-                i = close + 1
+        val matchedCmd = if (text[i] == '\\') {
+            commands.firstOrNull { cmd ->
+                text.startsWith(cmd, i) &&
+                    text.getOrNull(i + cmd.length)?.let { !it.isLetter() } != false
+            }
+        } else {
+            null
+        }
+        if (matchedCmd != null) {
+            var cursor = i + matchedCmd.length
+            val args = ArrayList<String>(argCount)
+            var valid = true
+            for (k in 0 until argCount) {
+                while (cursor < text.length && text[cursor] == ' ') cursor++
+                if (cursor >= text.length || text[cursor] != '{') {
+                    valid = false
+                    break
+                }
+                val closeBrace = findMatchingBrace(text, cursor)
+                if (closeBrace == -1) {
+                    valid = false
+                    break
+                }
+                args.add(text.substring(cursor + 1, closeBrace))
+                cursor = closeBrace + 1
+            }
+            if (valid) {
+                out.append(transform(args))
+                i = cursor
                 continue
             }
         }
@@ -267,14 +447,347 @@ private fun stripInlineDollarFences(text: String): String {
     return out.toString()
 }
 
-private fun AnnotatedString.Builder.appendMathRun(text: String) {
-    append(formatAcademicMathText(text))
+private fun findMatchingBrace(text: String, openIndex: Int): Int {
+    var depth = 0
+    var i = openIndex
+    while (i < text.length) {
+        when (text[i]) {
+            '\\' -> i++ // skip escaped char
+            '{' -> depth++
+            '}' -> {
+                depth--
+                if (depth == 0) return i
+            }
+        }
+        i++
+    }
+    return -1
+}
+
+private fun AnnotatedString.Builder.appendFormattedChunk(
+    text: String,
+    inMathMode: Boolean,
+    forcedUpright: Boolean = false
+) {
+    if (inMathMode) {
+        withStyle(SpanStyle(fontFamily = StixTwoMathFontFamily)) {
+            appendFormattedLoop(text, inMathMode = true, forcedUpright = forcedUpright)
+        }
+    } else {
+        appendFormattedLoop(text, inMathMode = false, forcedUpright = forcedUpright)
+    }
+}
+
+private fun AnnotatedString.Builder.appendFormattedLoop(
+    text: String,
+    inMathMode: Boolean,
+    forcedUpright: Boolean
+) {
+    var i = 0
+    val len = text.length
+
+    while (i < len) {
+        val curr = text[i]
+
+        // Protected upright text/chemistry span (\text, \mathrm, \ce)
+        if (curr == UPRIGHT_START) {
+            val close = text.indexOf(UPRIGHT_END, i + 1)
+            if (close > i) {
+                withStyle(SpanStyle(fontFamily = StixTwoMathFontFamily, fontStyle = FontStyle.Normal)) {
+                    appendFormattedLoop(text.substring(i + 1, close), inMathMode = false, forcedUpright = true)
+                }
+                i = close + 1
+                continue
+            }
+        }
+        if (curr == BOLD_UPRIGHT_START) {
+            val close = text.indexOf(BOLD_UPRIGHT_END, i + 1)
+            if (close > i) {
+                withStyle(
+                    SpanStyle(
+                        fontFamily = StixTwoMathFontFamily,
+                        fontStyle = FontStyle.Normal,
+                        fontWeight = FontWeight.Bold
+                    )
+                ) {
+                    appendFormattedLoop(text.substring(i + 1, close), inMathMode = false, forcedUpright = true)
+                }
+                i = close + 1
+                continue
+            }
+        }
+
+        // Compact inline fraction \frac{num}{den}
+        if (curr == FRAC_START) {
+            val mid = text.indexOf(FRAC_MID, i + 1)
+            val end = if (mid > i) text.indexOf(FRAC_END, mid + 1) else -1
+            if (mid > i && end > mid) {
+                val num = text.substring(i + 1, mid)
+                val den = text.substring(mid + 1, end)
+                withStyle(SpanStyle(fontSize = 0.74.em, baselineShift = FRAC_NUM_BASELINE, fontFamily = StixTwoMathFontFamily)) {
+                    appendFormattedLoop(num, inMathMode = true, forcedUpright = forcedUpright)
+                }
+                append("⁄")
+                withStyle(SpanStyle(fontSize = 0.74.em, baselineShift = FRAC_DEN_BASELINE, fontFamily = StixTwoMathFontFamily)) {
+                    appendFormattedLoop(den, inMathMode = true, forcedUpright = forcedUpright)
+                }
+                i = end + 1
+                continue
+            }
+        }
+
+        // Trailing subscript/superscript after a closed upright block or fraction (e.g., \text{m/s}^2)
+        if ((curr == '_' || curr == '^') && i > 0 &&
+            text[i - 1] in setOf(UPRIGHT_END, BOLD_UPRIGHT_END, FRAC_END)
+        ) {
+            val isSub = curr == '_'
+            val (argText, nextIndex) = readScriptArgument(text, i + 1)
+            if (argText.isNotEmpty()) {
+                if (!isSub && (argText == "°" || argText == "o")) {
+                    append("°")
+                } else {
+                    val cleanArg = argText.replace(UPRIGHT_START.toString(), "")
+                        .replace(UPRIGHT_END.toString(), "")
+                    val argItalic = !forcedUpright &&
+                        cleanArg.length == 1 && (cleanArg[0] in 'a'..'z' || cleanArg[0] in 'A'..'Z')
+                    withStyle(
+                        SpanStyle(
+                            fontSize = 0.68.em,
+                            baselineShift = if (isSub) SUBSCRIPT_BASELINE else SUPERSCRIPT_BASELINE,
+                            fontFamily = StixTwoMathFontFamily,
+                            fontStyle = if (argItalic) FontStyle.Italic else FontStyle.Normal
+                        )
+                    ) {
+                        append(cleanArg)
+                    }
+                }
+                i = nextIndex
+                continue
+            }
+        }
+
+        // Subscript / superscript attached to preceding token (e.g., F_1, F_{net}, \vec{F}_1, m/s^2, 10^{-3})
+        if ((curr.isLetterOrDigit() || curr == ')' || curr == ']') && i + 1 < len) {
+            val baseStart = i
+            var j = i
+            while (j < len && (text[j].isLetterOrDigit() || text[j] == ')' || text[j] == ']' || text[j] in COMBINING_MARKS)) {
+                j++
+            }
+            val op = text.getOrNull(j)
+            if (op == '_' || op == '^') {
+                val isSub = op == '_'
+                val (argText, nextIndex) = readScriptArgument(text, j + 1)
+                if (argText.isNotEmpty()) {
+                    val base = text.substring(baseStart, j)
+                    val baseLettersOnly = base.filter { it !in COMBINING_MARKS }
+                    val isBaseUnit = isUnitToken(text, baseStart, j)
+                    val shouldItalicizeBase = !forcedUpright && !isBaseUnit &&
+                        baseLettersOnly.isNotEmpty() &&
+                        baseLettersOnly.all { it in 'A'..'Z' || it in 'a'..'z' } &&
+                        baseLettersOnly !in MATH_FUNCTION_NAMES &&
+                        (if (inMathMode) baseLettersOnly.length <= 3 else baseLettersOnly.length <= 2)
+
+                    if (shouldItalicizeBase) {
+                        withStyle(SpanStyle(fontFamily = StixTwoMathFontFamily, fontStyle = FontStyle.Italic)) {
+                            append(base)
+                        }
+                    } else if (baseLettersOnly in MATH_FUNCTION_NAMES || isBaseUnit || forcedUpright || inMathMode) {
+                        withStyle(SpanStyle(fontFamily = StixTwoMathFontFamily, fontStyle = FontStyle.Normal)) {
+                            append(base)
+                        }
+                    } else {
+                        append(base)
+                    }
+
+                    if (!isSub && (argText == "°" || argText == "o")) {
+                        append("°")
+                    } else {
+                        val cleanArg = argText.replace(UPRIGHT_START.toString(), "")
+                            .replace(UPRIGHT_END.toString(), "")
+                        val hasUprightMarker = argText.contains(UPRIGHT_START)
+                        val argItalic = !forcedUpright && !hasUprightMarker &&
+                            cleanArg.length == 1 && (cleanArg[0] in 'a'..'z' || cleanArg[0] in 'A'..'Z')
+                        withStyle(
+                            SpanStyle(
+                                fontSize = 0.68.em,
+                                baselineShift = if (isSub) SUBSCRIPT_BASELINE else SUPERSCRIPT_BASELINE,
+                                fontFamily = StixTwoMathFontFamily,
+                                fontStyle = if (argItalic) FontStyle.Italic else FontStyle.Normal
+                            )
+                        ) {
+                            append(cleanArg)
+                        }
+                    }
+                    i = nextIndex
+                    continue
+                }
+            }
+        }
+
+        // Differential ratios such as dy/dx, dy/du, du/dx, d/dx, ∂f/∂x
+        if (!forcedUpright && (curr == 'd' || curr == '∂') &&
+            (i == 0 || !text[i - 1].isLetterOrDigit()) &&
+            i + 4 <= len
+        ) {
+            val c1 = text[i + 1]
+            val c2 = text[i + 2]
+            val c3 = text[i + 3]
+            val c4 = text.getOrNull(i + 4)
+            if (c1 == '/' && (c2 == 'd' || c2 == '∂') && c3.isLetter() &&
+                (c4 == null || !c4.isLetterOrDigit())
+            ) {
+                withStyle(SpanStyle(fontFamily = StixTwoMathFontFamily, fontStyle = FontStyle.Normal)) {
+                    append(curr)
+                    append('/')
+                    append(c2)
+                }
+                withStyle(SpanStyle(fontFamily = StixTwoMathFontFamily, fontStyle = FontStyle.Italic)) {
+                    append(c3)
+                }
+                i += 4
+                continue
+            } else if (i + 5 <= len && c1.isLetter() && c2 == '/' && (c3 == 'd' || c3 == '∂') && c4 != null && c4.isLetter()) {
+                val afterSecondVar = text.getOrNull(i + 5)
+                if (afterSecondVar == null || !afterSecondVar.isLetterOrDigit()) {
+                    withStyle(SpanStyle(fontFamily = StixTwoMathFontFamily, fontStyle = FontStyle.Normal)) {
+                        append(curr)
+                    }
+                    withStyle(SpanStyle(fontFamily = StixTwoMathFontFamily, fontStyle = FontStyle.Italic)) {
+                        append(c1)
+                    }
+                    withStyle(SpanStyle(fontFamily = StixTwoMathFontFamily, fontStyle = FontStyle.Normal)) {
+                        append('/')
+                        append(c3)
+                    }
+                    withStyle(SpanStyle(fontFamily = StixTwoMathFontFamily, fontStyle = FontStyle.Italic)) {
+                        append(c4)
+                    }
+                    i += 5
+                    continue
+                }
+            }
+        }
+
+        // Inside explicit $...$ / \(...\) math mode: unify STIX typography across variables, functions, and units
+        if (inMathMode && !forcedUpright && (curr in 'A'..'Z' || curr in 'a'..'z')) {
+            var wordEnd = i
+            while (wordEnd < len && (text[wordEnd] in 'A'..'Z' || text[wordEnd] in 'a'..'z' || text[wordEnd] in COMBINING_MARKS)) {
+                wordEnd++
+            }
+            val token = text.substring(i, wordEnd)
+            val bareToken = token.filter { it !in COMBINING_MARKS }
+            val keepUpright = bareToken in MATH_FUNCTION_NAMES ||
+                isUnitToken(text, i, wordEnd) ||
+                bareToken.length >= 4
+
+            withStyle(
+                SpanStyle(
+                    fontFamily = StixTwoMathFontFamily,
+                    fontStyle = if (keepUpright) FontStyle.Normal else FontStyle.Italic
+                )
+            ) {
+                append(token)
+            }
+            i = wordEnd
+            continue
+        }
+
+        // Prose mode: implicit two-letter product right after digit, e.g. 2PQ (not SI units like 8 kg)
+        if (!inMathMode && !forcedUpright && curr in 'A'..'Z' &&
+            i > 0 && text[i - 1].isDigit() &&
+            i + 1 < len && text[i + 1] in 'A'..'Z' &&
+            (i + 2 >= len || !text[i + 2].isLetterOrDigit()) &&
+            !isUnitToken(text, i, i + 2)
+        ) {
+            withStyle(SpanStyle(fontFamily = StixTwoMathFontFamily, fontStyle = FontStyle.Italic)) {
+                append(curr)
+                append(text[i + 1])
+            }
+            i += 2
+            continue
+        }
+
+        // Prose mode: standalone single-letter math variable (excluding SI units like 9.8 m/s² or 8 kg)
+        if (!inMathMode && !forcedUpright && curr.isLetter() && isStandaloneMathVariable(text, i)) {
+            withStyle(SpanStyle(fontFamily = StixTwoMathFontFamily, fontStyle = FontStyle.Italic)) {
+                append(curr)
+            }
+            i++
+            continue
+        }
+
+        append(curr)
+        i++
+    }
+}
+
+private fun isUnitToken(text: String, start: Int, end: Int): Boolean {
+    if (start >= end) return false
+    val rawToken = text.substring(start, end)
+    val token = rawToken.filter { it !in COMBINING_MARKS }
+    val isMulti = token in MULTI_CHAR_UNITS
+    val isSingle = token in SINGLE_CHAR_UNITS
+    if (!isMulti && !isSingle) return false
+
+    val prevChar = text.getOrNull(start - 1)
+    var prevNonSpaceIdx = start - 1
+    while (prevNonSpaceIdx >= 0 && text[prevNonSpaceIdx].isWhitespace()) {
+        prevNonSpaceIdx--
+    }
+    val prevNonSpace = text.getOrNull(prevNonSpaceIdx)
+
+    // Case 1: Denominator unit after '/', e.g. m/s, m/s², km/h, J/kg, N/m
+    if (prevChar == '/' && start >= 2) {
+        var k = start - 2
+        while (k >= 0 && text[k] in setOf('²', '³', '¹')) k--
+        var numEnd = k + 1
+        var numStart = k
+        while (numStart >= 0 && (text[numStart] in 'A'..'Z' || text[numStart] in 'a'..'z')) {
+            numStart--
+        }
+        numStart++
+        if (numStart < numEnd) {
+            val prevUnit = text.substring(numStart, numEnd)
+            if (prevUnit in MULTI_CHAR_UNITS || prevUnit in SINGLE_CHAR_UNITS) {
+                return true
+            }
+        }
+    }
+
+    // Case 2: Numerator unit immediately before '/<unit>', e.g. m/s, m/s², J/kg
+    val afterToken = text.getOrNull(end)
+    if (afterToken == '/' && end + 1 < text.length) {
+        var denEnd = end + 1
+        while (denEnd < text.length && (text[denEnd] in 'A'..'Z' || text[denEnd] in 'a'..'z')) {
+            denEnd++
+        }
+        if (denEnd > end + 1) {
+            val nextUnit = text.substring(end + 1, denEnd)
+            if (nextUnit in MULTI_CHAR_UNITS || nextUnit in SINGLE_CHAR_UNITS) {
+                return true
+            }
+        }
+    }
+
+    // Case 3: Multi-char SI unit following a digit (with or without space), e.g. 8 kg, 8kg, 10 cm, 50 Hz
+    if (isMulti && prevNonSpace != null && prevNonSpace.isDigit()) {
+        return true
+    }
+
+    // Case 4: Single-char SI unit following digit + whitespace, e.g. 8 m, 50 N, 12 s
+    if (isSingle && prevChar != null && prevChar.isWhitespace() &&
+        prevNonSpace != null && prevNonSpace.isDigit()
+    ) {
+        return true
+    }
+
+    return false
 }
 
 private fun readScriptArgument(text: String, startIndex: Int): Pair<String, Int> {
     if (startIndex >= text.length) return "" to startIndex
     return if (text[startIndex] == '{') {
-        val close = text.indexOf('}', startIndex + 1)
+        val close = findMatchingBrace(text, startIndex)
         if (close > startIndex + 1) {
             text.substring(startIndex + 1, close) to (close + 1)
         } else {
@@ -282,8 +795,14 @@ private fun readScriptArgument(text: String, startIndex: Int): Pair<String, Int>
         }
     } else {
         var end = startIndex
-        while (end < text.length && (text[end].isLetterOrDigit() || text[end] == '′' || text[end] == '\'')) {
-            end++
+        if (text[startIndex].isDigit()) {
+            while (end < text.length && text[end].isDigit()) {
+                end++
+            }
+        } else {
+            while (end < text.length && (text[end].isLetterOrDigit() || text[end] == '′' || text[end] == '\'' || text[end] in COMBINING_MARKS)) {
+                end++
+            }
         }
         if (end == startIndex && text[startIndex] == '°') {
             "°" to (startIndex + 1)
@@ -300,11 +819,26 @@ private fun isStandaloneMathVariable(text: String, index: Int): Boolean {
     val next = text.getOrNull(index + 1)
     if (prev != null && prev.isLetterOrDigit()) return false
     if (next != null && next.isLetterOrDigit()) return false
+    if (isUnitToken(text, index, index + 1)) return false
 
-    val mathOps = setOf('=', '+', '-', '−', '×', '÷', '·', '⊥', '∠', '<', '>', '≤', '≥', '≠', '^', '/')
+    val mathOps = setOf('=', '+', '-', '−', '×', '÷', '·', '⊥', '∠', '<', '>', '≤', '≥', '≠', '^', '/', '∘', '⇒', '→')
     val leftWindow = text.substring((index - 2).coerceAtLeast(0), index)
     val rightWindow = text.substring((index + 1).coerceAtMost(text.length), (index + 3).coerceAtMost(text.length))
     if (leftWindow.any { it in mathOps } || rightWindow.any { it in mathOps }) return true
+
+    // Function calls and primed functions: f(x), f'(x), g'(x), T(n)
+    val functionLetters = setOf('f', 'g', 'h', 'p', 'q', 'u', 'v', 'y', 'F', 'G', 'H', 'P', 'Q', 'R', 'T', 'V')
+    if (ch in functionLetters && (next == '\'' || next == '′' || next == '(')) {
+        return true
+    }
+
+    // Argument inside a mathematical function call: f(y), g(x), T(n)
+    if (prev == '(' && next == ')' && ch !in setOf('a', 'A', 'i', 'I', 'o', 'O')) {
+        val beforeParen = text.getOrNull(index - 2)
+        if (beforeParen != null && (beforeParen.isLetter() || beforeParen == '\'' || beforeParen == '′')) {
+            return true
+        }
+    }
 
     // Unit vectors i, j, k appearing right after closing parenthesis or space in vector expressions
     if ((ch == 'i' || ch == 'j' || ch == 'k') && (prev == ')' || (prev == ' ' && text.getOrNull(index - 2) == ')'))) {
