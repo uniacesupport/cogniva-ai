@@ -632,6 +632,65 @@ class CognivaRepository(
         )
     }
 
+    suspend fun retrySessionPlan(sessionId: String) {
+        val existing = dao.getSessionById(sessionId) ?: return
+        val problemText = existing.confirmedProblemText.ifBlank { existing.rawInputText }.trim()
+        if (problemText.isEmpty()) return
+
+        val discipline = Discipline.entries.firstOrNull {
+            it.label.equals(existing.discipline, ignoreCase = true)
+        }
+        val matchedKc = existing.activeKnowledgeComponentId?.let { dao.getKnowledgeComponentById(it) }
+            ?: findBestKnowledgeMatch(problemText, discipline)
+
+        val priorDialogue = dao.getDialogueForSession(sessionId)
+        val attemptTurn = priorDialogue.firstOrNull {
+            it.role == DialogueRole.STUDENT.name &&
+                it.content.startsWith("Submitted attempt:")
+        }
+        val cleanAttempt = attemptTurn?.content
+            ?.removePrefix("Submitted attempt:")
+            ?.trim()
+            .orEmpty()
+        val isCheckWork = cleanAttempt.isNotEmpty() ||
+            existing.title.contains("Work Check", ignoreCase = true)
+
+        val plan = if (isCheckWork) {
+            aiGateway.buildCheckWorkPlan(problemText, cleanAttempt, discipline, matchedKc)
+        } else {
+            aiGateway.buildGuidedProblemPlan(problemText, discipline, matchedKc)
+        }
+
+        dao.deleteStepsForSession(sessionId)
+        dao.deleteFailedDialogueTurnsForSession(sessionId)
+
+        val updated = existing.copy(
+            title = plan.title,
+            confirmedProblemText = problemText,
+            givenSummary = plan.givenSummary,
+            requiredSummary = plan.requiredSummary,
+            missingInfoNotes = plan.missingInfoNotes,
+            discipline = plan.detectedDiscipline.label,
+            topic = plan.detectedTopic,
+            subtopic = plan.detectedSubtopic,
+            activeKnowledgeComponentId = plan.primaryKnowledgeComponentId ?: matchedKc?.id,
+            sessionState = SessionState.PROBLEM_CONFIRMED.name,
+            aiCapabilityStatus = plan.aiStatus.name,
+            totalSteps = plan.steps.size,
+            currentStepIndex = 0,
+            updatedAt = System.currentTimeMillis()
+        )
+        val transitioned = persistPlanStepsAndTransitionSession(updated, plan)
+        syncSessionRemote(transitioned, isNew = false)
+
+        insertInitialPlanDialogue(
+            session = transitioned,
+            plan = plan,
+            studentAttemptText = if (attemptTurn == null) cleanAttempt else "",
+            matchedKc = matchedKc
+        )
+    }
+
     private suspend fun persistPlanStepsAndTransitionSession(
         session: TutoringSessionEntity,
         plan: com.example.domain.ai.GuidedProblemPlan
@@ -809,7 +868,11 @@ class CognivaRepository(
         }
     }
 
-    suspend fun submitStudentResponse(sessionId: String, responseText: String) {
+    suspend fun submitStudentResponse(
+        sessionId: String,
+        responseText: String,
+        isRetry: Boolean = false
+    ) {
         val session = dao.getSessionById(sessionId) ?: return
         val trimmed = responseText.trim()
         if (trimmed.isEmpty()) return
@@ -822,7 +885,7 @@ class CognivaRepository(
             "why use", "explain why", "don't understand why", "why did you"
         ).any { lower.contains(it) }
 
-        if (isClarificationQuestion &&
+        if (!isRetry && isClarificationQuestion &&
             session.sessionState != SessionState.CLARIFICATION_REQUESTED.name &&
             session.sessionState != SessionState.INDEPENDENT_CHECK.name &&
             session.sessionState != SessionState.SESSION_COMPLETED.name
@@ -833,37 +896,46 @@ class CognivaRepository(
 
         // If currently resolving a "Why did we do that?" comprehension check:
         if (session.sessionState == SessionState.CLARIFICATION_REQUESTED.name) {
-            handleClarificationComprehensionResponse(session, trimmed)
+            handleClarificationComprehensionResponse(session, trimmed, isRetry = isRetry)
             return
         }
 
         // If currently in Stage 6 Independent Check:
         if (session.sessionState == SessionState.INDEPENDENT_CHECK.name) {
-            handleIndependentCheckResponse(session, trimmed)
+            handleIndependentCheckResponse(session, trimmed, isRetry = isRetry)
             return
         }
 
         val steps = dao.getStepsForSession(sessionId)
         val currentStep = steps.getOrNull(session.currentStepIndex) ?: return
 
-        val recentDialogue = dao.getDialogueForSession(sessionId)
+        val existingDialogue = dao.getDialogueForSession(sessionId)
             .filter { it.role != DialogueRole.SYSTEM_NOTICE.name }
+        val alreadyHasPreservedTurn = isRetry && existingDialogue.lastOrNull()?.let { last ->
+            last.role == DialogueRole.STUDENT.name &&
+                last.stepIndex == currentStep.stepIndex &&
+                last.content.trim() == trimmed
+        } == true
+
+        val recentDialogue = (if (alreadyHasPreservedTurn) existingDialogue.dropLast(1) else existingDialogue)
             .takeLast(6)
             .map { "${it.role}: ${it.content}" }
 
-        insertAndSyncDialogueTurn(
-            DialogueTurnEntity(
-                sessionId = sessionId,
-                role = DialogueRole.STUDENT.name,
-                messageType = DialogueMessageType.STUDENT_ATTEMPT.name,
-                content = trimmed,
-                classification = null,
-                stepIndex = currentStep.stepIndex,
-                knowledgeComponentId = currentStep.knowledgeComponentId,
-                verificationStatus = VerificationStatus.VERIFIED.name,
-                isSampleGuidance = false
+        if (!alreadyHasPreservedTurn) {
+            insertAndSyncDialogueTurn(
+                DialogueTurnEntity(
+                    sessionId = sessionId,
+                    role = DialogueRole.STUDENT.name,
+                    messageType = DialogueMessageType.STUDENT_ATTEMPT.name,
+                    content = trimmed,
+                    classification = null,
+                    stepIndex = currentStep.stepIndex,
+                    knowledgeComponentId = currentStep.knowledgeComponentId,
+                    verificationStatus = VerificationStatus.VERIFIED.name,
+                    isSampleGuidance = false
+                )
             )
-        )
+        }
 
         val matchedKc = currentStep.knowledgeComponentId?.let { dao.getKnowledgeComponentById(it) }
         val eval = aiGateway.evaluateStudentReasoning(
@@ -1065,21 +1137,33 @@ class CognivaRepository(
 
     private suspend fun handleClarificationComprehensionResponse(
         session: TutoringSessionEntity,
-        responseText: String
+        responseText: String,
+        isRetry: Boolean = false
     ) {
-        insertAndSyncDialogueTurn(
-            DialogueTurnEntity(
-                sessionId = session.id,
-                role = DialogueRole.STUDENT.name,
-                messageType = DialogueMessageType.STUDENT_ATTEMPT.name,
-                content = responseText,
-                classification = null,
-                stepIndex = session.pausedStepIndex ?: session.currentStepIndex,
-                knowledgeComponentId = session.activeKnowledgeComponentId,
-                verificationStatus = VerificationStatus.VERIFIED.name,
-                isSampleGuidance = false
+        val targetStepIndex = session.pausedStepIndex ?: session.currentStepIndex
+        val lastNonNotice = dao.getDialogueForSession(session.id)
+            .lastOrNull { it.role != DialogueRole.SYSTEM_NOTICE.name }
+        val alreadyPreserved = isRetry && lastNonNotice?.let {
+            it.role == DialogueRole.STUDENT.name &&
+                it.stepIndex == targetStepIndex &&
+                it.content.trim() == responseText
+        } == true
+
+        if (!alreadyPreserved) {
+            insertAndSyncDialogueTurn(
+                DialogueTurnEntity(
+                    sessionId = session.id,
+                    role = DialogueRole.STUDENT.name,
+                    messageType = DialogueMessageType.STUDENT_ATTEMPT.name,
+                    content = responseText,
+                    classification = null,
+                    stepIndex = targetStepIndex,
+                    knowledgeComponentId = session.activeKnowledgeComponentId,
+                    verificationStatus = VerificationStatus.VERIFIED.name,
+                    isSampleGuidance = false
+                )
             )
-        )
+        }
 
         val openClarification = dao.getOpenClarification(session.id)
         val kc = openClarification?.knowledgeComponentId?.let { dao.getKnowledgeComponentById(it) }
@@ -1157,27 +1241,38 @@ class CognivaRepository(
 
     private suspend fun handleIndependentCheckResponse(
         session: TutoringSessionEntity,
-        responseText: String
+        responseText: String,
+        isRetry: Boolean = false
     ) {
-        val lastVerificationQuestion = dao.getDialogueForSession(session.id)
+        val allTurns = dao.getDialogueForSession(session.id)
+        val lastVerificationQuestion = allTurns
             .lastOrNull {
                 it.role == DialogueRole.TUTOR.name &&
                     it.messageType == DialogueMessageType.INDEPENDENT_VERIFICATION.name
             }?.content.orEmpty()
 
-        insertAndSyncDialogueTurn(
-            DialogueTurnEntity(
-                sessionId = session.id,
-                role = DialogueRole.STUDENT.name,
-                messageType = DialogueMessageType.INDEPENDENT_VERIFICATION.name,
-                content = responseText,
-                classification = null,
-                stepIndex = null,
-                knowledgeComponentId = session.activeKnowledgeComponentId,
-                verificationStatus = VerificationStatus.VERIFIED.name,
-                isSampleGuidance = false
+        val lastNonNotice = allTurns.lastOrNull { it.role != DialogueRole.SYSTEM_NOTICE.name }
+        val alreadyPreserved = isRetry && lastNonNotice?.let {
+            it.role == DialogueRole.STUDENT.name &&
+                it.messageType == DialogueMessageType.INDEPENDENT_VERIFICATION.name &&
+                it.content.trim() == responseText
+        } == true
+
+        if (!alreadyPreserved) {
+            insertAndSyncDialogueTurn(
+                DialogueTurnEntity(
+                    sessionId = session.id,
+                    role = DialogueRole.STUDENT.name,
+                    messageType = DialogueMessageType.INDEPENDENT_VERIFICATION.name,
+                    content = responseText,
+                    classification = null,
+                    stepIndex = null,
+                    knowledgeComponentId = session.activeKnowledgeComponentId,
+                    verificationStatus = VerificationStatus.VERIFIED.name,
+                    isSampleGuidance = false
+                )
             )
-        )
+        }
 
         val steps = dao.getStepsForSession(session.id)
         val kc = session.activeKnowledgeComponentId?.let { dao.getKnowledgeComponentById(it) }

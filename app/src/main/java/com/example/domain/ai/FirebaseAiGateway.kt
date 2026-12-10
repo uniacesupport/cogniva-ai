@@ -105,7 +105,7 @@ class FirebaseAiGateway : CognivaAiGateway {
                         "fullExplanation" to Schema.string(description = "Accessible full step explanation if explicitly requested")
                     )
                 ),
-                description = "2 to 4 progressive Socratic steps; never dump the complete solution upfront"
+                description = "Sequential progressive Socratic steps tailored dynamically to the problem's real complexity and sub-parts; never dump the complete solution upfront"
             )
         )
     )
@@ -378,7 +378,7 @@ class FirebaseAiGateway : CognivaAiGateway {
                 image(bitmap)
                 text(
                     "Perform strict academic OCR on this student problem image/page. " +
-                        "Transcribe the problem statement (questions, equations, numbers, units) faithfully in extractedText. " +
+                        "Transcribe the problem statement (questions, equations, numbers, units) faithfully in extractedText, using standard LaTeX ($...$ / $$...$$) for fractions, roots, vectors, integrals, or matrices. " +
                         "If handwritten or typed student working/calculations/attempt appear alongside or below the problem, transcribe them separately in studentAttemptText WITHOUT fixing any student errors. " +
                         "NEVER invent missing values or silently guess illegible text. If any portion is blurry or cropped, mark confidence LOW or MEDIUM and list ambiguities."
                 )
@@ -446,12 +446,12 @@ class FirebaseAiGateway : CognivaAiGateway {
             text(
                 """
                 You are Cogniva AI, a patient, rigorous university Socratic tutor.
-                Break the following university problem into 2 to 4 sequential Socratic steps.
+                Decompose the following university problem into sequential Socratic steps matching its genuine conceptual and mathematical complexity (concise steps for a direct single-concept question, or as many granular steps as needed for multi-part derivations, circuits, or multi-stage proofs) without artificial step limits.
                 RULES:
                 - NEVER reveal the complete solution upfront.
                 - Step 1 must ask the student to define/identify the givens, variables, or governing conditions cleanly.
                 - Each step should read cleanly like a concise textbook step prompt (2-3 sentences max) and include 4 progressive hint levels + fullExplanation.
-                - Use clean readable math notation like F_1, F_2, x^2, θ = 120°, √, ∫, or Σ without wrapping prose in raw LaTeX dollar-sign fences.
+                - Format math cleanly using standard LaTeX: keep simple inline terms concise (${'$'}F_1${'$'}, ${'$'}x^2${'$'}, \theta = 120^\circ), and put multi-part fractions (\frac), radicals (\sqrt), vectors (\vec), integrals (\int), or matrices inside $$...$$ display blocks when helpful.
                 - Selected discipline hint: ${selectedDiscipline?.label ?: "Auto-detect"}.
                 $kcContext
 
@@ -561,7 +561,7 @@ class FirebaseAiGateway : CognivaAiGateway {
             text(
                 """
                 You are Cogniva AI in "Check My Work" Socratic mode for university students.
-                1. Decompose the problem into 2 to 4 sequential Socratic steps.
+                1. Decompose the problem dynamically into sequential Socratic steps matching its genuine mathematical stages (as few or as many steps as the problem naturally requires, with no artificial step cap).
                 2. Carefully inspect the student's submitted working line by line against those steps.
                 3. Set preCompletedStepCount to the exact count of consecutive initial steps (starting from Step 1, value from 0 up to steps.size) that the student ALREADY completed accurately without error.
                    - If Step 1 has an error, preCompletedStepCount = 0.
@@ -572,7 +572,7 @@ class FirebaseAiGateway : CognivaAiGateway {
                    - If a mistake or gap exists, pinpoint the EXACT step/line where reasoning drifted and ask ONE focused Socratic question to guide them past it WITHOUT giving away the final numerical answer.
                    - If everything is already sound, congratulate them concisely on completing the reasoning cleanly and invite them to finalize verification.
                 5. Set diagnosedMisconception if a conceptual or sign/algebraic slip occurred, or empty string if none.
-                6. Use clean readable math notation like F_1, x^2, θ = 120°, √, ∫, or Σ without raw LaTeX dollar-sign fences.
+                6. Format math cleanly using standard LaTeX: keep inline terms concise (${'$'}F_1${'$'}, ${'$'}x^2${'$'}, \theta = 120^\circ) and use $$...$$ display blocks for key fractions, roots, vectors, or multi-step equations.
                 Selected discipline hint: ${selectedDiscipline?.label ?: "Auto-detect"}.
                 $kcContext
 
@@ -716,7 +716,7 @@ class FirebaseAiGateway : CognivaAiGateway {
                 RULES:
                 - Write a crisp, self-contained academic question in problemText with all numerical constants, units, and boundary conditions clearly stated so it is unambiguously solvable.
                 - NEVER include hints, step spoilers, or the solution inside problemText.
-                - Use clean readable notation (x^2, θ = 120°, √, ∫, F_1) without raw LaTeX dollar-sign fences.
+                - Format math cleanly with standard LaTeX ($...$ for inline expressions, $$...$$ on its own line for structural equations like \frac, \sqrt, \int, or matrices).
                 """.trimIndent()
             )
         }
@@ -804,7 +804,7 @@ class FirebaseAiGateway : CognivaAiGateway {
 
                 RULES:
                 - Use clear, professional academic language appropriate for university STEM.
-                - Format equations clearly with standard characters (e.g., x^2, θ, √, ∫, Δ, dy/dx). Do NOT use raw LaTeX dollar sign fences.
+                - Format equations using standard LaTeX ($...$ inline and $$...$$ for multi-line or structural equations like \frac, \sqrt, \int, or matrices).
                 - Ensure exactly ONE option has isCorrect = true.
                 """.trimIndent()
             )
@@ -1012,6 +1012,7 @@ class FirebaseAiGateway : CognivaAiGateway {
                 - Only set shouldAdvanceStep = true if the student demonstrated genuine understanding of this step.
                 - If shouldAdvanceStep is false, feedbackText MUST include ONE natural, targeted Socratic follow-up question tailored to the student's message and this specific problem (since nothing else will append a question after your text).
                 - If shouldAdvanceStep is true, affirm specifically what the student reasoned well and keep feedback concise without adding another question (the next step prompt will immediately follow).
+                - Use standard LaTeX ($...$ inline, $$...$$ for complex equations/fractions/vectors) cleanly when writing formulas.
                 """.trimIndent()
             )
         }
@@ -1071,7 +1072,7 @@ class FirebaseAiGateway : CognivaAiGateway {
                 $kcBlock
 
                 Provide:
-                1. A concise, intuitive explanation of WHY this specific operation is valid and helpful here (without jumping ahead or solving the rest of the problem).
+                1. A concise, intuitive explanation of WHY this specific operation is valid and helpful here (without jumping ahead or solving the rest of the problem). Use standard LaTeX ($...$ inline, $$...$$ for key equations).
                 2. One short comprehension check question to verify understanding before returning to the paused step.
                 """.trimIndent()
             )
@@ -1303,7 +1304,7 @@ class FirebaseAiGateway : CognivaAiGateway {
                 RULES:
                 - Exactly 1 option should be the sound reasoning/expression for this step; 2 to 3 options should reflect realistic student misconceptions or traps without looking absurd.
                 - Keep each option concise (1 sentence or compact equation, max ~18 words).
-                - Use clean notation like F_1, x^2, θ = 120° (avoid raw LaTeX dollar-sign fences).
+                - Format math cleanly with standard LaTeX (${'$'}F_1${'$'}, ${'$'}x^2${'$'}, \frac{a}{b}, \theta = 120^\circ inside $...$).
                 - Do NOT label which option is correct. Randomize position.
                 """.trimIndent()
             )
@@ -1364,7 +1365,7 @@ class FirebaseAiGateway : CognivaAiGateway {
 
                 RULES:
                 - Extract the core concept/theorem/principle the student just practiced.
-                - Use clean readable notation (like x^2, θ = 120°, √, ∫, F_1) without raw LaTeX dollar-sign fences.
+                - Use standard LaTeX ($...$ inline and $$...$$ for key formulas/derivations like \frac, \sqrt, \int, or vectors).
                 - Include concise formula, applicable conditions, worked example based on this problem, common misconceptions, and keywords.
                 - Do NOT fabricate textbook edition numbers or external page citations.
                 """.trimIndent()
@@ -1406,7 +1407,7 @@ class FirebaseAiGateway : CognivaAiGateway {
 
                 RULES:
                 - Faithfully reflect definitions, formulas, and conditions present in the provided notes without inventing external textbook page numbers.
-                - Use clean readable notation (x^2, θ, ∫, √, Δ) without raw LaTeX dollar-sign fences.
+                - Use standard LaTeX ($...$ inline and $$...$$ for structural formulas/reactions like \frac, \sqrt, \int, \ce{}).
                 """.trimIndent()
             )
         }

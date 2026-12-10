@@ -72,6 +72,7 @@ fun RoadmapStepItem(
     onSelectChoice: (String) -> Unit,
     onDismissChoices: () -> Unit,
     onRetryAttempt: (String) -> Unit,
+    onRetryPlan: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val accentBlue = if (MaterialTheme.colorScheme.background == com.example.ui.theme.NightScholarBg) {
@@ -149,6 +150,7 @@ fun RoadmapStepItem(
                         )
                         StepDialogueList(
                             turns = turnsForStep,
+                            isProcessing = isProcessing,
                             onRetryAttempt = onRetryAttempt
                         )
                     }
@@ -208,22 +210,46 @@ fun RoadmapStepItem(
                 }
             }
 
-            MathFormattedText(
-                text = step.promptQuestion,
-                style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp),
-                color = MaterialTheme.colorScheme.onSurface
-            )
+            val isPlanFailed = step.verificationStatus == VerificationStatus.FAILED.name
+            val hasFailedTurn = turnsForStep.any { it.verificationStatus == VerificationStatus.FAILED.name }
+
+            if (!(isPlanFailed && hasFailedTurn)) {
+                MathFormattedText(
+                    text = step.promptQuestion,
+                    style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
 
             if (isActive && turnsForStep.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(2.dp))
                 StepDialogueList(
                     turns = turnsForStep,
-                    onRetryAttempt = onRetryAttempt
+                    isProcessing = isProcessing,
+                    isPlanFailed = isPlanFailed,
+                    onRetryAttempt = onRetryAttempt,
+                    onRetryPlan = onRetryPlan
                 )
+            } else if (isActive && isPlanFailed) {
+                OutlinedButton(
+                    onClick = onRetryPlan,
+                    enabled = !isProcessing,
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("retry_plan_button"),
+                    contentPadding = PaddingValues(horizontal = 14.dp)
+                ) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Retry Step Planning")
+                }
             }
 
             if (isActive && isProcessing && !isGeneratingChoices) {
-                ThinkingStatusRow(label = "Evaluating your reasoning…", tint = accentBlue)
+                ThinkingStatusRow(
+                    label = if (isPlanFailed) "Retrying step planning…" else "Evaluating your reasoning…",
+                    tint = accentBlue
+                )
             }
 
             if (isActive && stepChoices != null && stepChoices.stepIndex == step.stepIndex) {
@@ -282,6 +308,7 @@ fun Stage6VerificationCard(
 
             StepDialogueList(
                 turns = turns,
+                isProcessing = isProcessing,
                 onRetryAttempt = onRetryAttempt
             )
 
@@ -295,7 +322,10 @@ fun Stage6VerificationCard(
 @Composable
 fun StepDialogueList(
     turns: List<DialogueTurnEntity>,
-    onRetryAttempt: (String) -> Unit
+    isProcessing: Boolean = false,
+    isPlanFailed: Boolean = false,
+    onRetryAttempt: (String) -> Unit,
+    onRetryPlan: () -> Unit = {}
 ) {
     val lastStudentContent = turns.lastOrNull {
         it.role == DialogueRole.STUDENT.name
@@ -391,20 +421,33 @@ fun StepDialogueList(
                             color = MaterialTheme.colorScheme.onSurface
                         )
 
-                        if (status == VerificationStatus.FAILED &&
-                            index == turns.lastIndex &&
-                            !lastStudentContent.isNullOrBlank()
-                        ) {
-                            OutlinedButton(
-                                onClick = { onRetryAttempt(lastStudentContent) },
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .testTag("retry_turn_button"),
-                                contentPadding = PaddingValues(horizontal = 12.dp)
-                            ) {
-                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Retry")
+                        if (status == VerificationStatus.FAILED && index == turns.lastIndex) {
+                            if (!lastStudentContent.isNullOrBlank()) {
+                                OutlinedButton(
+                                    onClick = { onRetryAttempt(lastStudentContent) },
+                                    enabled = !isProcessing,
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .testTag("retry_turn_button"),
+                                    contentPadding = PaddingValues(horizontal = 12.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Retry")
+                                }
+                            } else if (isPlanFailed) {
+                                OutlinedButton(
+                                    onClick = onRetryPlan,
+                                    enabled = !isProcessing,
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .testTag("retry_plan_button"),
+                                    contentPadding = PaddingValues(horizontal = 14.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Retry Step Planning")
+                                }
                             }
                         }
                     }

@@ -119,6 +119,8 @@ fun TutoringWorkspaceScreen(
     isGeneratingSimilar: Boolean = false,
     onConfirmProblem: (sessionId: String, text: String, discipline: Discipline) -> Unit,
     onSubmitResponse: (sessionId: String, text: String) -> Unit,
+    onRetryResponse: (sessionId: String, text: String) -> Unit = onSubmitResponse,
+    onRetryPlan: (sessionId: String) -> Unit = {},
     onToggleStepChoices: (sessionId: String) -> Unit,
     onSelectChoice: (sessionId: String, choiceLabel: String) -> Unit,
     onDismissChoices: () -> Unit,
@@ -193,6 +195,9 @@ fun TutoringWorkspaceScreen(
     var customWhyQuestion by remember { mutableStateOf("") }
     val expandedCompletedSteps = remember(session.id) { mutableStateMapOf<Int, Boolean>() }
     var pendingRevealStepIndex by remember(session.id) { mutableStateOf<Int?>(null) }
+    var initializedCompletedTracking by remember(session.id) { mutableStateOf(false) }
+    var knownCompletedSteps by remember(session.id) { mutableStateOf<Set<Int>>(emptySet()) }
+    var pendingCompletedStepFocus by remember(session.id) { mutableStateOf<Int?>(null) }
 
     val stepTurnsMap = remember(dialogue) {
         dialogue
@@ -241,17 +246,45 @@ fun TutoringWorkspaceScreen(
     LaunchedEffect(isImeVisible) {
         if (isImeVisible) {
             pendingRevealStepIndex = null
+            pendingCompletedStepFocus = null
+        }
+    }
+
+    LaunchedEffect(steps, state) {
+        if (steps.isEmpty()) return@LaunchedEffect
+        val currentCompleted = steps.filter { it.completed }.map { it.stepIndex }.toSet()
+        if (state == SessionState.INDEPENDENT_CHECK || state == SessionState.SESSION_COMPLETED) {
+            pendingCompletedStepFocus = null
+        }
+        if (!initializedCompletedTracking) {
+            knownCompletedSteps = currentCompleted
+            initializedCompletedTracking = true
+        } else {
+            val newlyCompleted = currentCompleted - knownCompletedSteps
+            if (newlyCompleted.isNotEmpty()) {
+                newlyCompleted.forEach { idx ->
+                    expandedCompletedSteps[idx] = true
+                }
+                if (state != SessionState.INDEPENDENT_CHECK && state != SessionState.SESSION_COMPLETED) {
+                    pendingCompletedStepFocus = newlyCompleted.max()
+                }
+            }
+            knownCompletedSteps = currentCompleted
         }
     }
 
     val revealedFocusReady = pendingRevealStepIndex != null &&
         revealedStepIndices.contains(pendingRevealStepIndex)
+    val completedFocusReady = pendingCompletedStepFocus != null &&
+        steps.any { it.stepIndex == pendingCompletedStepFocus && it.completed }
 
-    // Focus either the freshly revealed step (so its explanation stays in view) or the active step / Stage 6
+    // Focus either the freshly revealed step, the just-completed step (to keep Tutor response visible), or the active step / Stage 6
     val noticeCount = errorNotices.size
     val targetStepLazyIndex = when {
         revealedFocusReady && steps.isNotEmpty() ->
             noticeCount + pendingRevealStepIndex!!.coerceIn(0, steps.lastIndex)
+        completedFocusReady && steps.isNotEmpty() ->
+            noticeCount + pendingCompletedStepFocus!!.coerceIn(0, steps.lastIndex)
         showStage6Card -> noticeCount + steps.size
         steps.isNotEmpty() -> noticeCount + session.currentStepIndex.coerceIn(0, steps.lastIndex)
         else -> 0
@@ -265,11 +298,13 @@ fun TutoringWorkspaceScreen(
         isProcessing,
         isImeVisible,
         revealedFocusReady,
-        pendingRevealStepIndex
+        pendingRevealStepIndex,
+        completedFocusReady,
+        pendingCompletedStepFocus
     ) {
         val totalItems = noticeCount + steps.size + if (showStage6Card) 1 else 0
         if (totalItems > 0 && state != SessionState.INPUT_VALIDATION) {
-            if (isImeVisible || revealedFocusReady) {
+            if (isImeVisible || revealedFocusReady || completedFocusReady) {
                 delay(120)
             }
             val safeIdx = targetStepLazyIndex.coerceIn(0, totalItems - 1)
@@ -310,6 +345,7 @@ fun TutoringWorkspaceScreen(
                 Button(
                     onClick = {
                         pendingRevealStepIndex = null
+                        pendingCompletedStepFocus = null
                         onRequestWhyClarification(session.id, customWhyQuestion)
                         customWhyQuestion = ""
                         showWhyDialog = false
@@ -568,7 +604,11 @@ fun TutoringWorkspaceScreen(
                             isCompleted = isCompleted,
                             isExpanded = isExpanded,
                             onToggleExpand = {
-                                expandedCompletedSteps[step.stepIndex] = !isExpanded
+                                val nextExpanded = !isExpanded
+                                expandedCompletedSteps[step.stepIndex] = nextExpanded
+                                if (!nextExpanded && pendingCompletedStepFocus == step.stepIndex) {
+                                    pendingCompletedStepFocus = null
+                                }
                             },
                             turnsForStep = stepTurnsMap[step.stepIndex].orEmpty(),
                             stepChoices = stepChoices,
@@ -576,12 +616,19 @@ fun TutoringWorkspaceScreen(
                             isGeneratingChoices = isGeneratingChoices,
                             onSelectChoice = { label ->
                                 pendingRevealStepIndex = null
+                                pendingCompletedStepFocus = null
                                 onSelectChoice(session.id, label)
                             },
                             onDismissChoices = onDismissChoices,
                             onRetryAttempt = { text ->
                                 pendingRevealStepIndex = null
-                                onSubmitResponse(session.id, text)
+                                pendingCompletedStepFocus = null
+                                onRetryResponse(session.id, text)
+                            },
+                            onRetryPlan = {
+                                pendingRevealStepIndex = null
+                                pendingCompletedStepFocus = null
+                                onRetryPlan(session.id)
                             }
                         )
 
@@ -600,7 +647,8 @@ fun TutoringWorkspaceScreen(
                                 isProcessing = isProcessing && state == SessionState.INDEPENDENT_CHECK,
                                 onRetryAttempt = { text ->
                                     pendingRevealStepIndex = null
-                                    onSubmitResponse(session.id, text)
+                                    pendingCompletedStepFocus = null
+                                    onRetryResponse(session.id, text)
                                 }
                             )
                         }
@@ -625,14 +673,16 @@ fun TutoringWorkspaceScreen(
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
+                                val isPlanFailed = currentStep?.verificationStatus == VerificationStatus.FAILED.name
                                 val canUseStepActions = currentStep != null &&
+                                    !isPlanFailed &&
                                     state != SessionState.CLARIFICATION_REQUESTED &&
                                     state != SessionState.INDEPENDENT_CHECK
                                 val choicesOpenForStep = stepChoices != null &&
                                     stepChoices.stepIndex == session.currentStepIndex
 
                                 // Horizontal Action Pill Strip
-                                if (currentStep != null && state != SessionState.INDEPENDENT_CHECK) {
+                                if (currentStep != null && !isPlanFailed && state != SessionState.INDEPENDENT_CHECK) {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -644,6 +694,7 @@ fun TutoringWorkspaceScreen(
                                             OutlinedButton(
                                                 onClick = {
                                                     pendingRevealStepIndex = null
+                                                    pendingCompletedStepFocus = null
                                                     onToggleStepChoices(session.id)
                                                 },
                                                 enabled = !isProcessing && !isGeneratingChoices,
@@ -678,6 +729,7 @@ fun TutoringWorkspaceScreen(
 
                                             OutlinedButton(
                                                 onClick = {
+                                                    pendingCompletedStepFocus = null
                                                     pendingRevealStepIndex = session.currentStepIndex
                                                     onRevealStep(session.id)
                                                 },
@@ -701,6 +753,7 @@ fun TutoringWorkspaceScreen(
                                         OutlinedButton(
                                             onClick = {
                                                 pendingRevealStepIndex = null
+                                                pendingCompletedStepFocus = null
                                                 onRequestHint(session.id)
                                             },
                                             enabled = !isProcessing && canUseStepActions && currentStep.hintsUsedForStep < 5,
@@ -727,7 +780,10 @@ fun TutoringWorkspaceScreen(
                                         }
 
                                         OutlinedButton(
-                                            onClick = { showWhyDialog = true },
+                                            onClick = {
+                                                pendingCompletedStepFocus = null
+                                                showWhyDialog = true
+                                            },
                                             enabled = !isProcessing && state != SessionState.CLARIFICATION_REQUESTED,
                                             shape = RoundedCornerShape(12.dp),
                                             contentPadding = PaddingValues(horizontal = 12.dp),
@@ -807,6 +863,7 @@ fun TutoringWorkspaceScreen(
                                         IconButton(
                                             onClick = {
                                                 pendingRevealStepIndex = null
+                                                pendingCompletedStepFocus = null
                                                 val payload = studentInput
                                                 studentInput = ""
                                                 onSubmitResponse(session.id, payload)

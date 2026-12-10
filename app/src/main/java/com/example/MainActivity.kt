@@ -404,6 +404,12 @@ fun CognivaAppRoot(
                                 onSubmitResponse = { sid, text ->
                                     viewModel.submitStudentResponse(sid, text)
                                 },
+                                onRetryResponse = { sid, text ->
+                                    viewModel.retryStudentResponse(sid, text)
+                                },
+                                onRetryPlan = { sid ->
+                                    viewModel.retrySessionPlan(sid)
+                                },
                                 onToggleStepChoices = { sid ->
                                     viewModel.toggleOrLoadStepChoices(sid)
                                 },
@@ -492,14 +498,17 @@ fun CognivaAppRoot(
                                         onCreated = { navigateToTab(CognivaRoutes.TUTOR) }
                                     )
                                 },
-                                onTryTransferConcept = { kc ->
+                                onTryTransferConcept = { kc, onDone ->
                                     viewModel.launchSimilarProblemFromConcept(
                                         context = context,
                                         kc = kc,
                                         increaseChallenge = false,
                                         university = kc.university ?: userProfile.university.takeIf { it.isNotBlank() },
                                         faculty = kc.faculty ?: userProfile.faculty.takeIf { it.isNotBlank() },
-                                        onCreated = { navigateToTab(CognivaRoutes.TUTOR) }
+                                        onCreated = {
+                                            onDone()
+                                            navigateToTab(CognivaRoutes.TUTOR)
+                                        }
                                     )
                                 },
                                 onStartConceptDrill = { kc ->

@@ -122,7 +122,7 @@ fun KnowledgeBaseScreen(
     ) -> Unit,
     onDeleteConcept: (String) -> Unit,
     onPracticeConcept: (KnowledgeComponentEntity) -> Unit,
-    onTryTransferConcept: (KnowledgeComponentEntity) -> Unit = {},
+    onTryTransferConcept: (KnowledgeComponentEntity, onComplete: () -> Unit) -> Unit = { _, onComplete -> onComplete() },
     onStartConceptDrill: (KnowledgeComponentEntity) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -165,8 +165,9 @@ fun KnowledgeBaseScreen(
             },
             onTryTransfer = {
                 val target = inspectedKc!!
-                inspectedKc = null
-                onTryTransferConcept(target)
+                onTryTransferConcept(target) {
+                    inspectedKc = null
+                }
             },
             onStartDrill = {
                 val target = inspectedKc!!
@@ -576,9 +577,18 @@ private fun KnowledgeDetailDialog(
                             .defaultMinSize(minHeight = 48.dp)
                             .testTag("kb_try_transfer_button")
                     ) {
-                        Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Generate Fresh Similar Problem")
+                        if (isGeneratingSimilar) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("Generating problem & step plan…")
+                        } else {
+                            Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Generate Fresh Similar Problem")
+                        }
                     }
                 }
             }

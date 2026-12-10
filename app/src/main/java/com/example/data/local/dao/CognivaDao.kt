@@ -81,6 +81,9 @@ interface CognivaDao {
     @Update
     suspend fun updateStep(step: ProblemStepEntity)
 
+    @Query("DELETE FROM problem_steps WHERE sessionId = :sessionId")
+    suspend fun deleteStepsForSession(sessionId: String)
+
     // Dialogue Turns
     @Query("SELECT * FROM dialogue_turns WHERE sessionId = :sessionId ORDER BY timestamp ASC, id ASC")
     fun observeDialogueForSession(sessionId: String): Flow<List<DialogueTurnEntity>>

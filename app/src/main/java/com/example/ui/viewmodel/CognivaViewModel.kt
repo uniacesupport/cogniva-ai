@@ -719,6 +719,40 @@ class CognivaViewModel(
         }
     }
 
+    fun retryStudentResponse(sessionId: String, responseText: String) {
+        if (responseText.isBlank() || _isProcessing.value) return
+        _activeStepChoices.value = null
+        viewModelScope.launch {
+            _isProcessing.value = true
+            try {
+                repository.submitStudentResponse(sessionId, responseText, isRetry = true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _statusMessage.value = "Retry failed: ${e.localizedMessage ?: "Unknown error"}"
+            } finally {
+                _isProcessing.value = false
+            }
+        }
+    }
+
+    fun retrySessionPlan(sessionId: String) {
+        if (_isProcessing.value) return
+        _activeStepChoices.value = null
+        viewModelScope.launch {
+            _isProcessing.value = true
+            try {
+                repository.retrySessionPlan(sessionId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _statusMessage.value = "Retry planning failed: ${e.localizedMessage ?: "Unknown error"}"
+            } finally {
+                _isProcessing.value = false
+            }
+        }
+    }
+
     fun toggleOrLoadStepChoices(sessionId: String) {
         val stepIndex = activeSession.value?.currentStepIndex
         val existing = _activeStepChoices.value

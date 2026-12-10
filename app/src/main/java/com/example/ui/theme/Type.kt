@@ -26,6 +26,12 @@ val JetBrainsMonoFontFamily = FontFamily(
     Font(R.font.jetbrains_mono, FontWeight.Medium)
 )
 
+val StixTwoMathFontFamily = FontFamily(
+    Font(R.font.stix_two_text, FontWeight.Normal),
+    Font(R.font.stix_two_text, FontWeight.SemiBold),
+    Font(R.font.stix_two_text, FontWeight.Bold)
+)
+
 val CognivaTypography = Typography(
     displaySmall = TextStyle(
         fontFamily = FrauncesFontFamily,
