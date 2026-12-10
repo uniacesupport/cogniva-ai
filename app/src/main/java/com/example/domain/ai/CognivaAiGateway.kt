@@ -282,4 +282,53 @@ interface CognivaAiGateway {
         selectedDiscipline: Discipline?,
         sourceLabel: String
     ): SynthesizedKnowledgeResult
+
+    suspend fun generateCourseCurriculum(
+        sourceText: String,
+        attachmentInfo: AttachmentInfo? = null,
+        targetSizeLevel: Int = 1,
+        refinementInstructions: String? = null,
+        selectedDiscipline: Discipline? = null
+    ): CourseOutlinePlan
+}
+
+data class CourseCurriculumSkill(
+    val id: String,
+    val name: String,
+    val description: String = "",
+    val formulaSnippet: String? = null,
+    val isSelected: Boolean = true
+)
+
+data class CourseCurriculumUnit(
+    val id: String,
+    val unitNumber: Int,
+    val title: String,
+    val skills: List<CourseCurriculumSkill>
+)
+
+data class CourseOutlinePlan(
+    val courseTitle: String,
+    val detectedDiscipline: Discipline,
+    val totalUnits: Int,
+    val totalSkills: Int,
+    val units: List<CourseCurriculumUnit>,
+    val aiStatus: VerificationStatus,
+    val isIllustrativeGuidance: Boolean = false,
+    val errorMessage: String? = null
+)
+
+data class CognivaCourse(
+    val id: String,
+    val courseTitle: String,
+    val discipline: Discipline,
+    val sourceText: String,
+    val units: List<CourseCurriculumUnit>,
+    val masteredSkillIds: Set<String> = emptySet(),
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+) {
+    val totalSkills: Int get() = units.sumOf { unit -> unit.skills.count { it.isSelected } }
+    val masteredSkillsCount: Int get() = units.sumOf { unit -> unit.skills.count { it.isSelected && it.id in masteredSkillIds } }
+    val progressFraction: Float get() = if (totalSkills > 0) (masteredSkillsCount.toFloat() / totalSkills).coerceIn(0f, 1f) else 0f
 }

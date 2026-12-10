@@ -73,8 +73,11 @@ import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.ProgressDashboardScreen
 import com.example.ui.screens.StudyWorkspaceScreen
 import com.example.ui.screens.TutoringWorkspaceScreen
+import com.example.ui.components.CourseDetailOverlay
+import com.example.ui.components.CreateCourseOverlay
 import com.example.ui.theme.CognivaTheme
 import com.example.ui.viewmodel.CognivaViewModel
+import com.example.ui.viewmodel.CourseGenerationFlowState
 import com.example.ui.viewmodel.PhotoCaptureFlowState
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -255,6 +258,8 @@ fun CognivaAppRoot(
     val isExtractingKnowledge by viewModel.isExtractingKnowledge.collectAsStateWithLifecycle()
     val isGeneratingSimilar by viewModel.isGeneratingSimilar.collectAsStateWithLifecycle()
     val drillState by viewModel.drillState.collectAsStateWithLifecycle()
+    val courses by viewModel.courses.collectAsStateWithLifecycle()
+    val courseFlowState by viewModel.courseFlowState.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -385,7 +390,8 @@ fun CognivaAppRoot(
                                 },
                                 onDeleteSession = { sessionId ->
                                     viewModel.deleteSession(sessionId)
-                                }
+                                },
+                                onCreateCourseClick = { viewModel.openCreateCourse() }
                             )
                         }
 
@@ -446,6 +452,7 @@ fun CognivaAppRoot(
                         composable(CognivaRoutes.KNOWLEDGE) {
                             KnowledgeBaseScreen(
                                 knowledgeComponents = knowledgeComponents,
+                                courses = courses,
                                 aiAvailable = viewModel.aiAvailable,
                                 isExtracting = isExtractingKnowledge,
                                 isGeneratingSimilar = isGeneratingSimilar,
@@ -454,6 +461,8 @@ fun CognivaAppRoot(
                                 defaultUniversity = userProfile.university,
                                 defaultFaculty = userProfile.faculty,
                                 onOpenProfile = { openProfile() },
+                                onCreateCourseClick = { viewModel.openCreateCourse() },
+                                onOpenCourseClick = { course -> viewModel.openCourseDetail(course) },
                                 onAddCustomEntry = { uni, fac, crs, disc, top, name, def, form, cond, src ->
                                     viewModel.addCustomKnowledgeEntry(
                                         university = uni,
@@ -662,5 +671,63 @@ fun CognivaAppRoot(
                 )
             }
         )
+
+        CreateCourseOverlay(
+            state = courseFlowState,
+            onClose = { viewModel.closeCourseFlow() },
+            onSubmitPrompt = { ctx, prompt, attachment, sizeLevel ->
+                viewModel.submitCoursePrompt(ctx, prompt, attachment, sizeLevel)
+            },
+            onChangeCourseSize = { ctx, newSizeLevel ->
+                viewModel.changeCourseSize(ctx, newSizeLevel)
+            },
+            onToggleSkill = { uIdx, sIdx ->
+                viewModel.toggleCurriculumSkill(uIdx, sIdx)
+            },
+            onRefineOutline = { ctx, instruction ->
+                viewModel.refineCourseOutline(ctx, instruction)
+            },
+            onFinalizeCourse = {
+                viewModel.finalizeAndSaveCourse()
+            }
+        )
+
+        if (courseFlowState is CourseGenerationFlowState.CourseDetail) {
+            val detailCourse = (courseFlowState as CourseGenerationFlowState.CourseDetail).course
+            CourseDetailOverlay(
+                course = detailCourse,
+                onBack = { viewModel.closeCourseFlow() },
+                onToggleSkillMastery = { courseId, skillId ->
+                    viewModel.toggleCourseSkillMastery(courseId, skillId)
+                },
+                onPracticeSkill = { skillTitle, discipline ->
+                    viewModel.closeCourseFlow()
+                    viewModel.startNewSession(
+                        context = context,
+                        problemText = "Guide me through understanding and applying: $skillTitle (${detailCourse.courseTitle})",
+                        selectedDiscipline = discipline,
+                        university = userProfile.university.takeIf { it.isNotBlank() },
+                        faculty = userProfile.faculty.takeIf { it.isNotBlank() },
+                        course = detailCourse.courseTitle,
+                        onCreated = { navigateToTab(CognivaRoutes.TUTOR) }
+                    )
+                },
+                onDrillSkill = { skillTitle, kcId, discipline ->
+                    viewModel.closeCourseFlow()
+                    viewModel.startDrill(
+                        drillType = DrillType.ACTIVE_RECALL,
+                        knowledgeComponentId = kcId,
+                        discipline = discipline
+                    )
+                },
+                onViewKnowledgeComponent = { _ ->
+                    viewModel.closeCourseFlow()
+                    navigateToTab(CognivaRoutes.KNOWLEDGE)
+                },
+                onDeleteCourse = { courseId ->
+                    viewModel.deleteCourse(courseId)
+                }
+            )
+        }
     }
 }

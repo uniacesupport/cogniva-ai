@@ -20,6 +20,11 @@ import com.example.data.local.entity.ProblemStepEntity
 import com.example.data.local.entity.TutoringSessionEntity
 import com.example.data.remote.FirestoreSyncRepository
 import com.example.data.repository.CognivaRepository
+import com.example.data.repository.CourseRepository
+import com.example.domain.ai.CognivaCourse
+import com.example.domain.ai.CourseCurriculumSkill
+import com.example.domain.ai.CourseCurriculumUnit
+import com.example.domain.ai.CourseOutlinePlan
 import com.example.domain.ai.DrillEvaluationResult
 import com.example.domain.ai.DrillQuestion
 import com.example.domain.ai.DrillType
@@ -107,6 +112,37 @@ data class UserProfileState(
     val syncError: String? = null
 )
 
+sealed class CourseGenerationFlowState {
+    object Idle : CourseGenerationFlowState()
+    data class PromptInput(
+        val initialInput: String = "",
+        val attachment: AttachmentInfo? = null,
+        val targetSizeLevel: Int = 1,
+        val errorMessage: String? = null
+    ) : CourseGenerationFlowState()
+    data class Generating(
+        val promptSnippet: String,
+        val targetSizeLevel: Int,
+        val isRefining: Boolean = false
+    ) : CourseGenerationFlowState()
+    data class ReviewOutline(
+        val plan: CourseOutlinePlan,
+        val originalPrompt: String,
+        val attachment: AttachmentInfo?,
+        val currentSizeLevel: Int,
+        val refinementText: String = "",
+        val isRefiningInProgress: Boolean = false,
+        val errorMessage: String? = null
+    ) : CourseGenerationFlowState()
+    data class FiringUpCourse(
+        val courseTitle: String,
+        val totalSkills: Int
+    ) : CourseGenerationFlowState()
+    data class CourseDetail(
+        val course: CognivaCourse
+    ) : CourseGenerationFlowState()
+}
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class CognivaViewModel(
     val currentUserId: String,
@@ -118,6 +154,12 @@ class CognivaViewModel(
     val aiAvailable: Boolean = repository.aiGateway.liveAiAvailable
     val aiStatus: VerificationStatus = repository.aiGateway.capabilityStatus
     val aiCapabilityNotice: String = repository.aiGateway.capabilityNotice
+
+    val courses: StateFlow<List<CognivaCourse>> = repository.observeCourses()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _courseFlowState = MutableStateFlow<CourseGenerationFlowState>(CourseGenerationFlowState.Idle)
+    val courseFlowState: StateFlow<CourseGenerationFlowState> = _courseFlowState.asStateFlow()
 
     val knowledgeComponents: StateFlow<List<KnowledgeComponentEntity>> =
         repository.observeKnowledgeComponents()
@@ -1004,6 +1046,199 @@ class CognivaViewModel(
         _drillState.value = DrillFlowState.Idle
     }
 
+    fun openCreateCourse(prefillInput: String = "", attachment: AttachmentInfo? = null) {
+        _courseFlowState.value = CourseGenerationFlowState.PromptInput(
+            initialInput = prefillInput,
+            attachment = attachment ?: _pendingAttachment.value,
+            targetSizeLevel = 1
+        )
+    }
+
+    fun closeCourseFlow() {
+        _courseFlowState.value = CourseGenerationFlowState.Idle
+    }
+
+    fun submitCoursePrompt(
+        context: Context,
+        promptText: String,
+        attachment: AttachmentInfo? = null,
+        targetSizeLevel: Int = 1
+    ) {
+        val trimmed = promptText.trim()
+        val effectiveAttachment = attachment ?: (_courseFlowState.value as? CourseGenerationFlowState.PromptInput)?.attachment
+        if (trimmed.isEmpty() && effectiveAttachment == null) {
+            _courseFlowState.value = CourseGenerationFlowState.PromptInput(
+                initialInput = promptText,
+                attachment = effectiveAttachment,
+                targetSizeLevel = targetSizeLevel,
+                errorMessage = "Please enter a course topic, paste a syllabus, or attach course material."
+            )
+            return
+        }
+
+        _courseFlowState.value = CourseGenerationFlowState.Generating(
+            promptSnippet = if (trimmed.isNotEmpty()) trimmed.take(80) else (effectiveAttachment?.displayName ?: "Course Material"),
+            targetSizeLevel = targetSizeLevel,
+            isRefining = false
+        )
+
+        viewModelScope.launch {
+            val plan = repository.aiGateway.generateCourseCurriculum(
+                sourceText = trimmed,
+                attachmentInfo = effectiveAttachment,
+                targetSizeLevel = targetSizeLevel,
+                refinementInstructions = null,
+                selectedDiscipline = null
+            )
+            if (plan.aiStatus == VerificationStatus.VERIFIED && plan.units.isNotEmpty()) {
+                _courseFlowState.value = CourseGenerationFlowState.ReviewOutline(
+                    plan = plan,
+                    originalPrompt = trimmed,
+                    attachment = effectiveAttachment,
+                    currentSizeLevel = targetSizeLevel
+                )
+            } else {
+                _courseFlowState.value = CourseGenerationFlowState.PromptInput(
+                    initialInput = trimmed,
+                    attachment = effectiveAttachment,
+                    targetSizeLevel = targetSizeLevel,
+                    errorMessage = plan.errorMessage ?: "Failed to generate course outline. Please check your connection and try again."
+                )
+            }
+        }
+    }
+
+    fun changeCourseSize(context: Context, newSizeLevel: Int) {
+        val current = _courseFlowState.value as? CourseGenerationFlowState.ReviewOutline ?: return
+        if (current.currentSizeLevel == newSizeLevel || current.isRefiningInProgress) return
+
+        _courseFlowState.value = current.copy(
+            currentSizeLevel = newSizeLevel,
+            isRefiningInProgress = true,
+            errorMessage = null
+        )
+
+        viewModelScope.launch {
+            val plan = repository.aiGateway.generateCourseCurriculum(
+                sourceText = current.originalPrompt,
+                attachmentInfo = current.attachment,
+                targetSizeLevel = newSizeLevel,
+                refinementInstructions = "Scale depth and coverage to size level $newSizeLevel",
+                selectedDiscipline = current.plan.detectedDiscipline
+            )
+            if (plan.aiStatus == VerificationStatus.VERIFIED && plan.units.isNotEmpty()) {
+                _courseFlowState.value = current.copy(
+                    plan = plan,
+                    currentSizeLevel = newSizeLevel,
+                    isRefiningInProgress = false,
+                    errorMessage = null
+                )
+            } else {
+                _courseFlowState.value = current.copy(
+                    isRefiningInProgress = false,
+                    errorMessage = plan.errorMessage ?: "Could not adjust course size."
+                )
+            }
+        }
+    }
+
+    fun toggleCurriculumSkill(unitIndex: Int, skillIndex: Int) {
+        val current = _courseFlowState.value as? CourseGenerationFlowState.ReviewOutline ?: return
+        val currentPlan = current.plan
+        val updatedUnits = currentPlan.units.mapIndexed { uIdx, unit ->
+            if (uIdx == unitIndex) {
+                val updatedSkills = unit.skills.mapIndexed { sIdx, skill ->
+                    if (sIdx == skillIndex) {
+                        skill.copy(isSelected = !skill.isSelected)
+                    } else skill
+                }
+                unit.copy(skills = updatedSkills)
+            } else unit
+        }
+        _courseFlowState.value = current.copy(plan = currentPlan.copy(units = updatedUnits))
+    }
+
+    fun refineCourseOutline(context: Context, refinementInstruction: String) {
+        val current = _courseFlowState.value as? CourseGenerationFlowState.ReviewOutline ?: return
+        val trimmed = refinementInstruction.trim()
+        if (trimmed.isEmpty() || current.isRefiningInProgress) return
+
+        _courseFlowState.value = current.copy(
+            isRefiningInProgress = true,
+            errorMessage = null
+        )
+
+        viewModelScope.launch {
+            val plan = repository.aiGateway.generateCourseCurriculum(
+                sourceText = current.originalPrompt,
+                attachmentInfo = current.attachment,
+                targetSizeLevel = current.currentSizeLevel,
+                refinementInstructions = trimmed,
+                selectedDiscipline = current.plan.detectedDiscipline
+            )
+            if (plan.aiStatus == VerificationStatus.VERIFIED && plan.units.isNotEmpty()) {
+                _courseFlowState.value = current.copy(
+                    plan = plan,
+                    refinementText = "",
+                    isRefiningInProgress = false,
+                    errorMessage = null
+                )
+            } else {
+                _courseFlowState.value = current.copy(
+                    isRefiningInProgress = false,
+                    errorMessage = plan.errorMessage ?: "Could not refine course outline."
+                )
+            }
+        }
+    }
+
+    fun finalizeAndSaveCourse() {
+        val current = _courseFlowState.value as? CourseGenerationFlowState.ReviewOutline ?: return
+        val plan = current.plan
+        val totalActiveSkills = plan.units.sumOf { u -> u.skills.count { it.isSelected } }
+
+        _courseFlowState.value = CourseGenerationFlowState.FiringUpCourse(
+            courseTitle = plan.courseTitle,
+            totalSkills = totalActiveSkills
+        )
+
+        viewModelScope.launch {
+            val course = CognivaCourse(
+                id = "crs_${java.util.UUID.randomUUID().toString().take(10)}",
+                courseTitle = plan.courseTitle,
+                discipline = plan.detectedDiscipline,
+                sourceText = current.originalPrompt,
+                units = plan.units
+            )
+            val savedCourse = repository.createCourseAndPopulateKnowledgeComponents(course)
+            _courseFlowState.value = CourseGenerationFlowState.CourseDetail(savedCourse)
+        }
+    }
+
+    fun openCourseDetail(course: CognivaCourse) {
+        _courseFlowState.value = CourseGenerationFlowState.CourseDetail(course)
+    }
+
+    fun toggleCourseSkillMastery(courseId: String, skillId: String) {
+        viewModelScope.launch {
+            val updated = repository.toggleCourseSkillMastered(courseId, skillId)
+            val current = _courseFlowState.value
+            if (current is CourseGenerationFlowState.CourseDetail && current.course.id == courseId && updated != null) {
+                _courseFlowState.value = CourseGenerationFlowState.CourseDetail(updated)
+            }
+        }
+    }
+
+    fun deleteCourse(courseId: String) {
+        viewModelScope.launch {
+            repository.deleteCourse(courseId)
+            val current = _courseFlowState.value
+            if (current is CourseGenerationFlowState.CourseDetail && current.course.id == courseId) {
+                _courseFlowState.value = CourseGenerationFlowState.Idle
+            }
+        }
+    }
+
     companion object {
         fun createFactory(
             context: Context,
@@ -1017,10 +1252,12 @@ class CognivaViewModel(
                     val firestore = FirebaseFirestore.getInstance(
                         appContext.getString(R.string.firestore_database_id)
                     )
+                    val courseRepo = CourseRepository(appContext)
                     val repository = CognivaRepository(
                         dao = localDb.cognivaDao(),
                         aiGateway = FirebaseAiGateway(),
-                        firestoreSync = FirestoreSyncRepository(firestore)
+                        firestoreSync = FirestoreSyncRepository(firestore),
+                        courseRepository = courseRepo
                     )
                     val prefs = appContext.getSharedPreferences("cogniva_account_scope", Context.MODE_PRIVATE)
                     val previousUid = prefs.getString("active_uid", null)

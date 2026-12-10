@@ -903,4 +903,20 @@ class FirebaseDeclinedAiGateway : CognivaAiGateway {
         verificationStatus = VerificationStatus.UNAVAILABLE,
         isSampleGuidance = false
     )
+
+    override suspend fun generateCourseCurriculum(
+        sourceText: String,
+        attachmentInfo: AttachmentInfo?,
+        targetSizeLevel: Int,
+        refinementInstructions: String?,
+        selectedDiscipline: Discipline?
+    ): CourseOutlinePlan = CourseOutlinePlan(
+        courseTitle = sourceText.take(80),
+        detectedDiscipline = selectedDiscipline ?: Discipline.MATHEMATICS,
+        totalUnits = 0,
+        totalSkills = 0,
+        units = emptyList(),
+        aiStatus = VerificationStatus.UNAVAILABLE,
+        errorMessage = "Dynamic course curriculum generation requires Firebase AI Logic (declined during setup). Under Cogniva's strict ZeroMock Policy, fake courses or mock syllabi are never fabricated."
+    )
 }

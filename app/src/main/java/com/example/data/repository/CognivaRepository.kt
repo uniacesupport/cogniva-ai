@@ -21,6 +21,9 @@ import com.example.domain.ai.DrillType
 import com.example.domain.ai.SimilarProblemResult
 import com.example.domain.ai.StepChoicesResult
 import com.example.domain.ai.SynthesizedKnowledgeResult
+import com.example.domain.ai.CognivaCourse
+import com.example.domain.ai.CourseCurriculumSkill
+import com.example.domain.ai.CourseCurriculumUnit
 import com.example.domain.model.AdaptiveRecommendation
 import com.example.domain.model.AttachmentInfo
 import com.example.domain.model.ConceptMasterySummary
@@ -45,7 +48,8 @@ private const val REPO_TAG = "CognivaRepository"
 class CognivaRepository(
     private val dao: CognivaDao,
     val aiGateway: CognivaAiGateway,
-    private val firestoreSync: FirestoreSyncRepository? = null
+    private val firestoreSync: FirestoreSyncRepository? = null,
+    val courseRepository: CourseRepository? = null
 ) {
     private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val syncChannel = Channel<suspend () -> Unit>(Channel.UNLIMITED)
@@ -1858,5 +1862,103 @@ class CognivaRepository(
         dao.insertAuditLog(log)
 
         return attemptRowId
+    }
+
+    fun observeCourses(): Flow<List<CognivaCourse>> =
+        courseRepository?.courses ?: kotlinx.coroutines.flow.emptyFlow()
+
+    suspend fun createCourseAndPopulateKnowledgeComponents(course: CognivaCourse): CognivaCourse {
+        val updatedUnits = mutableListOf<CourseCurriculumUnit>()
+        var insertedKcCount = 0
+
+        for (unit in course.units) {
+            val updatedSkills = mutableListOf<CourseCurriculumSkill>()
+            for (skill in unit.skills) {
+                if (skill.isSelected) {
+                    val kcId = "kc_crs_${UUID.randomUUID().toString().take(8)}"
+                    val entity = KnowledgeComponentEntity(
+                        id = kcId,
+                        university = null,
+                        faculty = null,
+                        department = null,
+                        academicLevel = "Course Curriculum",
+                        course = course.courseTitle,
+                        discipline = course.discipline.label,
+                        topic = "${course.courseTitle} · Unit ${unit.unitNumber}: ${unit.title}",
+                        subtopic = unit.title,
+                        conceptName = skill.name,
+                        definition = skill.description.ifBlank { skill.name },
+                        conceptualExplanation = "${skill.description}\n\nFormula/Principle: ${skill.formulaSnippet ?: "N/A"}",
+                        prerequisites = "Part of ${course.courseTitle} (Unit ${unit.unitNumber}: ${unit.title})",
+                        scientificPrinciples = skill.description.ifBlank { skill.name },
+                        formula = skill.formulaSnippet ?: "N/A",
+                        symbolDefinitions = "Refer to ${course.courseTitle} syllabus",
+                        applicableConditions = "Applicable across ${course.courseTitle} coursework",
+                        derivation = "Synthesized from structured curriculum standards.",
+                        problemSolvingTechniques = "Break down problem into unit steps: ${skill.name}",
+                        workedExample = "Practice applying ${skill.name} in Cogniva active problem solving.",
+                        commonMisconceptions = "Confusing ${skill.name} with related unit concepts.",
+                        typicalErrors = "Skipping prerequisite review in Unit ${unit.unitNumber}.",
+                        socraticQuestions = "How does ${skill.name} apply in ${unit.title}?",
+                        comprehensionCheckQuestion = "In your own words, describe the main application of ${skill.name}.",
+                        comprehensionCheckKeyConcept = skill.name.lowercase(Locale.ROOT),
+                        relatedComponentIds = "",
+                        sourceReference = "Generated Course: ${course.courseTitle}",
+                        provenanceType = "COURSE_CURRICULUM",
+                        verificationStatus = VerificationStatus.VERIFIED.name,
+                        version = "1.0-curriculum",
+                        keywords = "${skill.name},${unit.title},${course.courseTitle},${course.discipline.label}".lowercase(Locale.ROOT)
+                    )
+                    dao.insertKnowledgeComponent(entity)
+                    val sync = firestoreSync
+                    if (sync != null) {
+                        enqueueSync {
+                            sync.saveCustomKnowledge(entity).onFailure { err ->
+                                Log.w(REPO_TAG, "Failed to sync course KC ${entity.id} to Firestore", err)
+                            }
+                        }
+                    }
+                    insertedKcCount++
+                    updatedSkills.add(skill)
+                } else {
+                    updatedSkills.add(skill)
+                }
+            }
+            updatedUnits.add(unit.copy(skills = updatedSkills))
+        }
+
+        val finalizedCourse = course.copy(
+            units = updatedUnits,
+            updatedAt = System.currentTimeMillis()
+        )
+
+        courseRepository?.saveCourse(finalizedCourse)
+
+        dao.insertAuditLog(
+            AuditLogEntity(
+                category = "COURSE_CURRICULUM",
+                eventName = "Course Fired Up & Saved",
+                verificationStatus = VerificationStatus.VERIFIED.name,
+                detail = "Created course '${finalizedCourse.courseTitle}' (${finalizedCourse.units.size} units, $insertedKcCount skills) into Knowledge Base."
+            )
+        )
+
+        return finalizedCourse
+    }
+
+    suspend fun deleteCourse(courseId: String) {
+        courseRepository?.deleteCourse(courseId)
+        dao.insertAuditLog(
+            AuditLogEntity(
+                category = "COURSE_CURRICULUM",
+                eventName = "Course Deleted",
+                verificationStatus = VerificationStatus.VERIFIED.name,
+                detail = "Deleted course $courseId from user library."
+            )
+        )
+    }
+
+    suspend fun toggleCourseSkillMastered(courseId: String, skillId: String): CognivaCourse? {
+        return courseRepository?.toggleSkillMastered(courseId, skillId)
     }
 }

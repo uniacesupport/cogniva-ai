@@ -30,6 +30,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 
@@ -252,6 +253,32 @@ class FirebaseAiGateway : CognivaAiGateway {
         optionalProperties = listOf("diagnosedMisconception")
     )
 
+    private val courseOutlineSchema = Schema.obj(
+        properties = mapOf(
+            "courseTitle" to Schema.string(description = "Concise university course title or topic name, e.g. 'GET205: Fundamentals of Fluid Mechanics I'"),
+            "discipline" to Schema.string(description = "Academic discipline (MATHEMATICS, PHYSICS, CHEMISTRY, BIOLOGY, ENGINEERING, COMPUTER_SCIENCE, GENERAL_SCIENCE)"),
+            "units" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "unitTitle" to Schema.string(description = "Academic unit or module title, e.g. 'Fluid Properties and Statics'"),
+                        "skills" to Schema.array(
+                            items = Schema.obj(
+                                properties = mapOf(
+                                    "skillName" to Schema.string(description = "Action-oriented micro-skill competency statement, e.g. 'Define fluid properties like density and viscosity'"),
+                                    "description" to Schema.string(description = "Clear 1-sentence description of the concept or skill"),
+                                    "formulaSnippet" to Schema.string(description = "Key formula in standard LaTeX if applicable ($...$), otherwise empty string", nullable = true)
+                                ),
+                                optionalProperties = listOf("formulaSnippet")
+                            ),
+                            description = "Bite-sized skills under this unit"
+                        )
+                    )
+                ),
+                description = "Sequential modules/units breaking down the course curriculum"
+            )
+        )
+    )
+
     private fun createStructuredModel(
         modelName: String,
         level: ThinkingLevel,
@@ -304,6 +331,9 @@ class FirebaseAiGateway : CognivaAiGateway {
 
     private val primaryDrillEvalModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, drillEvaluationSchema) }
     private val fallbackDrillEvalModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, drillEvaluationSchema) }
+
+    private val primaryCourseOutlineModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, courseOutlineSchema, maxTokens = 8192) }
+    private val fallbackCourseOutlineModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, courseOutlineSchema, maxTokens = 8192) }
 
     private fun isTransientAiFailure(e: Exception): Boolean {
         if (e is RequestTimeoutException || e is QuotaExceededException) return true
@@ -1494,4 +1524,149 @@ class FirebaseAiGateway : CognivaAiGateway {
                 null
             }
         }
+
+    override suspend fun generateCourseCurriculum(
+        sourceText: String,
+        attachmentInfo: AttachmentInfo?,
+        targetSizeLevel: Int,
+        refinementInstructions: String?,
+        selectedDiscipline: Discipline?
+    ): CourseOutlinePlan = withContext(Dispatchers.IO) {
+        val sizeGuideline = when (targetSizeLevel.coerceIn(1, 4)) {
+            1 -> "Size Level 1 (Compact Overview): EXACTLY 3 thematic units with 3 actionable skills each (total 9 skills)."
+            2 -> "Size Level 2 (Core Curriculum): EXACTLY 4 thematic units with 4 actionable skills each (total 16 skills)."
+            3 -> "Size Level 3 (Standard Syllabus): EXACTLY 5 thematic units with 5 actionable skills each (total 25 skills)."
+            else -> "Size Level 4 (Comprehensive Masterclass): EXACTLY 7 thematic units with 5 actionable skills each (total 35 skills)."
+        }
+
+        val prompt = buildString {
+            append("You are an expert university curriculum designer and Socratic STEM educator.\n")
+            append("Analyze this academic course, syllabus, lecture notes, or study topic and decompose it into a clean, hierarchical curriculum.\n\n")
+            append("Source Material / Topic:\n\"$sourceText\"\n\n")
+            selectedDiscipline?.let { append("Discipline: ${it.label}\n\n") }
+            attachmentInfo?.let { append("Attached Document / Note: ${it.displayName} (${it.pageCount} page(s))\n\n") }
+            if (!refinementInstructions.isNullOrBlank()) {
+                append("Student Refinement Request:\n\"$refinementInstructions\"\nCarefully adapt the units and skills to incorporate this refinement.\n\n")
+            }
+            append("Course Sizing Requirement:\n$sizeGuideline\n\n")
+            append("Pedagogical Rules:\n")
+            append("1. Title: Crisp, official academic course or topic title (e.g. 'GET205: Fundamentals of Fluid Mechanics I' or 'Multivariable Calculus').\n")
+            append("2. Units: Coherent sequential modules ordered from foundational concepts to advanced applications.\n")
+            append("3. Skills: Every skill must start with an active Bloom's taxonomy verb (e.g., 'Define', 'Calculate', 'Distinguish', 'Apply', 'Analyze', 'Derive', 'Interpret') and express a single, bite-sized measurable competency.\n")
+            append("4. Math/Formula formatting: Format mathematical symbols cleanly using standard LaTeX ($...$).\n")
+            append("5. Zero empty placeholders: Provide genuine academic units and skills matching the source material.")
+        }
+
+        val primaryAttempt = runCatching {
+            withTimeout(PRIMARY_TIMEOUT_MS) {
+                primaryCourseOutlineModel.generateContent(prompt)
+            }
+        }
+        val response = if (primaryAttempt.isSuccess) {
+            primaryAttempt.getOrNull()
+        } else {
+            val ex = primaryAttempt.exceptionOrNull()
+            if (ex is CancellationException) throw ex
+            Log.w(TAG, "Primary course generation failed (${ex?.message}), attempting fallback", ex)
+            runCatching {
+                withTimeout(FALLBACK_TIMEOUT_MS) {
+                    fallbackCourseOutlineModel.generateContent(prompt)
+                }
+            }.getOrNull()
+        }
+
+        val text = response?.text?.trim().orEmpty()
+        if (text.isEmpty()) {
+            return@withContext CourseOutlinePlan(
+                courseTitle = sourceText.take(80),
+                detectedDiscipline = selectedDiscipline ?: Discipline.MATHEMATICS,
+                totalUnits = 0,
+                totalSkills = 0,
+                units = emptyList(),
+                aiStatus = VerificationStatus.FAILED,
+                errorMessage = "Live AI curriculum generation timed out or returned no output. ZeroMock policy prohibits fabricating course outline."
+            )
+        }
+
+        try {
+            val json = JSONObject(text)
+            val title = json.optString("courseTitle", sourceText.take(80)).ifBlank { sourceText.take(80) }
+            val discStr = json.optString("discipline", selectedDiscipline?.name ?: "ENGINEERING")
+            val disc = Discipline.entries.firstOrNull { it.name.equals(discStr, ignoreCase = true) }
+                ?: selectedDiscipline
+                ?: Discipline.MATHEMATICS
+
+            val unitsArray = json.optJSONArray("units") ?: JSONArray()
+            val parsedUnits = mutableListOf<CourseCurriculumUnit>()
+            var skillCount = 0
+
+            for (u in 0 until unitsArray.length()) {
+                val uObj = unitsArray.optJSONObject(u) ?: continue
+                val unitTitle = uObj.optString("unitTitle", "Unit ${u + 1}")
+                val skillsArray = uObj.optJSONArray("skills") ?: JSONArray()
+                val unitSkills = mutableListOf<CourseCurriculumSkill>()
+
+                for (s in 0 until skillsArray.length()) {
+                    val sObj = skillsArray.optJSONObject(s) ?: continue
+                    val skillName = sObj.optString("skillName", "").trim()
+                    if (skillName.isNotBlank()) {
+                        skillCount++
+                        unitSkills.add(
+                            CourseCurriculumSkill(
+                                id = "skill_${u + 1}_${s + 1}_${System.currentTimeMillis()}_$skillCount",
+                                name = skillName,
+                                description = sObj.optString("description", ""),
+                                formulaSnippet = sObj.optString("formulaSnippet", "").takeIf { it.isNotBlank() },
+                                isSelected = true
+                            )
+                        )
+                    }
+                }
+                if (unitSkills.isNotEmpty()) {
+                    parsedUnits.add(
+                        CourseCurriculumUnit(
+                            id = "unit_${u + 1}_${System.currentTimeMillis()}",
+                            unitNumber = u + 1,
+                            title = unitTitle,
+                            skills = unitSkills
+                        )
+                    )
+                }
+            }
+
+            if (parsedUnits.isEmpty()) {
+                CourseOutlinePlan(
+                    courseTitle = title,
+                    detectedDiscipline = disc,
+                    totalUnits = 0,
+                    totalSkills = 0,
+                    units = emptyList(),
+                    aiStatus = VerificationStatus.FAILED,
+                    errorMessage = "Gemini was unable to extract valid units and skills from the input."
+                )
+            } else {
+                CourseOutlinePlan(
+                    courseTitle = title,
+                    detectedDiscipline = disc,
+                    totalUnits = parsedUnits.size,
+                    totalSkills = skillCount,
+                    units = parsedUnits,
+                    aiStatus = VerificationStatus.VERIFIED
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Course curriculum parsing failed", e)
+            CourseOutlinePlan(
+                courseTitle = sourceText.take(80),
+                detectedDiscipline = selectedDiscipline ?: Discipline.MATHEMATICS,
+                totalUnits = 0,
+                totalSkills = 0,
+                units = emptyList(),
+                aiStatus = VerificationStatus.FAILED,
+                errorMessage = e.localizedMessage ?: "Failed to parse course outline JSON."
+            )
+        }
+    }
 }
