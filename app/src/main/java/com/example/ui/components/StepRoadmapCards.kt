@@ -506,7 +506,7 @@ fun StepDialogueList(
                                         turn.content.removePrefix("Stage 6 · Independent Verification:\n")
                                     else -> turn.content
                                 }
-                                MathFormattedText(
+                                SmartMathContent(
                                     text = displayContent,
                                     style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 21.sp),
                                     color = MaterialTheme.colorScheme.onSurface

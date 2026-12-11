@@ -424,11 +424,26 @@ class FirebaseAiGateway : CognivaAiGateway {
     private val skillLessonSchema = Schema.obj(
         properties = mapOf(
             "summaryOverview" to Schema.string(description = "Crisp 1-2 sentence overview framing what the learner will understand by the end of this lesson"),
-            "coreExplanation" to Schema.string(description = "Comprehensive multi-paragraph textbook-style explanation covering physical/conceptual intuition, derivations/principles, and real-world meaning. Use standard LaTeX ($...$ inline, $$...$$ block) with properly escaped backslashes."),
+            "coreExplanation" to Schema.string(description = "Comprehensive progressive textbook explanation: (1) Academic Definition, (2) In Simple Terms, (3) Relatable Real-World Analogy, (4) Structured Conceptual Breakdown (when classifications/types apply), and (5) Mathematical/Physical Interpretation with symbols and SI units. Formatted with clean markdown headings and short paragraphs."),
             "keyFormulasAndUnits" to Schema.string(description = "Each governing equation formatted in LaTeX followed by a clear symbol-by-symbol breakdown and SI units."),
             "applicableConditions" to Schema.string(description = "Key assumptions, boundary conditions, and when this principle holds vs breaks down."),
             "workedExampleProblem" to Schema.string(description = "Concrete, realistic university-level worked example problem statement using clear values and units."),
-            "workedExampleSolution" to Schema.string(description = "Clear step-by-step worked solution from givens to final verified numerical/symbolic answer with units."),
+            "workedExampleSteps" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "title" to Schema.string(description = "Short action heading for this step (e.g., 'Write the governing formula', 'Identify given values', 'Substitute and solve for density')"),
+                        "explanation" to Schema.string(description = "Brief 1-2 sentence prose explanation of what is done in this step and why (keep formulas/calculations in equationsLatex, not crammed into prose)."),
+                        "equationsLatex" to Schema.array(
+                            items = Schema.string(description = "Pure LaTeX equation or substitution line without surrounding $$ delimiters (e.g., \\rho = \\frac{m}{V}, or m = 2\\text{ kg}). Use \\frac for fractions and double-escaped backslashes in JSON."),
+                            description = "0 to 3 centered display equations for this step"
+                        )
+                    )
+                ),
+                description = "Clean textbook-style sequence of 3 to 5 discrete worked solution steps"
+            ),
+            "workedExampleFinalAnswer" to Schema.string(description = "Final computed equation/result with units in clean LaTeX without surrounding $$ (e.g., \\rho = 4\\text{ kg/m}^3)"),
+            "workedExampleConclusion" to Schema.string(description = "Crisp 1-sentence concluding takeaway interpreting the final answer with units (e.g., 'Therefore, the density of the liquid is 900.05 kg/m³.')"),
+            "workedExampleSolution" to Schema.string(description = "Clean step-by-step summary separating each Step N onto its own paragraph with $$...$$ display equations."),
             "commonPitfalls" to Schema.string(description = "2-3 common student mistakes, unit traps, or exam pitfalls and how to avoid them."),
             "quickCheckQuestion" to Schema.string(description = "One focused conceptual check question testing real understanding of this lesson."),
             "quickCheckChoices" to Schema.array(
@@ -1867,7 +1882,7 @@ class FirebaseAiGateway : CognivaAiGateway {
         val prompt = content {
             text(
                 """
-                You are an authoritative, engaging university lecturer writing a comprehensive textbook lesson module in ${discipline.label}.
+                You are an authoritative, engaging university lecturer writing a comprehensive, high-retention textbook lesson module in ${discipline.label}.
                 Course: $courseTitle
                 Unit: $unitTitle
                 Target Skill: $skillName
@@ -1875,14 +1890,36 @@ class FirebaseAiGateway : CognivaAiGateway {
                 Governing Formula (if applicable): ${formulaSnippet?.takeIf { it.isNotBlank() } ?: "None specified"}
                 ${if (sourceContext.isNotBlank()) "Course Background Context:\n${sourceContext.take(1500)}\n" else ""}
 
-                PEDAGOGICAL & FORMATTING RULES:
-                1. Teach from first principles BEFORE expecting the student to practice: build clear intuition, explain physical/mathematical meaning, define every variable and SI unit, show a complete worked example, and warn about common pitfalls.
-                2. Write clearly using short, readable paragraphs and bullet lines (no walls of unbroken text).
-                3. Format all math cleanly in LaTeX using double-escaped backslashes inside JSON:
-                   - Keep simple inline symbols in single dollars: ${'$'}\\rho${'$'}, ${'$'}\\gamma = \\rho g${'$'}, ${'$'}V = IR${'$'}.
-                   - Place major equations, fractions (\\frac), integrals (\\int), or multi-step derivations on their own line inside $$...$$ display blocks.
-                4. Keep all worked example numbers, units, and quick-check answers 100% mathematically sound and internally consistent.
-                5. Never leave placeholders or "see textbook". Provide the complete self-contained lesson.
+                ADAPTIVE STEM TEACHING ARCHITECTURE & PEDAGOGICAL PRINCIPLES:
+                Students must encounter each concept progressively—moving naturally from formal academic rigor to intuitive everyday understanding, practical mental visualization, structured taxonomy, and deep mathematical relationships.
+
+                1. CORE EXPLANATION (coreExplanation) - ADAPTIVE TEACHING SCENARIO:
+                   Structure `coreExplanation` using clear markdown section headers (e.g. ###), short digestible paragraphs (1-3 sentences max), and spaced bullet lists (never long unbroken walls of text). Follow this progressive sequence:
+                   - Clear Academic Definition:
+                     Begin directly with a precise, scientifically and mathematically accurate definition using appropriate academic terminology. Avoid empty conversational intro sentences.
+                   - In Simple Terms:
+                     Immediately translate the definition into accessible, everyday language. Answer: "What does this actually mean in practice?" Preserve scientific accuracy while simplifying the language.
+                   - Relatable Real-World Analogy:
+                     Connect the concept to something students can physically visualize or experience in the real world (e.g., fluid friction, electrical water pipes, spring stiffness, chemical equilibria, or traffic flow). Never introduce misconceptions; clarify analogy limitations where appropriate.
+                   - Structured Conceptual Breakdown:
+                     When the topic involves classifications, types, properties, boundary conditions, components, or variables, organize them into clearly labeled subsections (e.g., A. ..., B. ... or 1. ..., 2. ...) with 1-2 concise explanatory sentences each. Do not force subdivisions if the concept is unitary; adapt dynamically to the subject matter.
+                   - Mathematical & Physical Interpretation:
+                     Whenever formulas or quantitative relationships apply, define every symbol, variable, and SI unit. Explain what the equation tells us physically (e.g., what happens when one variable increases or another decreases; physical intuition over rote symbol manipulation).
+
+                2. WORKED EXAMPLE PRESENTATION (TEXTBOOK STEP-BY-STEP RIGOR):
+                   - Never cluster steps into one dense paragraph!
+                   - Break `workedExampleSteps` into 3 to 5 crisp, numbered steps (e.g., 'Write the governing formula', 'Identify given values', 'Substitute values into equation', 'Solve and verify SI units').
+                   - Keep each step's `explanation` to 1-2 short sentences. Put the actual equations/substitutions cleanly inside `equationsLatex` using stacked `\frac{...}{...}` rather than inline `a/b` slashes.
+                   - Always provide `workedExampleFinalAnswer` (with units) and a crisp 1-sentence `workedExampleConclusion` takeaway.
+
+                3. SEPARATION OF CONCERNS & FORMATTING:
+                   - `coreExplanation`: Comprehensive conceptual understanding and progressive intuition.
+                   - `keyFormulasAndUnits`: Clean, high-yield reference list of governing equations, symbol definitions, and SI units.
+                   - `applicableConditions`: Specific boundary conditions, assumptions, and when the principle breaks down.
+                   - `commonPitfalls`: 2-3 genuine exam traps, common misconceptions, or sign/unit errors.
+                   - `quickCheckQuestion`: One focused conceptual check question with 4 distinct options testing true comprehension.
+                   - Math formatting: Standard LaTeX with double-escaped backslashes inside JSON. Inline symbols in single dollars: ${'$'}\\rho${'$'}, ${'$'}\\gamma = \\rho g${'$'}. Major equations in $$...$$ display blocks. Always leave space around math delimiters.
+                   - Dynamism across all courses: Adapt language, examples, and depth dynamically to the discipline (${discipline.label}) and target skill ($skillName).
                 """.trimIndent()
             )
         }
@@ -1897,7 +1934,72 @@ class FirebaseAiGateway : CognivaAiGateway {
             val keyFormulasAndUnits = json.optString("keyFormulasAndUnits", "").trim()
             val applicableConditions = json.optString("applicableConditions", "").trim()
             val workedExampleProblem = json.optString("workedExampleProblem", "").trim()
-            val workedExampleSolution = json.optString("workedExampleSolution", "").trim()
+            val rawWorkedExampleSolution = json.optString("workedExampleSolution", "").trim()
+            val workedExampleFinalAnswer = json.optString("workedExampleFinalAnswer", "")
+                .trim()
+                .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+            val workedExampleConclusion = json.optString("workedExampleConclusion", "")
+                .trim()
+                .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+
+            val stepsArr = json.optJSONArray("workedExampleSteps") ?: JSONArray()
+            val parsedWorkedSteps = mutableListOf<WorkedSolutionStep>()
+            for (sIdx in 0 until stepsArr.length()) {
+                val sObj = stepsArr.optJSONObject(sIdx) ?: continue
+                val title = sObj.optString("title", "").trim().ifBlank { "Step ${sIdx + 1}" }
+                val explanation = sObj.optString("explanation", "").trim()
+                val eqArr = sObj.optJSONArray("equationsLatex") ?: JSONArray()
+                val eqList = (0 until eqArr.length())
+                    .map { eIdx ->
+                        eqArr.optString(eIdx, "")
+                            .trim()
+                            .removePrefix("$$").removeSuffix("$$")
+                            .removePrefix("$").removeSuffix("$")
+                            .trim()
+                    }
+                    .filter { it.isNotEmpty() }
+                if (explanation.isNotEmpty() || eqList.isNotEmpty()) {
+                    parsedWorkedSteps.add(
+                        WorkedSolutionStep(
+                            stepNumber = sIdx + 1,
+                            title = title,
+                            explanation = explanation,
+                            equationsLatex = eqList
+                        )
+                    )
+                }
+            }
+
+            val formattedFallbackSolution = if (parsedWorkedSteps.isNotEmpty()) {
+                buildString {
+                    parsedWorkedSteps.forEachIndexed { idx, step ->
+                        if (idx > 0) append("\n\n")
+                        append("Step ${step.stepNumber}: ${step.title}")
+                        if (step.explanation.isNotBlank()) {
+                            append("\n")
+                            append(step.explanation)
+                        }
+                        step.equationsLatex.forEach { eq ->
+                            append("\n\n$$")
+                            append(eq)
+                            append("$$")
+                        }
+                    }
+                    workedExampleFinalAnswer?.let { ans ->
+                        val cleanAns = ans.removePrefix("$$").removeSuffix("$$").removePrefix("$").removeSuffix("$").trim()
+                        append("\n\nFinal Answer:\n$$")
+                        append(cleanAns)
+                        append("$$")
+                    }
+                    workedExampleConclusion?.let { conc ->
+                        append("\n\n")
+                        append(conc)
+                    }
+                }
+            } else {
+                rawWorkedExampleSolution
+            }
+
             val commonPitfalls = json.optString("commonPitfalls", "").trim()
             val quickCheckQuestion = json.optString("quickCheckQuestion", "").trim()
             val quickCheckExplanation = json.optString("quickCheckExplanation", "").trim()
@@ -1907,7 +2009,7 @@ class FirebaseAiGateway : CognivaAiGateway {
                 .map { idx -> choicesArr.optString(idx, "").trim() }
                 .filter { it.isNotEmpty() }
 
-            if (coreExplanation.isBlank() || workedExampleSolution.isBlank()) {
+            if (coreExplanation.isBlank() || (formattedFallbackSolution.isBlank() && parsedWorkedSteps.isEmpty())) {
                 return@withContext Result.failure(
                     IllegalStateException("Gemini returned an incomplete lesson for \"$skillName\". Please retry.")
                 )
@@ -1919,7 +2021,7 @@ class FirebaseAiGateway : CognivaAiGateway {
                 keyFormulasAndUnits,
                 applicableConditions,
                 workedExampleProblem,
-                workedExampleSolution,
+                formattedFallbackSolution,
                 commonPitfalls
             ).sumOf { it.split(Regex("""\s+""")).count { w -> w.isNotBlank() } }
             val readMinutes = ((wordCount + 149) / 150).coerceIn(2, 10)
@@ -1938,14 +2040,17 @@ class FirebaseAiGateway : CognivaAiGateway {
                     },
                     applicableConditions = applicableConditions.ifBlank { "Applies across standard ${courseTitle} assumptions." },
                     workedExampleProblem = workedExampleProblem.ifBlank { "Apply $skillName to a representative problem." },
-                    workedExampleSolution = workedExampleSolution,
+                    workedExampleSolution = formattedFallbackSolution,
                     commonPitfalls = commonPitfalls.ifBlank { "Watch unit conversions and sign conventions carefully." },
                     quickCheckQuestion = quickCheckQuestion,
                     quickCheckChoices = choices,
                     correctChoiceIndex = safeCorrectIndex,
                     quickCheckExplanation = quickCheckExplanation,
                     estimatedReadMinutes = readMinutes,
-                    generatedAt = System.currentTimeMillis()
+                    generatedAt = System.currentTimeMillis(),
+                    workedExampleSteps = parsedWorkedSteps,
+                    workedExampleFinalAnswer = workedExampleFinalAnswer,
+                    workedExampleConclusion = workedExampleConclusion
                 )
             )
         } catch (e: CancellationException) {

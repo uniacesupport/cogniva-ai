@@ -328,6 +328,13 @@ data class CourseFlashcard(
     val recallStatus: FlashcardRecallStatus = FlashcardRecallStatus.UNREVIEWED
 )
 
+data class WorkedSolutionStep(
+    val stepNumber: Int,
+    val title: String,
+    val explanation: String = "",
+    val equationsLatex: List<String> = emptyList()
+)
+
 data class CourseSkillLesson(
     val summaryOverview: String,
     val coreExplanation: String,
@@ -341,7 +348,10 @@ data class CourseSkillLesson(
     val correctChoiceIndex: Int,
     val quickCheckExplanation: String,
     val estimatedReadMinutes: Int = 4,
-    val generatedAt: Long = System.currentTimeMillis()
+    val generatedAt: Long = System.currentTimeMillis(),
+    val workedExampleSteps: List<WorkedSolutionStep> = emptyList(),
+    val workedExampleFinalAnswer: String? = null,
+    val workedExampleConclusion: String? = null
 )
 
 data class CourseCurriculumSkill(

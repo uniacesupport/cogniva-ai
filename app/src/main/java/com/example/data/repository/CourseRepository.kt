@@ -8,6 +8,7 @@ import com.example.domain.ai.CourseCurriculumUnit
 import com.example.domain.ai.CourseFlashcard
 import com.example.domain.ai.CourseSkillLesson
 import com.example.domain.ai.FlashcardRecallStatus
+import com.example.domain.ai.WorkedSolutionStep
 import com.example.domain.model.Discipline
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -401,6 +402,24 @@ class CourseRepository(
         lObj.put("quickCheckExplanation", lesson.quickCheckExplanation)
         lObj.put("estimatedReadMinutes", lesson.estimatedReadMinutes)
         lObj.put("generatedAt", lesson.generatedAt)
+        if (lesson.workedExampleSteps.isNotEmpty()) {
+            val stepsArr = JSONArray()
+            for (step in lesson.workedExampleSteps) {
+                val sObj = JSONObject()
+                sObj.put("stepNumber", step.stepNumber)
+                sObj.put("title", step.title)
+                sObj.put("explanation", step.explanation)
+                val eqArr = JSONArray()
+                for (eq in step.equationsLatex) {
+                    eqArr.put(eq)
+                }
+                sObj.put("equationsLatex", eqArr)
+                stepsArr.put(sObj)
+            }
+            lObj.put("workedExampleSteps", stepsArr)
+        }
+        lObj.put("workedExampleFinalAnswer", lesson.workedExampleFinalAnswer ?: JSONObject.NULL)
+        lObj.put("workedExampleConclusion", lesson.workedExampleConclusion ?: JSONObject.NULL)
         return lObj
     }
 
@@ -411,6 +430,38 @@ class CourseRepository(
         val choices = (0 until choicesArr.length())
             .map { idx -> choicesArr.optString(idx, "").trim() }
             .filter { it.isNotEmpty() }
+
+        val workedSteps = mutableListOf<WorkedSolutionStep>()
+        val stepsArr = lObj.optJSONArray("workedExampleSteps")
+        if (stepsArr != null) {
+            for (idx in 0 until stepsArr.length()) {
+                val sObj = stepsArr.optJSONObject(idx) ?: continue
+                val eqArr = sObj.optJSONArray("equationsLatex") ?: JSONArray()
+                val eqList = (0 until eqArr.length())
+                    .map { eIdx -> eqArr.optString(eIdx, "").trim() }
+                    .filter { it.isNotEmpty() }
+                workedSteps.add(
+                    WorkedSolutionStep(
+                        stepNumber = sObj.optInt("stepNumber", idx + 1),
+                        title = sObj.optString("title", "Step ${idx + 1}"),
+                        explanation = sObj.optString("explanation", ""),
+                        equationsLatex = eqList
+                    )
+                )
+            }
+        }
+
+        val finalAns = if (lObj.isNull("workedExampleFinalAnswer")) {
+            null
+        } else {
+            lObj.optString("workedExampleFinalAnswer", "").trim().takeIf { it.isNotEmpty() }
+        }
+        val conclusion = if (lObj.isNull("workedExampleConclusion")) {
+            null
+        } else {
+            lObj.optString("workedExampleConclusion", "").trim().takeIf { it.isNotEmpty() }
+        }
+
         return CourseSkillLesson(
             summaryOverview = lObj.optString("summaryOverview", ""),
             coreExplanation = core,
@@ -424,7 +475,10 @@ class CourseRepository(
             correctChoiceIndex = if (choices.isNotEmpty()) lObj.optInt("correctChoiceIndex", 0).coerceIn(0, choices.lastIndex) else 0,
             quickCheckExplanation = lObj.optString("quickCheckExplanation", ""),
             estimatedReadMinutes = lObj.optInt("estimatedReadMinutes", 4).coerceAtLeast(1),
-            generatedAt = lObj.optLong("generatedAt", System.currentTimeMillis())
+            generatedAt = lObj.optLong("generatedAt", System.currentTimeMillis()),
+            workedExampleSteps = workedSteps,
+            workedExampleFinalAnswer = finalAns,
+            workedExampleConclusion = conclusion
         )
     }
 

@@ -76,6 +76,7 @@ import com.example.domain.ai.DrillType
 import com.example.domain.model.VerificationStatus
 import com.example.ui.components.MathFormattedText
 import com.example.ui.components.MathSymbolBar
+import com.example.ui.components.SmartMathContent
 import com.example.ui.components.VerificationBadge
 import com.example.ui.theme.NightScholarBg
 import com.example.ui.theme.StatusUnavailableContainer
@@ -552,7 +553,7 @@ private fun DrillActiveContent(
                                     color = if (result.isCorrect) StatusVerifiedGreen else StatusUnavailableCrimson
                                 )
                             }
-                            MathFormattedText(
+                            SmartMathContent(
                                 text = result.feedbackText,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurface

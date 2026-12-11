@@ -90,6 +90,7 @@ import com.example.domain.ai.CognivaCourse
 import com.example.domain.model.Discipline
 import com.example.ui.components.MathFormattedText
 import com.example.ui.components.ProfileAvatarButton
+import com.example.ui.components.SmartMathContent
 import com.example.ui.components.hasDisplayMath
 import com.example.ui.theme.OxfordNavy
 import com.example.ui.theme.ScholarCobalt
@@ -903,7 +904,7 @@ private fun DetailSection(title: String, body: String, mathTypography: Boolean =
             color = MaterialTheme.colorScheme.primary,
             fontWeight = FontWeight.Bold
         )
-        MathFormattedText(
+        SmartMathContent(
             text = body,
             style = MaterialTheme.typography.bodySmall.copy(
                 fontFamily = if (mathTypography) StixTwoMathFontFamily else MaterialTheme.typography.bodySmall.fontFamily,

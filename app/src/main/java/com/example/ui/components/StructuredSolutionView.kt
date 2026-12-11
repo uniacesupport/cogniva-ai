@@ -1,0 +1,347 @@
+package com.example.ui.components
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.ui.theme.ScholarCobalt
+import com.example.ui.theme.StatusVerifiedContainer
+import com.example.ui.theme.StatusVerifiedGreen
+import com.example.ui.theme.StixTwoMathFontFamily
+
+/**
+ * Universal smart renderer: renders multi-step mathematical/STEM solutions in an airy textbook layout
+ * via [StructuredSolutionView], and falls back to [MathFormattedText] for prose and single equations.
+ */
+@Composable
+fun SmartMathContent(
+    text: String,
+    modifier: Modifier = Modifier,
+    style: TextStyle = LocalTextStyle.current,
+    color: Color = Color.Unspecified
+) {
+    val parsed = remember(text) { SolutionStepParser.parseRaw(text) }
+    if (parsed.isStructured) {
+        StructuredSolutionView(
+            solution = parsed,
+            style = style,
+            color = color,
+            enableProgressiveReveal = false,
+            modifier = modifier
+        )
+    } else {
+        MathFormattedText(
+            text = text,
+            modifier = modifier,
+            style = style,
+            color = color
+        )
+    }
+}
+
+/**
+ * Renders a step-by-step STEM solution with clean step headings, generous spacing,
+ * centered display equations via offline KaTeX, a highlighted Final Result box,
+ * optional progressive step-by-step self-test mode, and Socratic Tutor follow-up action.
+ */
+@Composable
+fun StructuredSolutionView(
+    solution: ParsedWorkedSolution,
+    modifier: Modifier = Modifier,
+    style: TextStyle = LocalTextStyle.current,
+    color: Color = MaterialTheme.colorScheme.onSurface,
+    enableProgressiveReveal: Boolean = false,
+    resetKey: Any? = solution,
+    onPracticeExample: (() -> Unit)? = null
+) {
+    val resolvedColor = if (color == Color.Unspecified) MaterialTheme.colorScheme.onSurface else color
+    val totalSteps = solution.steps.size
+    var stepByStepMode by remember(resetKey) { mutableStateOf(false) }
+    var revealedStepCount by remember(resetKey) { mutableIntStateOf(1) }
+
+    val visibleCount = if (enableProgressiveReveal && stepByStepMode) {
+        revealedStepCount.coerceIn(1, totalSteps.coerceAtLeast(1))
+    } else {
+        totalSteps
+    }
+    val allStepsVisible = visibleCount >= totalSteps
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .animateContentSize(animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing)),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // Optional intro (e.g., problem statement before Step 1 in Knowledge Base entries)
+        solution.intro?.takeIf { it.isNotBlank() }?.let { introText ->
+            MathFormattedText(
+                text = introText,
+                style = style.copy(fontWeight = FontWeight.Medium, lineHeight = 22.sp),
+                color = resolvedColor
+            )
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+        }
+
+        // Progressive Reveal Mode Switcher (All Steps vs Step-by-Step)
+        if (enableProgressiveReveal && totalSteps > 1) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilterChip(
+                    selected = !stepByStepMode,
+                    onClick = { stepByStepMode = false },
+                    label = { Text("All Steps", style = MaterialTheme.typography.labelMedium) },
+                    modifier = Modifier.testTag("solution_mode_all_chip")
+                )
+                FilterChip(
+                    selected = stepByStepMode,
+                    onClick = {
+                        stepByStepMode = true
+                        revealedStepCount = 1
+                    },
+                    label = { Text("Step-by-Step", style = MaterialTheme.typography.labelMedium) },
+                    modifier = Modifier.testTag("solution_mode_progressive_chip")
+                )
+            }
+        }
+
+        // Steps
+        solution.steps.take(visibleCount).forEachIndexed { idx, step ->
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                // Step Header Row
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Surface(
+                        color = ScholarCobalt.copy(alpha = 0.12f),
+                        shape = CircleShape,
+                        border = BorderStroke(1.dp, ScholarCobalt.copy(alpha = 0.3f)),
+                        modifier = Modifier.size(26.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "${step.stepNumber}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = ScholarCobalt
+                            )
+                        }
+                    }
+
+                    MathFormattedText(
+                        text = "Step ${step.stepNumber}: ${step.title}",
+                        style = style.copy(
+                            fontWeight = FontWeight.Bold,
+                            lineHeight = 21.sp
+                        ),
+                        color = resolvedColor,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                // Step Body Blocks (Prose + Centered Display Equations)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    step.blocks.forEach { block ->
+                        when (block) {
+                            is SolutionContentBlock.Explanation -> {
+                                MathFormattedText(
+                                    text = block.text,
+                                    style = style.copy(lineHeight = 22.sp),
+                                    color = resolvedColor
+                                )
+                            }
+                            is SolutionContentBlock.Equation -> {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.24f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        KatexEquationView(
+                                            latex = block.latex,
+                                            style = style.copy(fontFamily = StixTwoMathFontFamily),
+                                            color = resolvedColor
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (idx < visibleCount - 1) {
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.32f),
+                    modifier = Modifier.padding(vertical = 2.dp)
+                )
+            }
+        }
+
+        // Next Step Reveal Button when in progressive mode
+        if (enableProgressiveReveal && stepByStepMode && !allStepsVisible) {
+            FilledTonalButton(
+                onClick = { revealedStepCount = (revealedStepCount + 1).coerceAtMost(totalSteps) },
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp)
+                    .testTag("reveal_next_solution_step_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.ExpandMore,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text("Reveal Step ${revealedStepCount + 1} of $totalSteps")
+            }
+        }
+
+        // Boxed Final Result & Concluding Summary (only once all steps are visible)
+        AnimatedVisibility(
+            visible = allStepsVisible && (!solution.finalAnswerLatex.isNullOrBlank() || !solution.conclusion.isNullOrBlank()),
+            enter = fadeIn(tween(220)) + expandVertically(tween(240))
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                solution.finalAnswerLatex?.takeIf { it.isNotBlank() }?.let { finalLatex ->
+                    Surface(
+                        color = StatusVerifiedContainer.copy(alpha = 0.35f),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.5.dp, StatusVerifiedGreen.copy(alpha = 0.65f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.CheckCircle,
+                                    contentDescription = null,
+                                    tint = StatusVerifiedGreen,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = "FINAL RESULT",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = StatusVerifiedGreen,
+                                    letterSpacing = 0.8.sp
+                                )
+                            }
+                            KatexEquationView(
+                                latex = finalLatex,
+                                style = style.copy(
+                                    fontFamily = StixTwoMathFontFamily,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = resolvedColor
+                            )
+                        }
+                    }
+                }
+
+                solution.conclusion?.takeIf { it.isNotBlank() }?.let { conclusionText ->
+                    MathFormattedText(
+                        text = conclusionText,
+                        style = style.copy(
+                            fontWeight = FontWeight.Medium,
+                            lineHeight = 22.sp
+                        ),
+                        color = resolvedColor
+                    )
+                }
+            }
+        }
+
+        // Optional Practice-Like-This shortcut right under the completed Worked Example
+        if (allStepsVisible && onPracticeExample != null) {
+            OutlinedButton(
+                onClick = onPracticeExample,
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    contentColor = MaterialTheme.colorScheme.primary
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .defaultMinSize(minHeight = 48.dp)
+                    .testTag("worked_example_practice_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Psychology,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text("Practice a Problem Like This in Tutor")
+            }
+        }
+    }
+}

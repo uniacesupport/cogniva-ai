@@ -207,11 +207,13 @@ fun formatAcademicMathText(raw: String): AnnotatedString {
 }
 
 private fun needsSpaceAfterMath(raw: String, nextIndex: Int): Boolean {
-    val first = raw.getOrNull(nextIndex) ?: return false
+    var idx = nextIndex
+    while (idx < raw.length && raw[idx] == '*') idx++
+    val first = raw.getOrNull(idx) ?: return false
     if (!first.isLetter()) return false
-    var end = nextIndex
+    var end = idx
     while (end < raw.length && raw[end].isLetter()) end++
-    val word = raw.substring(nextIndex, end)
+    val word = raw.substring(idx, end)
     return word.length >= 2 && word.lowercase() !in MATH_TRAILING_SUFFIXES
 }
 
@@ -230,10 +232,16 @@ private fun splitInlineRuns(raw: String): List<InlineRun> {
     }
 
     fun maybeAddSpaceBeforeMath(mathInner: String) {
-        if (!mathInner.startsWith("_") && !mathInner.startsWith("^") &&
-            proseBuf.length >= 2 && proseBuf.last().isLetter() && proseBuf[proseBuf.length - 2].isLetter()
-        ) {
+        if (mathInner.startsWith("_") || mathInner.startsWith("^")) return
+        if (proseBuf.length >= 2 && proseBuf.last().isLetter() && proseBuf[proseBuf.length - 2].isLetter()) {
             proseBuf.append(' ')
+        } else if (proseBuf.isEmpty()) {
+            val prevRunText = runs.lastOrNull()?.text
+            if (prevRunText != null && prevRunText.length >= 2 &&
+                prevRunText.last().isLetter() && prevRunText[prevRunText.length - 2].isLetter()
+            ) {
+                proseBuf.append(' ')
+            }
         }
     }
 

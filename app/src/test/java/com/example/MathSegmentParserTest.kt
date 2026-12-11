@@ -227,4 +227,75 @@ class MathSegmentParserTest {
             com.example.domain.ai.repairAiLatexJsonEscapes(alreadyValidJson)
         )
     }
+
+    @Test
+    fun insertsMissingSpaceAcrossMarkdownBoldMarkersAdjacentToInlineMath() {
+        val boldWrappedMath = formatAcademicMathText("Using **\$\\gamma = \\rho g\$**with \$g = 9.81\\text{ m/s}^2\$.")
+        assertEquals("Using γ = ρ g with g = 9.81 m/s2.", boldWrappedMath.text)
+    }
+
+    @Test
+    fun parsesClusteredLegacyStepSolutionIntoCleanStepsAndDisplayEquations() {
+        val clustered = "Step 1: Calculate the volume of the cylindrical tank. " +
+            "Substituting the diameter \$D = 2.0\\text{ m}\$ and height \$h = 4.0\\text{ m}\$: " +
+            "\$V = (\\pi (2.0\\text{ m})^2)/4 (4.0\\text{ m}) = \\pi \\times 4.0 = 12.566\\text{ m}^3\$. " +
+            "Step 2: Calculate the fluid density \$\\rho\$. " +
+            "Using the mass \$m = 11,310\\text{ kg}\$ and volume \$V = 12.566\\text{ m}^3\$: " +
+            "\$\\rho = m/V = (11,310\\text{ kg})/(12.566\\text{ m}^3) = 900.05\\text{ kg/m}^3\$. " +
+            "Step 3: Calculate the specific gravity \$SG\$. " +
+            "Comparing \$\\rho\$ to water: \$SG = 900.05/1000 = 0.90\$.\n" +
+            "Therefore, the specific gravity of the unknown liquid is 0.90."
+
+        assertTrue(com.example.ui.components.SolutionStepParser.hasMultiStepStructure(clustered))
+        val parsed = com.example.ui.components.SolutionStepParser.parseRaw(clustered)
+
+        assertEquals(3, parsed.steps.size)
+        assertEquals("Calculate the volume of the cylindrical tank", parsed.steps[0].title)
+        assertTrue(
+            parsed.steps[0].blocks.any {
+                it is com.example.ui.components.SolutionContentBlock.Equation && it.latex.contains("12.566")
+            }
+        )
+
+        val step2Equations = parsed.steps[1].blocks.filterIsInstance<com.example.ui.components.SolutionContentBlock.Equation>()
+        assertEquals(1, step2Equations.size)
+        assertTrue(step2Equations[0].latex.contains("""\frac{m}{V}"""))
+        assertTrue(step2Equations[0].latex.contains("""\frac{11,310\text{ kg}}{12.566\text{ m}^3}"""))
+        assertTrue("SI unit \\text{ kg/m}^3 must remain untouched", step2Equations[0].latex.contains("""\text{ kg/m}^3"""))
+
+        val bareUnitEq = com.example.ui.components.SolutionStepParser.upgradeDisplayEquations("""\rho = m/V = 900.05 kg/m^3, P = 12\text{kN/m}^2""")
+        assertTrue("Bare SI unit kg/m^3 must remain untouched: $bareUnitEq", bareUnitEq.contains("kg/m^3"))
+        assertTrue("Text-mode unit \\text{kN/m}^2 must remain untouched: $bareUnitEq", bareUnitEq.contains("""\text{kN/m}^2"""))
+
+        assertEquals("SG = 0.90", parsed.finalAnswerLatex)
+        assertEquals("Therefore, the specific gravity of the unknown liquid is 0.90.", parsed.conclusion)
+    }
+
+    @Test
+    fun buildsParsedSolutionFromStructuredWorkedSolutionSteps() {
+        val steps = listOf(
+            com.example.domain.ai.WorkedSolutionStep(
+                stepNumber = 1,
+                title = "Write the formula",
+                explanation = "Density relates mass to volume.",
+                equationsLatex = listOf("""\rho = \frac{m}{V}""")
+            ),
+            com.example.domain.ai.WorkedSolutionStep(
+                stepNumber = 2,
+                title = "Substitute the values",
+                explanation = "Plug in m = 2 kg and V = 0.5 m³.",
+                equationsLatex = listOf("""m = 2\text{ kg}""", """\rho = \frac{2}{0.5}""")
+            )
+        )
+        val parsed = com.example.ui.components.SolutionStepParser.fromStructured(
+            steps = steps,
+            finalAnswer = """\rho = 4\text{ kg/m}^3""",
+            conclusion = "Therefore, the density is 4 kg/m³."
+        )
+
+        assertTrue(parsed.isStructured)
+        assertEquals(2, parsed.steps.size)
+        assertEquals("""\rho = 4\text{ kg/m}^3""", parsed.finalAnswerLatex)
+        assertEquals("Therefore, the density is 4 kg/m³.", parsed.conclusion)
+    }
 }

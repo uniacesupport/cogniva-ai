@@ -699,7 +699,7 @@ private fun FlipFlashcardView(
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
-                    MathFormattedText(
+                    SmartMathContent(
                         text = card.backAnswer,
                         style = MaterialTheme.typography.bodyLarge.copy(
                             lineHeight = 25.sp

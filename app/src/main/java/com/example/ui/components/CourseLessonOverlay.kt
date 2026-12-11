@@ -482,7 +482,7 @@ fun CourseLessonOverlay(
                                     icon = Icons.Outlined.School,
                                     accentColor = MaterialTheme.colorScheme.primary
                                 ) {
-                                    MathFormattedText(
+                                    SmartMathContent(
                                         text = lesson.coreExplanation,
                                         style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 25.sp),
                                         color = MaterialTheme.colorScheme.onSurface
@@ -499,7 +499,7 @@ fun CourseLessonOverlay(
                                         accentColor = ScholarCobalt,
                                         containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
                                     ) {
-                                        MathFormattedText(
+                                        SmartMathContent(
                                             text = lesson.keyFormulasAndUnits,
                                             style = MaterialTheme.typography.bodyMedium.copy(
                                                 fontFamily = StixTwoMathFontFamily,
@@ -519,7 +519,7 @@ fun CourseLessonOverlay(
                                         icon = Icons.Outlined.Rule,
                                         accentColor = MaterialTheme.colorScheme.secondary
                                     ) {
-                                        MathFormattedText(
+                                        SmartMathContent(
                                             text = lesson.applicableConditions,
                                             style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
                                             color = MaterialTheme.colorScheme.onSurface
@@ -583,7 +583,7 @@ fun CourseLessonOverlay(
                                             enter = fadeIn(tween(220)) + expandVertically(tween(260, easing = FastOutSlowInEasing)),
                                             exit = fadeOut(tween(180)) + shrinkVertically(tween(220, easing = FastOutSlowInEasing))
                                         ) {
-                                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                                                 Text(
                                                     text = "Step-by-Step Solution",
@@ -591,11 +591,33 @@ fun CourseLessonOverlay(
                                                     fontWeight = FontWeight.Bold,
                                                     color = StatusVerifiedGreen
                                                 )
-                                                MathFormattedText(
-                                                    text = lesson.workedExampleSolution,
-                                                    style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 23.sp),
-                                                    color = MaterialTheme.colorScheme.onSurface
-                                                )
+                                                val parsedSolution = remember(skill.id, lesson) {
+                                                    if (lesson.workedExampleSteps.isNotEmpty()) {
+                                                        SolutionStepParser.fromStructured(
+                                                            steps = lesson.workedExampleSteps,
+                                                            finalAnswer = lesson.workedExampleFinalAnswer,
+                                                            conclusion = lesson.workedExampleConclusion
+                                                        )
+                                                    } else {
+                                                        SolutionStepParser.parseRaw(lesson.workedExampleSolution)
+                                                    }
+                                                }
+                                                if (parsedSolution.isStructured) {
+                                                    StructuredSolutionView(
+                                                        solution = parsedSolution,
+                                                        style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 23.sp),
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        enableProgressiveReveal = true,
+                                                        resetKey = skill.id,
+                                                        onPracticeExample = { onPracticeSkill(skill.name, course.discipline) }
+                                                    )
+                                                } else {
+                                                    MathFormattedText(
+                                                        text = lesson.workedExampleSolution,
+                                                        style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 23.sp),
+                                                        color = MaterialTheme.colorScheme.onSurface
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -633,7 +655,7 @@ fun CourseLessonOverlay(
                                                     letterSpacing = 0.8.sp
                                                 )
                                             }
-                                            MathFormattedText(
+                                            SmartMathContent(
                                                 text = lesson.commonPitfalls,
                                                 style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
                                                 color = MaterialTheme.colorScheme.onSurface
