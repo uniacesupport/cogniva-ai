@@ -74,6 +74,7 @@ import com.example.ui.screens.ProgressDashboardScreen
 import com.example.ui.screens.StudyWorkspaceScreen
 import com.example.ui.screens.TutoringWorkspaceScreen
 import com.example.ui.components.CourseDetailOverlay
+import com.example.ui.components.CourseLessonOverlay
 import com.example.ui.components.CreateCourseOverlay
 import com.example.ui.theme.CognivaTheme
 import com.example.ui.viewmodel.CognivaViewModel
@@ -697,6 +698,12 @@ fun CognivaAppRoot(
             CourseDetailOverlay(
                 course = detailCourse,
                 onBack = { viewModel.closeCourseFlow() },
+                onContinueLearning = { course ->
+                    viewModel.openContinueLearningLesson(course)
+                },
+                onReadLesson = { unitIdx, skillIdx ->
+                    viewModel.openCourseSkillLesson(detailCourse, unitIdx, skillIdx)
+                },
                 onToggleSkillMastery = { courseId, skillId ->
                     viewModel.toggleCourseSkillMastery(courseId, skillId)
                 },
@@ -729,6 +736,41 @@ fun CognivaAppRoot(
                 },
                 onDeleteCourse = { courseId ->
                     viewModel.deleteCourse(courseId)
+                }
+            )
+        } else if (courseFlowState is CourseGenerationFlowState.LessonReader) {
+            val lessonState = courseFlowState as CourseGenerationFlowState.LessonReader
+            CourseLessonOverlay(
+                state = lessonState,
+                onBack = { viewModel.backFromLessonReader() },
+                onNavigateSkill = { delta -> viewModel.navigateLessonSkill(delta) },
+                onRetryLesson = { viewModel.retryOrRegenerateCourseSkillLesson(forceRegenerate = false) },
+                onRegenerateLesson = { viewModel.retryOrRegenerateCourseSkillLesson(forceRegenerate = true) },
+                onToggleMastery = { courseId, skillId ->
+                    viewModel.toggleCourseSkillMastery(courseId, skillId)
+                },
+                onPracticeSkill = { skillTitle, discipline ->
+                    viewModel.closeCourseFlow()
+                    viewModel.startNewSession(
+                        context = context,
+                        problemText = "Guide me through understanding and applying: $skillTitle (${lessonState.course.courseTitle})",
+                        selectedDiscipline = discipline,
+                        university = userProfile.university.takeIf { it.isNotBlank() },
+                        faculty = userProfile.faculty.takeIf { it.isNotBlank() },
+                        course = lessonState.course.courseTitle,
+                        onCreated = { navigateToTab(CognivaRoutes.TUTOR) }
+                    )
+                },
+                onDrillSkill = { skillTitle, discipline ->
+                    val resolvedKcId = knowledgeComponents.firstOrNull {
+                        it.conceptName.equals(skillTitle, ignoreCase = true)
+                    }?.id
+                    viewModel.closeCourseFlow()
+                    viewModel.startDrill(
+                        drillType = DrillType.ACTIVE_RECALL,
+                        knowledgeComponentId = resolvedKcId,
+                        discipline = discipline
+                    )
                 }
             )
         }

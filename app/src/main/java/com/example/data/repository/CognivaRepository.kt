@@ -1967,4 +1967,74 @@ class CognivaRepository(
     suspend fun toggleCourseSkillMastered(courseId: String, skillId: String): CognivaCourse? {
         return courseRepository?.toggleSkillMastered(courseId, skillId)
     }
+
+    suspend fun generateOrLoadCourseSkillLesson(
+        courseId: String,
+        unitId: String,
+        skillId: String,
+        forceRegenerate: Boolean = false
+    ): Result<CognivaCourse> {
+        val repo = courseRepository
+            ?: return Result.failure(IllegalStateException("Course storage unavailable."))
+        val course = repo.getCourseById(courseId)
+            ?: return Result.failure(IllegalStateException("Course not found."))
+        val unit = course.units.firstOrNull { it.id == unitId }
+            ?: return Result.failure(IllegalStateException("Course unit not found."))
+        val skill = unit.skills.firstOrNull { it.id == skillId }
+            ?: return Result.failure(IllegalStateException("Course skill not found."))
+
+        if (!forceRegenerate && skill.lesson != null) {
+            return Result.success(course)
+        }
+
+        val lessonResult = aiGateway.generateCourseSkillLesson(
+            courseTitle = course.courseTitle,
+            unitTitle = "Unit ${unit.unitNumber}: ${unit.title}",
+            skillName = skill.name,
+            skillDescription = skill.description,
+            formulaSnippet = skill.formulaSnippet,
+            discipline = course.discipline,
+            sourceContext = course.sourceText
+        )
+
+        val lesson = lessonResult.getOrElse { err ->
+            return Result.failure(err)
+        }
+
+        val updatedCourse = repo.saveSkillLesson(
+            courseId = course.id,
+            skillId = skill.id,
+            lesson = lesson
+        ) ?: return Result.failure(IllegalStateException("Failed to persist generated lesson locally."))
+
+        // Enrich matching Knowledge Base entry so Topic Details also show the comprehensive lesson material
+        val existingKc = dao.getAllKnowledgeComponents().firstOrNull { kc ->
+            kc.provenanceType == "COURSE_CURRICULUM" &&
+                kc.course.equals(course.courseTitle, ignoreCase = true) &&
+                kc.conceptName.equals(skill.name, ignoreCase = true)
+        }
+        if (existingKc != null) {
+            val enrichedKc = existingKc.copy(
+                definition = lesson.summaryOverview.ifBlank { existingKc.definition },
+                conceptualExplanation = lesson.coreExplanation,
+                symbolDefinitions = lesson.keyFormulasAndUnits.ifBlank { existingKc.symbolDefinitions },
+                applicableConditions = lesson.applicableConditions.ifBlank { existingKc.applicableConditions },
+                workedExample = "${lesson.workedExampleProblem}\n\n${lesson.workedExampleSolution}".trim(),
+                commonMisconceptions = lesson.commonPitfalls.ifBlank { existingKc.commonMisconceptions },
+                comprehensionCheckQuestion = lesson.quickCheckQuestion.ifBlank { existingKc.comprehensionCheckQuestion }
+            )
+            dao.insertKnowledgeComponent(enrichedKc)
+        }
+
+        dao.insertAuditLog(
+            AuditLogEntity(
+                category = "COURSE_CURRICULUM",
+                eventName = if (forceRegenerate) "Course Lesson Regenerated" else "Course Lesson Generated",
+                verificationStatus = VerificationStatus.VERIFIED.name,
+                detail = "Generated and cached comprehensive lesson for '${skill.name}' in '${course.courseTitle}'."
+            )
+        )
+
+        return Result.success(updatedCourse)
+    }
 }

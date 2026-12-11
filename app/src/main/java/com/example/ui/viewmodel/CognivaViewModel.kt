@@ -141,6 +141,18 @@ sealed class CourseGenerationFlowState {
     data class CourseDetail(
         val course: CognivaCourse
     ) : CourseGenerationFlowState()
+    data class LessonReader(
+        val course: CognivaCourse,
+        val unitIndex: Int,
+        val skillIndex: Int,
+        val isLoadingLesson: Boolean = false,
+        val errorMessage: String? = null
+    ) : CourseGenerationFlowState() {
+        val currentUnit: CourseCurriculumUnit?
+            get() = course.units.getOrNull(unitIndex)
+        val currentSkill: CourseCurriculumSkill?
+            get() = currentUnit?.skills?.getOrNull(skillIndex)
+    }
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -1215,25 +1227,146 @@ class CognivaViewModel(
         }
     }
 
+    private var lessonLoadJob: kotlinx.coroutines.Job? = null
+
     fun openCourseDetail(course: CognivaCourse) {
+        lessonLoadJob?.cancel()
         _courseFlowState.value = CourseGenerationFlowState.CourseDetail(course)
+    }
+
+    fun openContinueLearningLesson(course: CognivaCourse) {
+        for (uIdx in course.units.indices) {
+            val skills = course.units[uIdx].skills
+            val targetIdx = skills.indexOfFirst { it.id !in course.masteredSkillIds }
+            if (targetIdx >= 0) {
+                openCourseSkillLesson(course, uIdx, targetIdx)
+                return
+            }
+        }
+        if (course.units.isNotEmpty() && course.units[0].skills.isNotEmpty()) {
+            openCourseSkillLesson(course, 0, 0)
+        }
+    }
+
+    fun openCourseSkillLesson(
+        course: CognivaCourse,
+        unitIndex: Int,
+        skillIndex: Int,
+        forceRegenerate: Boolean = false
+    ) {
+        val unit = course.units.getOrNull(unitIndex) ?: return
+        val skill = unit.skills.getOrNull(skillIndex) ?: return
+
+        if (!forceRegenerate && skill.lesson != null) {
+            lessonLoadJob?.cancel()
+            _courseFlowState.value = CourseGenerationFlowState.LessonReader(
+                course = course,
+                unitIndex = unitIndex,
+                skillIndex = skillIndex,
+                isLoadingLesson = false,
+                errorMessage = null
+            )
+            return
+        }
+
+        lessonLoadJob?.cancel()
+        _courseFlowState.value = CourseGenerationFlowState.LessonReader(
+            course = course,
+            unitIndex = unitIndex,
+            skillIndex = skillIndex,
+            isLoadingLesson = true,
+            errorMessage = null
+        )
+
+        lessonLoadJob = viewModelScope.launch {
+            val result = repository.generateOrLoadCourseSkillLesson(
+                courseId = course.id,
+                unitId = unit.id,
+                skillId = skill.id,
+                forceRegenerate = forceRegenerate
+            )
+            val current = _courseFlowState.value as? CourseGenerationFlowState.LessonReader ?: return@launch
+            if (current.course.id != course.id ||
+                current.unitIndex != unitIndex ||
+                current.skillIndex != skillIndex
+            ) {
+                return@launch
+            }
+            result.onSuccess { updatedCourse ->
+                _courseFlowState.value = current.copy(
+                    course = updatedCourse,
+                    isLoadingLesson = false,
+                    errorMessage = null
+                )
+            }.onFailure { err ->
+                _courseFlowState.value = current.copy(
+                    isLoadingLesson = false,
+                    errorMessage = err.localizedMessage ?: "Could not load comprehensive lesson."
+                )
+            }
+        }
+    }
+
+    fun retryOrRegenerateCourseSkillLesson(forceRegenerate: Boolean = false) {
+        val current = _courseFlowState.value as? CourseGenerationFlowState.LessonReader ?: return
+        openCourseSkillLesson(
+            course = current.course,
+            unitIndex = current.unitIndex,
+            skillIndex = current.skillIndex,
+            forceRegenerate = forceRegenerate
+        )
+    }
+
+    fun navigateLessonSkill(delta: Int) {
+        val current = _courseFlowState.value as? CourseGenerationFlowState.LessonReader ?: return
+        val flattened = buildList {
+            current.course.units.forEachIndexed { uIdx, unit ->
+                unit.skills.forEachIndexed { sIdx, _ ->
+                    add(uIdx to sIdx)
+                }
+            }
+        }
+        val curFlatIdx = flattened.indexOf(current.unitIndex to current.skillIndex)
+        if (curFlatIdx == -1) return
+        val nextPair = flattened.getOrNull(curFlatIdx + delta) ?: return
+        openCourseSkillLesson(current.course, nextPair.first, nextPair.second)
+    }
+
+    fun backFromLessonReader() {
+        lessonLoadJob?.cancel()
+        val current = _courseFlowState.value as? CourseGenerationFlowState.LessonReader ?: return
+        _courseFlowState.value = CourseGenerationFlowState.CourseDetail(current.course)
     }
 
     fun toggleCourseSkillMastery(courseId: String, skillId: String) {
         viewModelScope.launch {
             val updated = repository.toggleCourseSkillMastered(courseId, skillId)
             val current = _courseFlowState.value
-            if (current is CourseGenerationFlowState.CourseDetail && current.course.id == courseId && updated != null) {
-                _courseFlowState.value = CourseGenerationFlowState.CourseDetail(updated)
+            if (updated != null) {
+                when (current) {
+                    is CourseGenerationFlowState.CourseDetail -> if (current.course.id == courseId) {
+                        _courseFlowState.value = CourseGenerationFlowState.CourseDetail(updated)
+                    }
+                    is CourseGenerationFlowState.LessonReader -> if (current.course.id == courseId) {
+                        _courseFlowState.value = current.copy(course = updated)
+                    }
+                    else -> Unit
+                }
             }
         }
     }
 
     fun deleteCourse(courseId: String) {
+        lessonLoadJob?.cancel()
         viewModelScope.launch {
             repository.deleteCourse(courseId)
             val current = _courseFlowState.value
-            if (current is CourseGenerationFlowState.CourseDetail && current.course.id == courseId) {
+            val matchingCourse = when (current) {
+                is CourseGenerationFlowState.CourseDetail -> current.course.id == courseId
+                is CourseGenerationFlowState.LessonReader -> current.course.id == courseId
+                else -> false
+            }
+            if (matchingCourse) {
                 _courseFlowState.value = CourseGenerationFlowState.Idle
             }
         }

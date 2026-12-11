@@ -290,14 +290,41 @@ interface CognivaAiGateway {
         refinementInstructions: String? = null,
         selectedDiscipline: Discipline? = null
     ): CourseOutlinePlan
+
+    suspend fun generateCourseSkillLesson(
+        courseTitle: String,
+        unitTitle: String,
+        skillName: String,
+        skillDescription: String,
+        formulaSnippet: String?,
+        discipline: Discipline,
+        sourceContext: String
+    ): Result<CourseSkillLesson>
 }
+
+data class CourseSkillLesson(
+    val summaryOverview: String,
+    val coreExplanation: String,
+    val keyFormulasAndUnits: String,
+    val applicableConditions: String,
+    val workedExampleProblem: String,
+    val workedExampleSolution: String,
+    val commonPitfalls: String,
+    val quickCheckQuestion: String,
+    val quickCheckChoices: List<String>,
+    val correctChoiceIndex: Int,
+    val quickCheckExplanation: String,
+    val estimatedReadMinutes: Int = 4,
+    val generatedAt: Long = System.currentTimeMillis()
+)
 
 data class CourseCurriculumSkill(
     val id: String,
     val name: String,
     val description: String = "",
     val formulaSnippet: String? = null,
-    val isSelected: Boolean = true
+    val isSelected: Boolean = true,
+    val lesson: CourseSkillLesson? = null
 )
 
 data class CourseCurriculumUnit(

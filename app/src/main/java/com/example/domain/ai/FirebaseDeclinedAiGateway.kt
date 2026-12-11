@@ -919,4 +919,18 @@ class FirebaseDeclinedAiGateway : CognivaAiGateway {
         aiStatus = VerificationStatus.UNAVAILABLE,
         errorMessage = "Dynamic course curriculum generation requires Firebase AI Logic (declined during setup). Under Cogniva's strict ZeroMock Policy, fake courses or mock syllabi are never fabricated."
     )
+
+    override suspend fun generateCourseSkillLesson(
+        courseTitle: String,
+        unitTitle: String,
+        skillName: String,
+        skillDescription: String,
+        formulaSnippet: String?,
+        discipline: Discipline,
+        sourceContext: String
+    ): Result<CourseSkillLesson> = Result.failure(
+        IllegalStateException(
+            "Comprehensive lesson generation requires live Gemini AI (declined during setup). Under Cogniva's strict ZeroMock Policy, placeholder lessons are never fabricated."
+        )
+    )
 }

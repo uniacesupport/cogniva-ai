@@ -177,4 +177,54 @@ class MathSegmentParserTest {
         )
         assertEquals(false, (segments[1] as MathSegment.DisplayMath).latex.contains("$"))
     }
+
+    @Test
+    fun recoversCorruptedRhoAndNuControlCharsFromSavedSessionText() {
+        val simulatedSavedDbText = "What are the primary fundamental properties used to characterize a fluid in mechanics, " +
+            "and how would you distinguish between mass density (\$\u000Dho\$) and specific weight (\$\u000Au\$)?"
+        // Verify exact CR+ho and LF+u inputs recover cleanly to ρ and ν without leaked $ or italicized "and"
+        val formatted = formatAcademicMathText(simulatedSavedDbText)
+        val plain = formatted.text
+        assertTrue("Expected ρ in '$plain'", plain.contains("(ρ)"))
+        assertTrue("Expected ν in '$plain'", plain.contains("(ν)"))
+        assertEquals("Expected no raw '$' in '$plain'", false, plain.contains("$"))
+
+        val andIndex = plain.indexOf("and specific")
+        assertTrue(andIndex >= 0)
+        assertEquals(
+            "Prose word 'and' must not be italicized",
+            false,
+            formatted.spanStyles.any {
+                it.start < andIndex + 3 && it.end > andIndex &&
+                    it.item.fontStyle == androidx.compose.ui.text.font.FontStyle.Italic
+            }
+        )
+    }
+
+    @Test
+    fun insertsMissingSpaceBetweenInlineMathAndAdjacentProseWordsWhileKeepingSuffixes() {
+        val glued = formatAcademicMathText("How does the formula \$\\gamma = \\rho g\$connect mass density to specific weight?")
+        assertEquals("How does the formula γ = ρ g connect mass density to specific weight?", glued.text)
+
+        val ordinal = formatAcademicMathText("Find the \$n\$th term in \$F_1\$s.")
+        assertEquals("Find the nth term in F1s.", ordinal.text)
+    }
+
+    @Test
+    fun repairsUnescapedLatexBackslashesInRawAiJsonBeforeJsonObjectParsing() {
+        val rawAiJson = """{"promptQuestion":"Distinguish between ($\rho$) and ($\nu$), plus \theta, \frac{a}{b}, \gamma, and \beta.\nUse SI units."}"""
+        val repaired = com.example.domain.ai.repairAiLatexJsonEscapes(rawAiJson)
+
+        assertEquals(
+            """{"promptQuestion":"Distinguish between ($\\rho$) and ($\\nu$), plus \\theta, \\frac{a}{b}, \\gamma, and \\beta.\nUse SI units."}""",
+            repaired
+        )
+
+        // Properly double-escaped JSON remains untouched (not triple/quadruple escaped)
+        val alreadyValidJson = """{"promptQuestion":"($\\rho$) and ($\\nu$)"}"""
+        assertEquals(
+            alreadyValidJson,
+            com.example.domain.ai.repairAiLatexJsonEscapes(alreadyValidJson)
+        )
+    }
 }

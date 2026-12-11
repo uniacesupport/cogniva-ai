@@ -54,6 +54,148 @@ private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
     "deadline exceeded"
 )
 
+private val RAW_JSON_T_LATEX_TAIL = Regex(
+    """^(?:heta|au|anh?|imes|ext(?:rm|bf|sf)?|frac|ilde|riangle|herefore|op|o)(?![a-zA-Z])"""
+)
+private val RAW_JSON_N_LATEX_TAIL_MATH = Regex(
+    """^(?:u|abla|eq|e|otin|ot|eg|atural|less|gtr|parallel)(?![a-zA-Z])"""
+)
+private val RAW_JSON_N_LATEX_TAIL_PROSE = Regex(
+    """^(?:u|abla|eq|otin|less|gtr|parallel)(?![a-zA-Z])"""
+)
+
+/**
+ * Escapes single-backslash LaTeX commands inside Gemini JSON string literals (such as `\rho`, `\nu`,
+ * `\theta`, `\frac`, `\beta`, `\gamma`, `\vec`) before [JSONObject] parses them so `\r`/`\n`/`\t`/`\f`/`\b`
+ * are not silently converted into ASCII control characters or invalid JSON escapes.
+ */
+internal fun repairAiLatexJsonEscapes(rawJson: String): String {
+    var source = rawJson.trim()
+    if (source.startsWith("```")) {
+        val firstNewline = source.indexOf('\n')
+        if (firstNewline != -1) {
+            source = source.substring(firstNewline + 1)
+        }
+        if (source.endsWith("```")) {
+            source = source.dropLast(3)
+        }
+        source = source.trim()
+    }
+    if (!source.contains('\\')) return source
+
+    val len = source.length
+    val out = StringBuilder(len + 32)
+    var inString = false
+    var inDollarMath = false
+    var i = 0
+
+    while (i < len) {
+        val ch = source[i]
+        if (!inString) {
+            out.append(ch)
+            if (ch == '"') {
+                inString = true
+                inDollarMath = false
+            }
+            i++
+            continue
+        }
+
+        if (ch == '"') {
+            out.append('"')
+            inString = false
+            inDollarMath = false
+            i++
+            continue
+        }
+
+        if (source.startsWith("$$", i)) {
+            inDollarMath = !inDollarMath
+            out.append("$$")
+            i += 2
+            continue
+        }
+
+        if (ch == '$') {
+            inDollarMath = !inDollarMath
+            out.append('$')
+            i++
+            continue
+        }
+
+        if (ch == '\\') {
+            val esc = source.getOrNull(i + 1)
+            when (esc) {
+                null -> {
+                    out.append('\\')
+                    i++
+                }
+                '\\', '"', '/' -> {
+                    out.append('\\').append(esc)
+                    i += 2
+                }
+                'u' -> {
+                    val hasFourHex = i + 5 < len && (2..5).all { offset ->
+                        val h = source[i + offset]
+                        h in '0'..'9' || h in 'a'..'f' || h in 'A'..'F'
+                    }
+                    if (hasFourHex) {
+                        out.append(source, i, i + 6)
+                        i += 6
+                    } else {
+                        out.append("\\\\")
+                        i++
+                    }
+                }
+                'r', 'f', 'b' -> {
+                    val next = source.getOrNull(i + 2)
+                    if (next != null && (next in 'A'..'Z' || next in 'a'..'z')) {
+                        out.append("\\\\")
+                        i++
+                    } else {
+                        out.append('\\').append(esc)
+                        i += 2
+                    }
+                }
+                't' -> {
+                    val tail = source.substring((i + 2).coerceAtMost(len))
+                    if (RAW_JSON_T_LATEX_TAIL.containsMatchIn(tail)) {
+                        out.append("\\\\")
+                        i++
+                    } else {
+                        out.append("\\t")
+                        i += 2
+                    }
+                }
+                'n' -> {
+                    val tail = source.substring((i + 2).coerceAtMost(len))
+                    val regex = if (inDollarMath) RAW_JSON_N_LATEX_TAIL_MATH else RAW_JSON_N_LATEX_TAIL_PROSE
+                    if (regex.containsMatchIn(tail)) {
+                        out.append("\\\\")
+                        i++
+                    } else {
+                        out.append("\\n")
+                        i += 2
+                    }
+                }
+                else -> {
+                    // Invalid JSON escape such as \gamma, \sigma, \vec, \sqrt, \(, \)
+                    out.append("\\\\")
+                    i++
+                }
+            }
+            continue
+        }
+
+        out.append(ch)
+        i++
+    }
+    return out.toString()
+}
+
+private fun parseAiJsonObject(rawJson: String): JSONObject =
+    JSONObject(repairAiLatexJsonEscapes(rawJson))
+
 /**
  * Live Gemini gateway powered by Firebase AI Logic + App Check.
  * Never fabricates results on AI failures: surfaces errors transparently via
@@ -279,6 +421,25 @@ class FirebaseAiGateway : CognivaAiGateway {
         )
     )
 
+    private val skillLessonSchema = Schema.obj(
+        properties = mapOf(
+            "summaryOverview" to Schema.string(description = "Crisp 1-2 sentence overview framing what the learner will understand by the end of this lesson"),
+            "coreExplanation" to Schema.string(description = "Comprehensive multi-paragraph textbook-style explanation covering physical/conceptual intuition, derivations/principles, and real-world meaning. Use standard LaTeX ($...$ inline, $$...$$ block) with properly escaped backslashes."),
+            "keyFormulasAndUnits" to Schema.string(description = "Each governing equation formatted in LaTeX followed by a clear symbol-by-symbol breakdown and SI units."),
+            "applicableConditions" to Schema.string(description = "Key assumptions, boundary conditions, and when this principle holds vs breaks down."),
+            "workedExampleProblem" to Schema.string(description = "Concrete, realistic university-level worked example problem statement using clear values and units."),
+            "workedExampleSolution" to Schema.string(description = "Clear step-by-step worked solution from givens to final verified numerical/symbolic answer with units."),
+            "commonPitfalls" to Schema.string(description = "2-3 common student mistakes, unit traps, or exam pitfalls and how to avoid them."),
+            "quickCheckQuestion" to Schema.string(description = "One focused conceptual check question testing real understanding of this lesson."),
+            "quickCheckChoices" to Schema.array(
+                items = Schema.string(description = "Concise answer option"),
+                description = "Exactly 4 distinct multiple-choice options"
+            ),
+            "correctChoiceIndex" to Schema.integer(description = "0-based index (0 to 3) of the single correct option in quickCheckChoices"),
+            "quickCheckExplanation" to Schema.string(description = "1-2 sentence explanation of why the correct option holds and why common distractors fail.")
+        )
+    )
+
     private fun createStructuredModel(
         modelName: String,
         level: ThinkingLevel,
@@ -334,6 +495,9 @@ class FirebaseAiGateway : CognivaAiGateway {
 
     private val primaryCourseOutlineModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, courseOutlineSchema, maxTokens = 8192) }
     private val fallbackCourseOutlineModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, courseOutlineSchema, maxTokens = 8192) }
+
+    private val primarySkillLessonModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, skillLessonSchema, maxTokens = 8192) }
+    private val fallbackSkillLessonModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, skillLessonSchema, maxTokens = 8192) }
 
     private fun isTransientAiFailure(e: Exception): Boolean {
         if (e is RequestTimeoutException || e is QuotaExceededException) return true
@@ -416,7 +580,7 @@ class FirebaseAiGateway : CognivaAiGateway {
             val rawJson = runWithFallback(primaryOcrModel, fallbackOcrModel) { model ->
                 streamJson(model, prompt)
             }
-            val json = JSONObject(rawJson)
+            val json = parseAiJsonObject(rawJson)
             val isReadable = json.optBoolean("isReadable", false)
             val extracted = json.optString("extractedText", "").trim()
             val detectedAttempt = json.optString("studentAttemptText", "").trim()
@@ -495,7 +659,7 @@ class FirebaseAiGateway : CognivaAiGateway {
             val rawJson = runWithFallback(primaryPlanModel, fallbackPlanModel) { model ->
                 streamJson(model, prompt)
             }
-            val json = JSONObject(rawJson)
+            val json = parseAiJsonObject(rawJson)
             val stepsArr = json.getJSONArray("steps")
             val steps = (0 until stepsArr.length()).map { idx ->
                 val obj = stepsArr.getJSONObject(idx)
@@ -619,7 +783,7 @@ class FirebaseAiGateway : CognivaAiGateway {
             val rawJson = runWithFallback(primaryCheckWorkModel, fallbackCheckWorkModel) { model ->
                 streamJson(model, prompt)
             }
-            val json = JSONObject(rawJson)
+            val json = parseAiJsonObject(rawJson)
             val stepsArr = json.getJSONArray("steps")
             val steps = (0 until stepsArr.length()).map { idx ->
                 val obj = stepsArr.getJSONObject(idx)
@@ -755,7 +919,7 @@ class FirebaseAiGateway : CognivaAiGateway {
             val rawJson = runWithFallback(primarySimilarModel, fallbackSimilarModel) { model ->
                 streamJson(model, prompt)
             }
-            val json = JSONObject(rawJson)
+            val json = parseAiJsonObject(rawJson)
             val generatedText = json.optString("problemText", "").trim()
             if (generatedText.isBlank()) {
                 return SimilarProblemResult(
@@ -844,7 +1008,7 @@ class FirebaseAiGateway : CognivaAiGateway {
             val rawJson = runWithFallback(primaryDrillModel, fallbackDrillModel) { model ->
                 streamJson(model, prompt)
             }
-            val json = JSONObject(rawJson)
+            val json = parseAiJsonObject(rawJson)
             val title = json.optString("title", "${drillType.label} · $concept")
             val scenario = json.optString("scenarioSnippet", "")
             val questionPrompt = json.optString("questionPrompt", "Analyze the reasoning above:")
@@ -973,7 +1137,7 @@ class FirebaseAiGateway : CognivaAiGateway {
             val rawJson = runWithFallback(primaryDrillEvalModel, fallbackDrillEvalModel) { model ->
                 streamJson(model, prompt)
             }
-            val json = JSONObject(rawJson)
+            val json = parseAiJsonObject(rawJson)
             val isCorrect = json.optBoolean("isCorrect", selectedOpt?.isCorrect ?: false)
             val feedback = json.optString("feedbackText", "")
             val diag = json.optString("diagnosedMisconception", "").takeIf { it.isNotBlank() }
@@ -1052,7 +1216,7 @@ class FirebaseAiGateway : CognivaAiGateway {
             val rawJson = runWithFallback(primaryEvalModel, fallbackEvalModel) { model ->
                 streamJson(model, prompt)
             }
-            val json = JSONObject(rawJson)
+            val json = parseAiJsonObject(rawJson)
             val clsName = json.optString("classification", "UNCLEAR")
             val classification = ResponseClassification.entries.firstOrNull { it.name == clsName }
                 ?: ResponseClassification.UNCLEAR
@@ -1113,7 +1277,7 @@ class FirebaseAiGateway : CognivaAiGateway {
             val rawJson = runWithFallback(primaryClarifyModel, fallbackClarifyModel) { model ->
                 streamJson(model, prompt)
             }
-            val json = JSONObject(rawJson)
+            val json = parseAiJsonObject(rawJson)
             val explanation = buildString {
                 if (matchedKnowledge != null) {
                     append("[Grounded in Verified Knowledge Base · ${matchedKnowledge.conceptName}]\n")
@@ -1192,7 +1356,7 @@ class FirebaseAiGateway : CognivaAiGateway {
             val rawJson = runWithFallback(primaryCheckEvalModel, fallbackCheckEvalModel) { model ->
                 streamJson(model, prompt)
             }
-            val json = JSONObject(rawJson)
+            val json = parseAiJsonObject(rawJson)
             ClarificationEvaluation(
                 passed = json.optBoolean("passed", false),
                 feedbackText = json.getString("feedbackText"),
@@ -1238,7 +1402,7 @@ class FirebaseAiGateway : CognivaAiGateway {
             val rawJson = runWithFallback(primaryIndepPromptModel, fallbackIndepPromptModel) { model ->
                 streamJson(model, prompt)
             }
-            val json = JSONObject(rawJson)
+            val json = parseAiJsonObject(rawJson)
             IndependentPromptResult(
                 promptText = json.getString("verificationPrompt"),
                 verificationStatus = if (matchedKnowledge != null) VerificationStatus.VERIFIED else VerificationStatus.PARTIALLY_VERIFIED,
@@ -1290,7 +1454,7 @@ class FirebaseAiGateway : CognivaAiGateway {
             val rawJson = runWithFallback(primaryCheckEvalModel, fallbackCheckEvalModel) { model ->
                 streamJson(model, prompt)
             }
-            val json = JSONObject(rawJson)
+            val json = parseAiJsonObject(rawJson)
             IndependentCheckEvaluation(
                 passed = json.optBoolean("passed", false),
                 feedbackText = json.getString("feedbackText"),
@@ -1347,7 +1511,7 @@ class FirebaseAiGateway : CognivaAiGateway {
             val rawJson = runWithFallback(primaryChoicesModel, fallbackChoicesModel) { model ->
                 streamJson(model, prompt)
             }
-            val json = JSONObject(rawJson)
+            val json = parseAiJsonObject(rawJson)
             val arr = json.getJSONArray("choices")
             val options = (0 until arr.length()).mapNotNull { idx ->
                 val label = arr.getJSONObject(idx).optString("label", "").trim()
@@ -1455,7 +1619,7 @@ class FirebaseAiGateway : CognivaAiGateway {
             val rawJson = runWithFallback(primaryKnowledgeModel, fallbackKnowledgeModel) { model ->
                 streamJson(model, prompt)
             }
-            val json = JSONObject(rawJson)
+            val json = parseAiJsonObject(rawJson)
             val discStr = json.optString("discipline", fallbackDiscipline.label)
             val resolvedDiscipline = Discipline.entries.firstOrNull {
                 discStr.contains(it.label, ignoreCase = true) ||
@@ -1589,7 +1753,7 @@ class FirebaseAiGateway : CognivaAiGateway {
         }
 
         try {
-            val json = JSONObject(text)
+            val json = parseAiJsonObject(text)
             val title = json.optString("courseTitle", sourceText.take(80)).ifBlank { sourceText.take(80) }
             val discStr = json.optString("discipline", selectedDiscipline?.name ?: "ENGINEERING")
             val disc = Discipline.entries.firstOrNull { it.name.equals(discStr, ignoreCase = true) }
@@ -1666,6 +1830,112 @@ class FirebaseAiGateway : CognivaAiGateway {
                 units = emptyList(),
                 aiStatus = VerificationStatus.FAILED,
                 errorMessage = e.localizedMessage ?: "Failed to parse course outline JSON."
+            )
+        }
+    }
+
+    override suspend fun generateCourseSkillLesson(
+        courseTitle: String,
+        unitTitle: String,
+        skillName: String,
+        skillDescription: String,
+        formulaSnippet: String?,
+        discipline: Discipline,
+        sourceContext: String
+    ): Result<CourseSkillLesson> = withContext(Dispatchers.IO) {
+        val prompt = content {
+            text(
+                """
+                You are an authoritative, engaging university lecturer writing a comprehensive textbook lesson module in ${discipline.label}.
+                Course: $courseTitle
+                Unit: $unitTitle
+                Target Skill: $skillName
+                Skill Brief: ${skillDescription.ifBlank { skillName }}
+                Governing Formula (if applicable): ${formulaSnippet?.takeIf { it.isNotBlank() } ?: "None specified"}
+                ${if (sourceContext.isNotBlank()) "Course Background Context:\n${sourceContext.take(1500)}\n" else ""}
+
+                PEDAGOGICAL & FORMATTING RULES:
+                1. Teach from first principles BEFORE expecting the student to practice: build clear intuition, explain physical/mathematical meaning, define every variable and SI unit, show a complete worked example, and warn about common pitfalls.
+                2. Write clearly using short, readable paragraphs and bullet lines (no walls of unbroken text).
+                3. Format all math cleanly in LaTeX using double-escaped backslashes inside JSON:
+                   - Keep simple inline symbols in single dollars: ${'$'}\\rho${'$'}, ${'$'}\\gamma = \\rho g${'$'}, ${'$'}V = IR${'$'}.
+                   - Place major equations, fractions (\\frac), integrals (\\int), or multi-step derivations on their own line inside $$...$$ display blocks.
+                4. Keep all worked example numbers, units, and quick-check answers 100% mathematically sound and internally consistent.
+                5. Never leave placeholders or "see textbook". Provide the complete self-contained lesson.
+                """.trimIndent()
+            )
+        }
+
+        try {
+            val rawJson = runWithFallback(primarySkillLessonModel, fallbackSkillLessonModel) { model ->
+                streamJson(model, prompt)
+            }
+            val json = parseAiJsonObject(rawJson)
+            val summaryOverview = json.optString("summaryOverview", "").trim()
+            val coreExplanation = json.optString("coreExplanation", "").trim()
+            val keyFormulasAndUnits = json.optString("keyFormulasAndUnits", "").trim()
+            val applicableConditions = json.optString("applicableConditions", "").trim()
+            val workedExampleProblem = json.optString("workedExampleProblem", "").trim()
+            val workedExampleSolution = json.optString("workedExampleSolution", "").trim()
+            val commonPitfalls = json.optString("commonPitfalls", "").trim()
+            val quickCheckQuestion = json.optString("quickCheckQuestion", "").trim()
+            val quickCheckExplanation = json.optString("quickCheckExplanation", "").trim()
+
+            val choicesArr = json.optJSONArray("quickCheckChoices") ?: JSONArray()
+            val choices = (0 until choicesArr.length())
+                .map { idx -> choicesArr.optString(idx, "").trim() }
+                .filter { it.isNotEmpty() }
+
+            if (coreExplanation.isBlank() || workedExampleSolution.isBlank()) {
+                return@withContext Result.failure(
+                    IllegalStateException("Gemini returned an incomplete lesson for \"$skillName\". Please retry.")
+                )
+            }
+
+            val wordCount = listOf(
+                summaryOverview,
+                coreExplanation,
+                keyFormulasAndUnits,
+                applicableConditions,
+                workedExampleProblem,
+                workedExampleSolution,
+                commonPitfalls
+            ).sumOf { it.split(Regex("""\s+""")).count { w -> w.isNotBlank() } }
+            val readMinutes = ((wordCount + 149) / 150).coerceIn(2, 10)
+            val safeCorrectIndex = if (choices.isNotEmpty()) {
+                json.optInt("correctChoiceIndex", 0).coerceIn(0, choices.lastIndex)
+            } else {
+                0
+            }
+
+            Result.success(
+                CourseSkillLesson(
+                    summaryOverview = summaryOverview.ifBlank { skillDescription.ifBlank { skillName } },
+                    coreExplanation = coreExplanation,
+                    keyFormulasAndUnits = keyFormulasAndUnits.ifBlank {
+                        formulaSnippet?.let { "Key Equation:\n\n$$$it$$" } ?: "Focus on definitions and SI unit consistency."
+                    },
+                    applicableConditions = applicableConditions.ifBlank { "Applies across standard ${courseTitle} assumptions." },
+                    workedExampleProblem = workedExampleProblem.ifBlank { "Apply $skillName to a representative problem." },
+                    workedExampleSolution = workedExampleSolution,
+                    commonPitfalls = commonPitfalls.ifBlank { "Watch unit conversions and sign conventions carefully." },
+                    quickCheckQuestion = quickCheckQuestion,
+                    quickCheckChoices = choices,
+                    correctChoiceIndex = safeCorrectIndex,
+                    quickCheckExplanation = quickCheckExplanation,
+                    estimatedReadMinutes = readMinutes,
+                    generatedAt = System.currentTimeMillis()
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Skill lesson generation failed for $skillName", e)
+            Result.failure(
+                IllegalStateException(
+                    e.localizedMessage ?: "Live lesson generation failed. Under ZeroMock policy, mock lessons are not fabricated.",
+                    e
+                )
             )
         }
     }

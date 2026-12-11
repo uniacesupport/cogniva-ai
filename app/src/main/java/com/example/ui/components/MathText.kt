@@ -179,6 +179,8 @@ private data class InlineRun(
     val isBold: Boolean
 )
 
+private val MATH_TRAILING_SUFFIXES = setOf("s", "es", "st", "nd", "rd", "th")
+
 /**
  * Formats academic prose and inline mathematical notation (subscripts like F_1, superscripts like x^2 or 120°,
  * inline LaTeX runs in unified STIX typography, Greek parameters, chemistry notation, differentials, and
@@ -187,7 +189,8 @@ private data class InlineRun(
 fun formatAcademicMathText(raw: String): AnnotatedString {
     if (raw.isEmpty()) return AnnotatedString("")
 
-    val runs = splitInlineRuns(raw)
+    val repaired = repairBrokenLatexControlChars(raw)
+    val runs = splitInlineRuns(repaired)
     return buildAnnotatedString {
         for (run in runs) {
             if (run.text.isEmpty()) continue
@@ -203,6 +206,15 @@ fun formatAcademicMathText(raw: String): AnnotatedString {
     }
 }
 
+private fun needsSpaceAfterMath(raw: String, nextIndex: Int): Boolean {
+    val first = raw.getOrNull(nextIndex) ?: return false
+    if (!first.isLetter()) return false
+    var end = nextIndex
+    while (end < raw.length && raw[end].isLetter()) end++
+    val word = raw.substring(nextIndex, end)
+    return word.length >= 2 && word.lowercase() !in MATH_TRAILING_SUFFIXES
+}
+
 private fun splitInlineRuns(raw: String): List<InlineRun> {
     val runs = mutableListOf<InlineRun>()
     val proseBuf = StringBuilder()
@@ -214,6 +226,14 @@ private fun splitInlineRuns(raw: String): List<InlineRun> {
         if (proseBuf.isNotEmpty()) {
             runs.add(InlineRun(proseBuf.toString(), isMath = false, isBold = inBold))
             proseBuf.clear()
+        }
+    }
+
+    fun maybeAddSpaceBeforeMath(mathInner: String) {
+        if (!mathInner.startsWith("_") && !mathInner.startsWith("^") &&
+            proseBuf.length >= 2 && proseBuf.last().isLetter() && proseBuf[proseBuf.length - 2].isLetter()
+        ) {
+            proseBuf.append(' ')
         }
     }
 
@@ -241,36 +261,48 @@ private fun splitInlineRuns(raw: String): List<InlineRun> {
         if (raw.startsWith("$$", i)) {
             val close = raw.indexOf("$$", i + 2)
             if (close > i + 2) {
+                val inner = raw.substring(i + 2, close)
+                maybeAddSpaceBeforeMath(inner)
                 flushProse()
-                runs.add(InlineRun(raw.substring(i + 2, close), isMath = true, isBold = inBold))
+                runs.add(InlineRun(inner, isMath = true, isBold = inBold))
                 i = close + 2
+                if (needsSpaceAfterMath(raw, i)) proseBuf.append(' ')
                 continue
             }
         }
         if (raw.startsWith("\\[", i)) {
             val close = raw.indexOf("\\]", i + 2)
             if (close > i + 2) {
+                val inner = raw.substring(i + 2, close)
+                maybeAddSpaceBeforeMath(inner)
                 flushProse()
-                runs.add(InlineRun(raw.substring(i + 2, close), isMath = true, isBold = inBold))
+                runs.add(InlineRun(inner, isMath = true, isBold = inBold))
                 i = close + 2
+                if (needsSpaceAfterMath(raw, i)) proseBuf.append(' ')
                 continue
             }
         }
         if (raw.startsWith("\\(", i)) {
             val close = raw.indexOf("\\)", i + 2)
             if (close > i + 2) {
+                val inner = raw.substring(i + 2, close)
+                maybeAddSpaceBeforeMath(inner)
                 flushProse()
-                runs.add(InlineRun(raw.substring(i + 2, close), isMath = true, isBold = inBold))
+                runs.add(InlineRun(inner, isMath = true, isBold = inBold))
                 i = close + 2
+                if (needsSpaceAfterMath(raw, i)) proseBuf.append(' ')
                 continue
             }
         }
         if (raw[i] == '$' && (i == 0 || raw[i - 1] != '\\') && !isCurrencyToken(raw, i)) {
             val close = findClosingDollar(raw, i + 1)
             if (close > i + 1) {
+                val inner = raw.substring(i + 1, close)
+                maybeAddSpaceBeforeMath(inner)
                 flushProse()
-                runs.add(InlineRun(raw.substring(i + 1, close), isMath = true, isBold = inBold))
+                runs.add(InlineRun(inner, isMath = true, isBold = inBold))
                 i = close + 1
+                if (needsSpaceAfterMath(raw, i)) proseBuf.append(' ')
                 continue
             }
         }

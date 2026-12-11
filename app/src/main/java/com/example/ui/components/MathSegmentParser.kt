@@ -13,6 +13,101 @@ private val DISPLAY_BLOCK_REGEX = Regex(
     """\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]"""
 )
 
+private val BROKEN_TAB_LATEX_REGEX = Regex(
+    """\t(?=(?:heta|au|anh?|imes|ext(?:rm|bf|sf)?|frac|ilde|riangle|herefore|op|o)(?![a-zA-Z]))"""
+)
+
+private val BROKEN_NEWLINE_MATH_TAIL_REGEX = Regex(
+    """^(?:u|abla|eq|e|otin|ot|eg|atural|less|gtr|parallel)(?![a-zA-Z])"""
+)
+
+/**
+ * Recovers LaTeX commands whose leading backslash was decoded as a control character
+ * (e.g., `\rho` -> CR+`ho`, `\nu` -> LF+`u`, `\theta` -> TAB+`heta`, `\frac` -> FF+`rac`, `\beta` -> BS+`eta`).
+ */
+internal fun repairBrokenLatexControlChars(raw: String): String {
+    if (raw.isEmpty()) return raw
+    val hasControlChar = raw.any { it == '\r' || it == '\n' || it == '\t' || it == '\u000C' || it == '\u0008' }
+    if (!hasControlChar) return raw
+
+    // Pass 1: Normalize CRLF, then recover unambiguous control-char LaTeX prefixes (\r, \f, \b, \t)
+    var pass1 = raw.replace("\r\n", "\n")
+    if (pass1.contains('\r')) {
+        pass1 = Regex("""\r(?=[a-zA-Z])""").replace(pass1, """\\r""")
+        pass1 = pass1.replace('\r', '\n')
+    }
+    if (pass1.contains('\u000C')) {
+        pass1 = Regex("""\u000C(?=[a-zA-Z])""").replace(pass1, """\\f""")
+    }
+    if (pass1.contains('\u0008')) {
+        pass1 = Regex("""\u0008(?=[a-zA-Z])""").replace(pass1, """\\b""")
+    }
+    if (pass1.contains('\t')) {
+        pass1 = BROKEN_TAB_LATEX_REGEX.replace(pass1, """\\t""")
+    }
+
+    if (!pass1.contains('\n')) return pass1
+
+    // Pass 2: Recover '\n' inside unclosed math spans (e.g. "$\nu$" decoded as "$" + LF + "u$")
+    val out = StringBuilder(pass1.length + 8)
+    var inInlineDollar = false
+    var inDisplayBlock = false
+    var i = 0
+    val len = pass1.length
+    while (i < len) {
+        val ch = pass1[i]
+        if (pass1.startsWith("$$", i)) {
+            inDisplayBlock = !inDisplayBlock
+            out.append("$$")
+            i += 2
+            continue
+        }
+        if (pass1.startsWith("\\[", i) || pass1.startsWith("\\(", i)) {
+            inDisplayBlock = true
+            out.append(pass1[i]).append(pass1[i + 1])
+            i += 2
+            continue
+        }
+        if (pass1.startsWith("\\]", i) || pass1.startsWith("\\)", i)) {
+            inDisplayBlock = false
+            out.append(pass1[i]).append(pass1[i + 1])
+            i += 2
+            continue
+        }
+        if (ch == '$' && (i == 0 || pass1[i - 1] != '\\')) {
+            if (!inInlineDollar) {
+                val nextCh = pass1.getOrNull(i + 1)
+                val isCorruptedDollarNewline = nextCh == '\n' &&
+                    BROKEN_NEWLINE_MATH_TAIL_REGEX.containsMatchIn(pass1.substring((i + 2).coerceAtMost(len)))
+                if (isCorruptedDollarNewline || !isCurrencyToken(pass1, i)) {
+                    inInlineDollar = true
+                }
+            } else {
+                inInlineDollar = false
+            }
+            out.append(ch)
+            i++
+            continue
+        }
+        if (ch == '\n') {
+            val tail = pass1.substring((i + 1).coerceAtMost(len))
+            val matchesLatexTail = BROKEN_NEWLINE_MATH_TAIL_REGEX.containsMatchIn(tail)
+            val hasClosingDollarOnNextLine = inInlineDollar && findClosingDollar(pass1, i + 1) != -1
+            if (matchesLatexTail && (hasClosingDollarOnNextLine || inDisplayBlock)) {
+                out.append("""\n""")
+            } else {
+                inInlineDollar = false
+                out.append('\n')
+            }
+            i++
+            continue
+        }
+        out.append(ch)
+        i++
+    }
+    return out.toString()
+}
+
 /**
  * Returns true when [raw] contains structural or display LaTeX that should be routed
  * dynamically to the offline KaTeX renderer.
@@ -27,13 +122,14 @@ fun hasDisplayMath(raw: String): Boolean =
  */
 fun splitMathSegments(raw: String): List<MathSegment> {
     if (raw.isBlank()) return emptyList()
+    val source = repairBrokenLatexControlChars(raw)
 
     val rawSegments = mutableListOf<MathSegment>()
     var cursor = 0
 
-    for (match in DISPLAY_BLOCK_REGEX.findAll(raw)) {
+    for (match in DISPLAY_BLOCK_REGEX.findAll(source)) {
         if (match.range.first > cursor) {
-            appendLineAwareProse(raw.substring(cursor, match.range.first), rawSegments)
+            appendLineAwareProse(source.substring(cursor, match.range.first), rawSegments)
         }
         val latex = (match.groupValues[1].ifBlank { match.groupValues[2] }).trim()
         if (latex.isNotEmpty()) {
@@ -42,8 +138,8 @@ fun splitMathSegments(raw: String): List<MathSegment> {
         cursor = match.range.last + 1
     }
 
-    if (cursor < raw.length) {
-        appendLineAwareProse(raw.substring(cursor), rawSegments)
+    if (cursor < source.length) {
+        appendLineAwareProse(source.substring(cursor), rawSegments)
     }
 
     // Merge consecutive prose chunks cleanly

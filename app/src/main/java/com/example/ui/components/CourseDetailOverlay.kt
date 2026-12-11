@@ -24,9 +24,12 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.outlined.CheckCircleOutline
+import androidx.compose.material.icons.outlined.MenuBook
+import androidx.compose.material.icons.outlined.OfflinePin
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Quiz
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -61,6 +64,8 @@ import com.example.ui.theme.StixTwoMathFontFamily
 fun CourseDetailOverlay(
     course: CognivaCourse,
     onBack: () -> Unit,
+    onContinueLearning: (CognivaCourse) -> Unit,
+    onReadLesson: (unitIndex: Int, skillIndex: Int) -> Unit,
     onToggleSkillMastery: (courseId: String, skillId: String) -> Unit,
     onPracticeSkill: (skillTitle: String, discipline: Discipline) -> Unit,
     onDrillSkill: (skillTitle: String, kcId: String?, discipline: Discipline) -> Unit,
@@ -212,11 +217,35 @@ fun CourseDetailOverlay(
                                 trackColor = MaterialTheme.colorScheme.surfaceVariant
                             )
 
+                            val cachedLessonsCount = course.units.sumOf { unit -> unit.skills.count { it.lesson != null } }
                             Text(
-                                text = "$masteredSkillsCount of $totalSkillsCount bite-sized skills mastered across ${course.units.size} units.",
+                                text = "$masteredSkillsCount of $totalSkillsCount bite-sized skills mastered across ${course.units.size} units" +
+                                    if (cachedLessonsCount > 0) " · $cachedLessonsCount lessons saved offline." else ".",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
+
+                            Button(
+                                onClick = { onContinueLearning(course) },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("continue_learning_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.MenuBook,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = if (masteredSkillsCount == 0 && cachedLessonsCount == 0) {
+                                        "Start Reading Lesson 1"
+                                    } else {
+                                        "Continue Reading & Learning"
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -277,10 +306,12 @@ fun CourseDetailOverlay(
 
                             // Unit Skills
                             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                unit.skills.forEachIndexed { _, skill ->
+                                unit.skills.forEachIndexed { sIdx, skill ->
                                     val isMastered = skill.id in course.masteredSkillIds
+                                    val hasCachedLesson = skill.lesson != null
 
                                     Card(
+                                        onClick = { onReadLesson(uIdx, sIdx) },
                                         shape = RoundedCornerShape(14.dp),
                                         colors = CardDefaults.cardColors(
                                             containerColor = if (isMastered) {
@@ -293,7 +324,9 @@ fun CourseDetailOverlay(
                                             1.dp,
                                             if (isMastered) StatusVerifiedGreen.copy(alpha = 0.4f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
                                         ),
-                                        modifier = Modifier.fillMaxWidth()
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("course_skill_card_${skill.id}")
                                     ) {
                                         Column(
                                             modifier = Modifier.padding(14.dp),
@@ -321,13 +354,44 @@ fun CourseDetailOverlay(
                                                     modifier = Modifier.weight(1f),
                                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                                 ) {
-                                                    MathFormattedText(
-                                                        text = skill.name,
-                                                        style = MaterialTheme.typography.bodyMedium.copy(
-                                                            fontWeight = FontWeight.Bold
-                                                        ),
-                                                        color = MaterialTheme.colorScheme.onSurface
-                                                    )
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        MathFormattedText(
+                                                            text = skill.name,
+                                                            style = MaterialTheme.typography.bodyMedium.copy(
+                                                                fontWeight = FontWeight.Bold
+                                                            ),
+                                                            color = MaterialTheme.colorScheme.onSurface,
+                                                            modifier = Modifier.weight(1f)
+                                                        )
+                                                        if (hasCachedLesson) {
+                                                            Surface(
+                                                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                                                                shape = RoundedCornerShape(6.dp)
+                                                            ) {
+                                                                Row(
+                                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                                    verticalAlignment = Alignment.CenterVertically,
+                                                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                                ) {
+                                                                    Icon(
+                                                                        imageVector = Icons.Outlined.OfflinePin,
+                                                                        contentDescription = "Saved offline",
+                                                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                                        modifier = Modifier.size(12.dp)
+                                                                    )
+                                                                    Text(
+                                                                        text = "${skill.lesson?.estimatedReadMinutes ?: 4}m",
+                                                                        style = MaterialTheme.typography.labelSmall,
+                                                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
+                                                    }
                                                     if (skill.description.isNotBlank()) {
                                                         MathFormattedText(
                                                             text = skill.description,
@@ -375,12 +439,29 @@ fun CourseDetailOverlay(
                                                 }
                                             }
 
-                                            // Action Buttons for this skill
+                                            // Action Buttons: Read Lesson + Practice + Recall Drill
                                             FlowRow(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                                             ) {
+                                                Button(
+                                                    onClick = { onReadLesson(uIdx, sIdx) },
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    modifier = Modifier.testTag("read_lesson_${skill.id}")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Outlined.MenuBook,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text(
+                                                        text = if (hasCachedLesson) "Read Lesson" else "Learn",
+                                                        style = MaterialTheme.typography.labelSmall
+                                                    )
+                                                }
+
                                                 FilledTonalButton(
                                                     onClick = {
                                                         onPracticeSkill(skill.name, course.discipline)

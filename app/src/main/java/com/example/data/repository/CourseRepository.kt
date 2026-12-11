@@ -5,6 +5,7 @@ import android.util.Log
 import com.example.domain.ai.CognivaCourse
 import com.example.domain.ai.CourseCurriculumSkill
 import com.example.domain.ai.CourseCurriculumUnit
+import com.example.domain.ai.CourseSkillLesson
 import com.example.domain.model.Discipline
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -123,6 +124,42 @@ class CourseRepository(
         }
     }
 
+    suspend fun saveSkillLesson(
+        courseId: String,
+        skillId: String,
+        lesson: CourseSkillLesson
+    ): CognivaCourse? = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val current = _courses.value.toMutableList()
+            val index = current.indexOfFirst { it.id == courseId }
+            if (index < 0) return@withLock null
+
+            val course = current[index]
+            var updated = false
+            val updatedUnits = course.units.map { unit ->
+                val updatedSkills = unit.skills.map { skill ->
+                    if (skill.id == skillId) {
+                        updated = true
+                        skill.copy(lesson = lesson)
+                    } else {
+                        skill
+                    }
+                }
+                unit.copy(skills = updatedSkills)
+            }
+            if (!updated) return@withLock null
+
+            val updatedCourse = course.copy(
+                units = updatedUnits,
+                updatedAt = System.currentTimeMillis()
+            )
+            current[index] = updatedCourse
+            writeCoursesToFileLocked(current)
+            _courses.value = current
+            updatedCourse
+        }
+    }
+
     private fun writeCoursesToFileLocked(courses: List<CognivaCourse>) {
         try {
             val array = JSONArray()
@@ -164,6 +201,9 @@ class CourseRepository(
                 sObj.put("description", s.description)
                 sObj.put("formulaSnippet", s.formulaSnippet ?: JSONObject.NULL)
                 sObj.put("isSelected", s.isSelected)
+                s.lesson?.let { lesson ->
+                    sObj.put("lesson", serializeLesson(lesson))
+                }
                 skillsArr.put(sObj)
             }
             uObj.put("skills", skillsArr)
@@ -212,13 +252,15 @@ class CourseRepository(
                     val description = sObj.optString("description", "")
                     val formula = if (sObj.isNull("formulaSnippet")) null else sObj.optString("formulaSnippet", null)
                     val isSelected = sObj.optBoolean("isSelected", true)
+                    val lesson = sObj.optJSONObject("lesson")?.let { parseLesson(it) }
                     skillsList.add(
                         CourseCurriculumSkill(
                             id = sId,
                             name = sName,
                             description = description,
                             formulaSnippet = formula,
-                            isSelected = isSelected
+                            isSelected = isSelected,
+                            lesson = lesson
                         )
                     )
                 }
@@ -246,5 +288,51 @@ class CourseRepository(
             )
         }
         return list
+    }
+
+    private fun serializeLesson(lesson: CourseSkillLesson): JSONObject {
+        val lObj = JSONObject()
+        lObj.put("summaryOverview", lesson.summaryOverview)
+        lObj.put("coreExplanation", lesson.coreExplanation)
+        lObj.put("keyFormulasAndUnits", lesson.keyFormulasAndUnits)
+        lObj.put("applicableConditions", lesson.applicableConditions)
+        lObj.put("workedExampleProblem", lesson.workedExampleProblem)
+        lObj.put("workedExampleSolution", lesson.workedExampleSolution)
+        lObj.put("commonPitfalls", lesson.commonPitfalls)
+        lObj.put("quickCheckQuestion", lesson.quickCheckQuestion)
+        val choicesArr = JSONArray()
+        for (c in lesson.quickCheckChoices) {
+            choicesArr.put(c)
+        }
+        lObj.put("quickCheckChoices", choicesArr)
+        lObj.put("correctChoiceIndex", lesson.correctChoiceIndex)
+        lObj.put("quickCheckExplanation", lesson.quickCheckExplanation)
+        lObj.put("estimatedReadMinutes", lesson.estimatedReadMinutes)
+        lObj.put("generatedAt", lesson.generatedAt)
+        return lObj
+    }
+
+    private fun parseLesson(lObj: JSONObject): CourseSkillLesson? {
+        val core = lObj.optString("coreExplanation", "")
+        if (core.isBlank()) return null
+        val choicesArr = lObj.optJSONArray("quickCheckChoices") ?: JSONArray()
+        val choices = (0 until choicesArr.length())
+            .map { idx -> choicesArr.optString(idx, "").trim() }
+            .filter { it.isNotEmpty() }
+        return CourseSkillLesson(
+            summaryOverview = lObj.optString("summaryOverview", ""),
+            coreExplanation = core,
+            keyFormulasAndUnits = lObj.optString("keyFormulasAndUnits", ""),
+            applicableConditions = lObj.optString("applicableConditions", ""),
+            workedExampleProblem = lObj.optString("workedExampleProblem", ""),
+            workedExampleSolution = lObj.optString("workedExampleSolution", ""),
+            commonPitfalls = lObj.optString("commonPitfalls", ""),
+            quickCheckQuestion = lObj.optString("quickCheckQuestion", ""),
+            quickCheckChoices = choices,
+            correctChoiceIndex = if (choices.isNotEmpty()) lObj.optInt("correctChoiceIndex", 0).coerceIn(0, choices.lastIndex) else 0,
+            quickCheckExplanation = lObj.optString("quickCheckExplanation", ""),
+            estimatedReadMinutes = lObj.optInt("estimatedReadMinutes", 4).coerceAtLeast(1),
+            generatedAt = lObj.optLong("generatedAt", System.currentTimeMillis())
+        )
     }
 }
