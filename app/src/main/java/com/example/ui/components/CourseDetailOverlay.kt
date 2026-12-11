@@ -246,7 +246,7 @@ fun CourseDetailOverlay(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
+                                MathFormattedText(
                                     text = "Unit ${unit.unitNumber}: ${unit.title}",
                                     style = MaterialTheme.typography.titleMedium.copy(
                                         fontWeight = FontWeight.Bold
@@ -317,8 +317,11 @@ fun CourseDetailOverlay(
                                                     )
                                                 }
 
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
+                                                Column(
+                                                    modifier = Modifier.weight(1f),
+                                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    MathFormattedText(
                                                         text = skill.name,
                                                         style = MaterialTheme.typography.bodyMedium.copy(
                                                             fontWeight = FontWeight.Bold
@@ -326,18 +329,48 @@ fun CourseDetailOverlay(
                                                         color = MaterialTheme.colorScheme.onSurface
                                                     )
                                                     if (skill.description.isNotBlank()) {
-                                                        Text(
+                                                        MathFormattedText(
                                                             text = skill.description,
                                                             style = MaterialTheme.typography.bodySmall,
                                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                                         )
                                                     }
                                                     skill.formulaSnippet?.let { formula ->
-                                                        Text(
-                                                            text = "Principle: $formula",
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = MaterialTheme.colorScheme.primary
-                                                        )
+                                                        val normalizedFormula = if (
+                                                            formula.contains("\\") &&
+                                                            !formula.contains("$") &&
+                                                            !formula.contains("\\(") &&
+                                                            !formula.contains("\\[")
+                                                        ) {
+                                                            "\$$formula\$"
+                                                        } else {
+                                                            formula
+                                                        }
+                                                        Surface(
+                                                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.36f),
+                                                            shape = RoundedCornerShape(10.dp),
+                                                            modifier = Modifier.fillMaxWidth()
+                                                        ) {
+                                                            Column(
+                                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                                            ) {
+                                                                Text(
+                                                                    text = "Governing Principle",
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    color = MaterialTheme.colorScheme.primary,
+                                                                    fontWeight = FontWeight.SemiBold
+                                                                )
+                                                                MathFormattedText(
+                                                                    text = normalizedFormula,
+                                                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                                                        fontFamily = StixTwoMathFontFamily,
+                                                                        lineHeight = 20.sp
+                                                                    ),
+                                                                    color = MaterialTheme.colorScheme.onSurface
+                                                                )
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }

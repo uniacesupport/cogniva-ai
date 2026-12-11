@@ -37,8 +37,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material.icons.outlined.School
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -533,6 +537,18 @@ fun KnowledgeBaseScreen(
                             label = { Text("From Notes") },
                             modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                         )
+                        FilterChip(
+                            selected = selectedSourceFilter == "COURSE_CURRICULUM",
+                            onClick = {
+                                selectedSourceFilter = if (selectedSourceFilter == "COURSE_CURRICULUM") {
+                                    null
+                                } else {
+                                    "COURSE_CURRICULUM"
+                                }
+                            },
+                            label = { Text("From Courses") },
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                        )
                         val disciplines = knowledgeComponents.map { it.discipline }.distinct()
                         disciplines.forEach { disc ->
                             FilterChip(
@@ -627,7 +643,7 @@ fun KnowledgeBaseScreen(
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
                                     text = "${kc.discipline} · ${kc.course}",
@@ -700,24 +716,64 @@ fun KnowledgeBaseScreen(
     }
 }
 
+private data class SourceBadgeStyle(
+    val label: String,
+    val containerColor: androidx.compose.ui.graphics.Color,
+    val contentColor: androidx.compose.ui.graphics.Color,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector
+)
+
 @Composable
 private fun KnowledgeSourceBadge(provenanceType: String) {
-    val (label, container, fg) = when (provenanceType) {
-        "LEARNED_IN_SESSION" -> Triple("Learned in Session", StatusVerifiedContainer, StatusVerifiedGreen)
-        "EXTRACTED_FROM_NOTE" -> Triple("From Note", ScholarCobalt.copy(alpha = 0.14f), ScholarCobalt)
-        else -> Triple("Custom Entry", StatusPartialContainer, StatusPartialAmber)
+    val badge = when (provenanceType) {
+        "LEARNED_IN_SESSION" -> SourceBadgeStyle(
+            label = "Learned in Session",
+            containerColor = StatusVerifiedContainer,
+            contentColor = StatusVerifiedGreen,
+            icon = Icons.Outlined.Psychology
+        )
+        "EXTRACTED_FROM_NOTE" -> SourceBadgeStyle(
+            label = "From Note",
+            containerColor = ScholarCobalt.copy(alpha = 0.14f),
+            contentColor = ScholarCobalt,
+            icon = Icons.Outlined.Description
+        )
+        "COURSE_CURRICULUM" -> SourceBadgeStyle(
+            label = "Course Skill",
+            containerColor = MaterialTheme.colorScheme.primaryContainer,
+            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            icon = Icons.Outlined.School
+        )
+        else -> SourceBadgeStyle(
+            label = "Custom Entry",
+            containerColor = StatusPartialContainer,
+            contentColor = StatusPartialAmber,
+            icon = Icons.Outlined.EditNote
+        )
     }
     Surface(
-        color = container,
+        color = badge.containerColor,
         shape = RoundedCornerShape(8.dp)
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = fg,
-            fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-        )
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = badge.icon,
+                contentDescription = null,
+                tint = badge.contentColor,
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = badge.label,
+                style = MaterialTheme.typography.labelSmall,
+                color = badge.contentColor,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
+            )
+        }
     }
 }
 

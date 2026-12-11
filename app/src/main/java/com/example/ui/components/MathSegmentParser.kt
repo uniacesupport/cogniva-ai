@@ -100,17 +100,30 @@ private fun appendLineAwareProse(chunk: String, out: MutableList<MathSegment>) {
 
     for (line in lines) {
         val trimmed = line.trim()
-        if (trimmed.isNotEmpty() && isStandaloneStructuralMathLine(trimmed)) {
+        val colonIdx = trimmed.indexOf(':')
+        val hasLeadingLabelWithStructuralMath = colonIdx in 1..48 &&
+            !trimmed.substring(0, colonIdx).contains('$') &&
+            !trimmed.substring(0, colonIdx).contains('\\') &&
+            isStandaloneStructuralMathLine(trimmed.substring(colonIdx + 1).trim())
+
+        if (hasLeadingLabelWithStructuralMath) {
+            val label = trimmed.substring(0, colonIdx + 1).trim()
+            val mathPart = trimmed.substring(colonIdx + 1).trim()
+            if (proseBuf.isNotEmpty()) proseBuf.append('\n')
+            proseBuf.append(label)
+            out.add(MathSegment.Prose(proseBuf.toString()))
+            proseBuf.clear()
+
+            val cleanedLatex = stripMathDelimiters(mathPart)
+            if (cleanedLatex.isNotEmpty()) {
+                out.add(MathSegment.DisplayMath(cleanedLatex))
+            }
+        } else if (trimmed.isNotEmpty() && isStandaloneStructuralMathLine(trimmed)) {
             if (proseBuf.isNotEmpty()) {
                 out.add(MathSegment.Prose(proseBuf.toString()))
                 proseBuf.clear()
             }
-            val cleanedLatex = trimmed
-                .removePrefix("$$").removeSuffix("$$")
-                .removePrefix("$").removeSuffix("$")
-                .removePrefix("\\[").removeSuffix("\\]")
-                .removePrefix("\\(").removeSuffix("\\)")
-                .trim()
+            val cleanedLatex = stripMathDelimiters(trimmed)
             if (cleanedLatex.isNotEmpty()) {
                 out.add(MathSegment.DisplayMath(cleanedLatex))
             }
@@ -124,9 +137,20 @@ private fun appendLineAwareProse(chunk: String, out: MutableList<MathSegment>) {
     }
 }
 
+private fun stripMathDelimiters(trimmed: String): String = trimmed
+    .removePrefix("$$").removeSuffix("$$")
+    .removePrefix("$").removeSuffix("$")
+    .removePrefix("\\[").removeSuffix("\\]")
+    .removePrefix("\\(").removeSuffix("\\)")
+    .trim()
+
 private fun isStandaloneStructuralMathLine(line: String): Boolean {
-    if (!STRUCTURAL_LATEX_REGEX.containsMatchIn(line)) return false
-    val proseWordCount = line
+    if (line.isEmpty() || !STRUCTURAL_LATEX_REGEX.containsMatchIn(line)) return false
+    // Prevent lines with inline prose + $...$ (e.g. "Label $x$") from sending literal '$' into KaTeX
+    val stripped = stripMathDelimiters(line)
+    if (stripped.contains('$')) return false
+    if (line.contains('$') && !(line.startsWith("$") && line.endsWith("$"))) return false
+    val proseWordCount = stripped
         .replace(Regex("""\\[a-zA-Z]+"""), " ")
         .split(Regex("""\s+"""))
         .count { token -> token.length >= 4 && token.all { it.isLetter() } }

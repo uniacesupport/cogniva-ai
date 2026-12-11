@@ -353,6 +353,10 @@ private fun normalizeAcademicChunk(chunk: String): String {
         "${args[0]}\u0304"
     }
 
+    // Normalize brace-style function calls like \cos{\theta} -> \cos(\theta) before \sqrt / \frac parsing
+    normalized = Regex("""\\(sin|cos|tan|csc|sec|cot|arcsin|arccos|arctan|sinh|cosh|tanh|ln|log|exp)\s*\{([^{}]+)\}""")
+        .replace(normalized) { m -> "\\${m.groupValues[1]}(${m.groupValues[2]})" }
+
     // Brace-balanced \sqrt{...}
     normalized = replaceBraceCommand(normalized, setOf("\\sqrt"), argCount = 1) { args ->
         val inner = replaceLatexSymbols(args[0]).trim()

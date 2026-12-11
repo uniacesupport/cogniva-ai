@@ -713,10 +713,13 @@ fun CognivaAppRoot(
                     )
                 },
                 onDrillSkill = { skillTitle, kcId, discipline ->
+                    val resolvedKcId = kcId ?: knowledgeComponents.firstOrNull {
+                        it.conceptName.equals(skillTitle, ignoreCase = true)
+                    }?.id
                     viewModel.closeCourseFlow()
                     viewModel.startDrill(
                         drillType = DrillType.ACTIVE_RECALL,
-                        knowledgeComponentId = kcId,
+                        knowledgeComponentId = resolvedKcId,
                         discipline = discipline
                     )
                 },

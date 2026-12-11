@@ -1888,7 +1888,13 @@ class CognivaRepository(
                         subtopic = unit.title,
                         conceptName = skill.name,
                         definition = skill.description.ifBlank { skill.name },
-                        conceptualExplanation = "${skill.description}\n\nFormula/Principle: ${skill.formulaSnippet ?: "N/A"}",
+                        conceptualExplanation = buildString {
+                            append(skill.description.ifBlank { skill.name })
+                            skill.formulaSnippet?.takeIf { it.isNotBlank() && it != "N/A" }?.let { f ->
+                                append("\n\nFormula / Principle:\n")
+                                append(f)
+                            }
+                        },
                         prerequisites = "Part of ${course.courseTitle} (Unit ${unit.unitNumber}: ${unit.title})",
                         scientificPrinciples = skill.description.ifBlank { skill.name },
                         formula = skill.formulaSnippet ?: "N/A",

@@ -822,7 +822,7 @@ private fun CourseOutlineReviewStage(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
+                            MathFormattedText(
                                 text = "Unit ${unit.unitNumber}: ${unit.title}",
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontWeight = FontWeight.Bold
@@ -866,9 +866,9 @@ private fun CourseOutlineReviewStage(
                                     )
                                     Column(
                                         modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
-                                        Text(
+                                        MathFormattedText(
                                             text = skill.name,
                                             style = MaterialTheme.typography.bodyMedium.copy(
                                                 fontWeight = FontWeight.SemiBold
@@ -876,18 +876,38 @@ private fun CourseOutlineReviewStage(
                                             color = if (skill.isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
                                         )
                                         if (skill.description.isNotBlank()) {
-                                            Text(
+                                            MathFormattedText(
                                                 text = skill.description,
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
                                         skill.formulaSnippet?.let { formula ->
-                                            Text(
-                                                text = "Principle: $formula",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
-                                            )
+                                            val normalizedFormula = if (
+                                                formula.contains("\\") &&
+                                                !formula.contains("$") &&
+                                                !formula.contains("\\(") &&
+                                                !formula.contains("\\[")
+                                            ) {
+                                                "\$$formula\$"
+                                            } else {
+                                                formula
+                                            }
+                                            Surface(
+                                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
+                                                shape = RoundedCornerShape(8.dp),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                MathFormattedText(
+                                                    text = normalizedFormula,
+                                                    style = MaterialTheme.typography.bodySmall.copy(
+                                                        fontFamily = StixTwoMathFontFamily,
+                                                        lineHeight = 18.sp
+                                                    ),
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                                                )
+                                            }
                                         }
                                     }
                                 }

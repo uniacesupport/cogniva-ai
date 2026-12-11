@@ -143,4 +143,38 @@ class MathSegmentParserTest {
         assertTrue(com.example.ui.components.hasDisplayMath("\$\$\\frac{dy}{dx} = 2x\$\$"))
         assertEquals(false, com.example.ui.components.hasDisplayMath("Ohm: V = I R"))
     }
+
+    @Test
+    fun formatsCourseFluidMechanicsFormulasWithoutRawLatexBraces() {
+        val capillary = formatAcademicMathText("\$h = \\frac{2\\sigma \\cos{\\theta}}{\\rho g r}\$")
+        assertTrue(capillary.text.contains("σ"))
+        assertTrue(capillary.text.contains("cos(θ)"))
+        assertTrue(capillary.text.contains("ρ"))
+        assertEquals(false, capillary.text.contains("{"))
+        assertEquals(false, capillary.text.contains("$"))
+
+        val vapor = formatAcademicMathText("\$P_v = \\text{constant at given } T\$")
+        assertTrue(vapor.text.contains("Pv = constant at given"))
+        assertEquals(false, vapor.text.contains("\\text"))
+        assertEquals(false, vapor.text.contains("$"))
+
+        assertTrue(com.example.ui.components.hasDisplayMath("\$h = \\frac{2\\sigma \\cos{\\theta}}{\\rho g r}\$"))
+    }
+
+    @Test
+    fun splitsLeadingLabelWithDollarWrappedStructuralMathWithoutLeakingDollars() {
+        val raw = "Incorporate heat transfer.\n\nFormula/Principle: \$\\dot{Q} - \\dot{W} = \\int_{CV} e \\rho dV + \\int_{CS} \\left(h + \\frac{V^2}{2} + gz\\right) \\rho (\\vec{V} \\cdot \\vec{dA})\$"
+        val segments = splitMathSegments(raw)
+
+        assertEquals(2, segments.size)
+        assertEquals(
+            MathSegment.Prose("Incorporate heat transfer.\n\nFormula/Principle:"),
+            segments[0]
+        )
+        assertEquals(
+            MathSegment.DisplayMath("""\dot{Q} - \dot{W} = \int_{CV} e \rho dV + \int_{CS} \left(h + \frac{V^2}{2} + gz\right) \rho (\vec{V} \cdot \vec{dA})"""),
+            segments[1]
+        )
+        assertEquals(false, (segments[1] as MathSegment.DisplayMath).latex.contains("$"))
+    }
 }
