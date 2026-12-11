@@ -5,7 +5,9 @@ import android.util.Log
 import com.example.domain.ai.CognivaCourse
 import com.example.domain.ai.CourseCurriculumSkill
 import com.example.domain.ai.CourseCurriculumUnit
+import com.example.domain.ai.CourseFlashcard
 import com.example.domain.ai.CourseSkillLesson
+import com.example.domain.ai.FlashcardRecallStatus
 import com.example.domain.model.Discipline
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -160,6 +162,80 @@ class CourseRepository(
         }
     }
 
+    suspend fun saveUnitFlashcards(
+        courseId: String,
+        unitId: String,
+        flashcards: List<CourseFlashcard>
+    ): CognivaCourse? = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val current = _courses.value.toMutableList()
+            val index = current.indexOfFirst { it.id == courseId }
+            if (index < 0) return@withLock null
+
+            val course = current[index]
+            var updated = false
+            val updatedUnits = course.units.map { unit ->
+                if (unit.id == unitId) {
+                    updated = true
+                    unit.copy(flashcards = flashcards)
+                } else {
+                    unit
+                }
+            }
+            if (!updated) return@withLock null
+
+            val updatedCourse = course.copy(
+                units = updatedUnits,
+                updatedAt = System.currentTimeMillis()
+            )
+            current[index] = updatedCourse
+            writeCoursesToFileLocked(current)
+            _courses.value = current
+            updatedCourse
+        }
+    }
+
+    suspend fun updateFlashcardStatus(
+        courseId: String,
+        unitId: String,
+        cardId: String,
+        status: FlashcardRecallStatus
+    ): CognivaCourse? = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val current = _courses.value.toMutableList()
+            val index = current.indexOfFirst { it.id == courseId }
+            if (index < 0) return@withLock null
+
+            val course = current[index]
+            var updated = false
+            val updatedUnits = course.units.map { unit ->
+                if (unit.id == unitId) {
+                    val updatedCards = unit.flashcards.map { card ->
+                        if (card.id == cardId) {
+                            updated = true
+                            card.copy(recallStatus = status)
+                        } else {
+                            card
+                        }
+                    }
+                    unit.copy(flashcards = updatedCards)
+                } else {
+                    unit
+                }
+            }
+            if (!updated) return@withLock null
+
+            val updatedCourse = course.copy(
+                units = updatedUnits,
+                updatedAt = System.currentTimeMillis()
+            )
+            current[index] = updatedCourse
+            writeCoursesToFileLocked(current)
+            _courses.value = current
+            updatedCourse
+        }
+    }
+
     private fun writeCoursesToFileLocked(courses: List<CognivaCourse>) {
         try {
             val array = JSONArray()
@@ -207,6 +283,13 @@ class CourseRepository(
                 skillsArr.put(sObj)
             }
             uObj.put("skills", skillsArr)
+            if (u.flashcards.isNotEmpty()) {
+                val flashcardsArr = JSONArray()
+                for (fc in u.flashcards) {
+                    flashcardsArr.put(serializeFlashcard(fc))
+                }
+                uObj.put("flashcards", flashcardsArr)
+            }
             unitsArr.put(uObj)
         }
         obj.put("units", unitsArr)
@@ -264,12 +347,21 @@ class CourseRepository(
                         )
                     )
                 }
+                val flashcardsList = mutableListOf<CourseFlashcard>()
+                val flashcardsArr = uObj.optJSONArray("flashcards")
+                if (flashcardsArr != null) {
+                    for (fIdx in 0 until flashcardsArr.length()) {
+                        val fcObj = flashcardsArr.optJSONObject(fIdx) ?: continue
+                        parseFlashcard(fcObj)?.let { flashcardsList.add(it) }
+                    }
+                }
                 unitsList.add(
                     CourseCurriculumUnit(
                         id = uId,
                         unitNumber = unitNumber,
                         title = uTitle,
-                        skills = skillsList
+                        skills = skillsList,
+                        flashcards = flashcardsList
                     )
                 )
             }
@@ -333,6 +425,49 @@ class CourseRepository(
             quickCheckExplanation = lObj.optString("quickCheckExplanation", ""),
             estimatedReadMinutes = lObj.optInt("estimatedReadMinutes", 4).coerceAtLeast(1),
             generatedAt = lObj.optLong("generatedAt", System.currentTimeMillis())
+        )
+    }
+
+    private fun serializeFlashcard(card: CourseFlashcard): JSONObject {
+        val fObj = JSONObject()
+        fObj.put("id", card.id)
+        fObj.put("skillName", card.skillName)
+        fObj.put("cardType", card.cardType)
+        fObj.put("frontPrompt", card.frontPrompt)
+        fObj.put("hint", card.hint)
+        fObj.put("backAnswer", card.backAnswer)
+        fObj.put("formulaNote", card.formulaNote ?: JSONObject.NULL)
+        fObj.put("recallStatus", card.recallStatus.name)
+        return fObj
+    }
+
+    private fun parseFlashcard(fObj: JSONObject): CourseFlashcard? {
+        val front = fObj.optString("frontPrompt", "").trim()
+        val back = fObj.optString("backAnswer", "").trim()
+        if (front.isBlank() || back.isBlank()) return null
+
+        val statusName = fObj.optString("recallStatus", FlashcardRecallStatus.UNREVIEWED.name)
+        val recallStatus = try {
+            FlashcardRecallStatus.valueOf(statusName)
+        } catch (e: Exception) {
+            FlashcardRecallStatus.UNREVIEWED
+        }
+
+        val formulaNote = if (fObj.isNull("formulaNote")) {
+            null
+        } else {
+            fObj.optString("formulaNote", "").trim().takeIf { it.isNotEmpty() }
+        }
+
+        return CourseFlashcard(
+            id = fObj.optString("id", "fc_${front.hashCode()}"),
+            skillName = fObj.optString("skillName", ""),
+            cardType = fObj.optString("cardType", "Concept Recall"),
+            frontPrompt = front,
+            hint = fObj.optString("hint", ""),
+            backAnswer = back,
+            formulaNote = formulaNote,
+            recallStatus = recallStatus
         )
     }
 }

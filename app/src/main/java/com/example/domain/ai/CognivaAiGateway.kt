@@ -300,7 +300,33 @@ interface CognivaAiGateway {
         discipline: Discipline,
         sourceContext: String
     ): Result<CourseSkillLesson>
+
+    suspend fun generateUnitFlashcards(
+        courseTitle: String,
+        unitNumber: Int,
+        unitTitle: String,
+        skills: List<CourseCurriculumSkill>,
+        discipline: Discipline,
+        sourceContext: String
+    ): Result<List<CourseFlashcard>>
 }
+
+enum class FlashcardRecallStatus {
+    UNREVIEWED,
+    NEEDS_REVIEW,
+    MASTERED
+}
+
+data class CourseFlashcard(
+    val id: String,
+    val skillName: String,
+    val cardType: String,
+    val frontPrompt: String,
+    val hint: String = "",
+    val backAnswer: String,
+    val formulaNote: String? = null,
+    val recallStatus: FlashcardRecallStatus = FlashcardRecallStatus.UNREVIEWED
+)
 
 data class CourseSkillLesson(
     val summaryOverview: String,
@@ -331,7 +357,8 @@ data class CourseCurriculumUnit(
     val id: String,
     val unitNumber: Int,
     val title: String,
-    val skills: List<CourseCurriculumSkill>
+    val skills: List<CourseCurriculumSkill>,
+    val flashcards: List<CourseFlashcard> = emptyList()
 )
 
 data class CourseOutlinePlan(

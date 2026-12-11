@@ -74,6 +74,7 @@ import com.example.ui.screens.ProgressDashboardScreen
 import com.example.ui.screens.StudyWorkspaceScreen
 import com.example.ui.screens.TutoringWorkspaceScreen
 import com.example.ui.components.CourseDetailOverlay
+import com.example.ui.components.CourseFlashcardsOverlay
 import com.example.ui.components.CourseLessonOverlay
 import com.example.ui.components.CreateCourseOverlay
 import com.example.ui.theme.CognivaTheme
@@ -704,6 +705,9 @@ fun CognivaAppRoot(
                 onReadLesson = { unitIdx, skillIdx ->
                     viewModel.openCourseSkillLesson(detailCourse, unitIdx, skillIdx)
                 },
+                onOpenUnitFlashcards = { unitIdx ->
+                    viewModel.openUnitFlashcards(detailCourse, unitIdx)
+                },
                 onToggleSkillMastery = { courseId, skillId ->
                     viewModel.toggleCourseSkillMastery(courseId, skillId)
                 },
@@ -770,6 +774,33 @@ fun CognivaAppRoot(
                         drillType = DrillType.ACTIVE_RECALL,
                         knowledgeComponentId = resolvedKcId,
                         discipline = discipline
+                    )
+                }
+            )
+        } else if (courseFlowState is CourseGenerationFlowState.FlashcardReview) {
+            val flashcardState = courseFlowState as CourseGenerationFlowState.FlashcardReview
+            CourseFlashcardsOverlay(
+                state = flashcardState,
+                onBack = { viewModel.backFromFlashcardReview() },
+                onFlipCard = { viewModel.flipFlashcard() },
+                onToggleHint = { viewModel.toggleFlashcardHint() },
+                onGradeCard = { gotIt -> viewModel.gradeFlashcard(gotIt) },
+                onShuffleDeck = { viewModel.shuffleFlashcardDeck() },
+                onRestartDeck = { missedOnly, shuffled ->
+                    viewModel.restartFlashcardDeck(missedOnly = missedOnly, shuffled = shuffled)
+                },
+                onRetryDeck = { viewModel.retryOrRegenerateUnitFlashcards(forceRegenerate = false) },
+                onRegenerateDeck = { viewModel.retryOrRegenerateUnitFlashcards(forceRegenerate = true) },
+                onPracticeSkill = { skillTitle, discipline ->
+                    viewModel.closeCourseFlow()
+                    viewModel.startNewSession(
+                        context = context,
+                        problemText = "Guide me through understanding and applying: $skillTitle (${flashcardState.course.courseTitle})",
+                        selectedDiscipline = discipline,
+                        university = userProfile.university.takeIf { it.isNotBlank() },
+                        faculty = userProfile.faculty.takeIf { it.isNotBlank() },
+                        course = flashcardState.course.courseTitle,
+                        onCreated = { navigateToTab(CognivaRoutes.TUTOR) }
                     )
                 }
             )

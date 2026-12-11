@@ -440,6 +440,24 @@ class FirebaseAiGateway : CognivaAiGateway {
         )
     )
 
+    private val unitFlashcardsSchema = Schema.obj(
+        properties = mapOf(
+            "flashcards" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "skillName" to Schema.string(description = "Exact skill name from this module that the card tests"),
+                        "cardType" to Schema.string(description = "Short category tag such as 'Concept Recall', 'Formula Recall', 'SI Units & Symbols', or 'Condition & Trap'"),
+                        "frontPrompt" to Schema.string(description = "Sharp active-recall prompt or question for the front of the card (1-3 sentences max, no answer spoilers). Use standard LaTeX ($...$ inline) with escaped backslashes."),
+                        "hint" to Schema.string(description = "Brief 1-sentence retrieval cue that nudges memory without giving away the answer."),
+                        "backAnswer" to Schema.string(description = "Clear, concise, authoritative answer for the back of the card (1-4 sentences). Use standard LaTeX where helpful."),
+                        "formulaNote" to Schema.string(description = "Optional governing equation, SI unit summary, or boundary condition in LaTeX ($...$ or $$...$$), or empty string if not applicable.")
+                    )
+                ),
+                description = "Focused active-recall flashcards covering all skills in the unit"
+            )
+        )
+    )
+
     private fun createStructuredModel(
         modelName: String,
         level: ThinkingLevel,
@@ -498,6 +516,9 @@ class FirebaseAiGateway : CognivaAiGateway {
 
     private val primarySkillLessonModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, skillLessonSchema, maxTokens = 8192) }
     private val fallbackSkillLessonModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, skillLessonSchema, maxTokens = 8192) }
+
+    private val primaryUnitFlashcardsModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, unitFlashcardsSchema, maxTokens = 8192) }
+    private val fallbackUnitFlashcardsModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, unitFlashcardsSchema, maxTokens = 8192) }
 
     private fun isTransientAiFailure(e: Exception): Boolean {
         if (e is RequestTimeoutException || e is QuotaExceededException) return true
@@ -1934,6 +1955,121 @@ class FirebaseAiGateway : CognivaAiGateway {
             Result.failure(
                 IllegalStateException(
                     e.localizedMessage ?: "Live lesson generation failed. Under ZeroMock policy, mock lessons are not fabricated.",
+                    e
+                )
+            )
+        }
+    }
+
+    override suspend fun generateUnitFlashcards(
+        courseTitle: String,
+        unitNumber: Int,
+        unitTitle: String,
+        skills: List<CourseCurriculumSkill>,
+        discipline: Discipline,
+        sourceContext: String
+    ): Result<List<CourseFlashcard>> = withContext(Dispatchers.IO) {
+        val activeSkills = skills.filter { it.isSelected }.ifEmpty { skills }
+        if (activeSkills.isEmpty()) {
+            return@withContext Result.failure(
+                IllegalStateException("This unit has no skills to generate flashcards from.")
+            )
+        }
+
+        val targetCardCount = (activeSkills.size * 2).coerceIn(5, 12)
+        val skillsSummary = buildString {
+            activeSkills.forEachIndexed { idx, s ->
+                append("${idx + 1}. ${s.name}")
+                if (s.description.isNotBlank()) {
+                    append(" — ${s.description}")
+                }
+                s.formulaSnippet?.takeIf { it.isNotBlank() && it != "N/A" }?.let { f ->
+                    append(" | Formula: $f")
+                }
+                append("\n")
+            }
+        }
+
+        val prompt = """
+            You are Cogniva, an expert ${discipline.label} educator designing high-yield active-recall flashcards for university STEM mastery.
+
+            COURSE: "$courseTitle"
+            MODULE: Unit $unitNumber — "$unitTitle"
+            SOURCE CONTEXT: ${sourceContext.take(900)}
+
+            MODULE SKILLS TO COVER:
+            $skillsSummary
+
+            Generate exactly $targetCardCount varied active-recall flashcards distributed across all skills listed above.
+            Mix card types deliberately:
+            - "Formula Recall" (ask learner to recall the governing equation, relationship, or rearrangement without giving it on the front)
+            - "Concept Recall" (test physical/theoretical intuition, "why" or "when" a law applies)
+            - "SI Units & Symbols" (test key variable meanings, dimensions, or consistent SI/unit conversions)
+            - "Condition & Trap" (test boundary assumptions, common misconception pitfalls, or limiting cases)
+
+            STRICT RULES:
+            - Never reveal the answer on the frontPrompt!
+            - Keep frontPrompt sharp and scannable (1-3 sentences).
+            - Keep backAnswer crisp, complete, and directly answering frontPrompt.
+            - Use standard LaTeX ($...$ inline, $$...$$ block) for equations/Greek letters/variables. Always escape backslashes properly in JSON (e.g. \\frac, \\rho, \\gamma).
+            - Put supporting equation + SI units breakdown in formulaNote when helpful (or "" if purely qualitative).
+            - Provide a genuinely helpful 1-sentence retrieval cue in hint that nudges recall without spoiling backAnswer.
+        """.trimIndent()
+
+        try {
+            val response = runWithFallback(primaryUnitFlashcardsModel, fallbackUnitFlashcardsModel) { model ->
+                model.generateContent(prompt)
+            }
+            val rawJson = response.text?.trim().orEmpty()
+            if (rawJson.isBlank()) {
+                return@withContext Result.failure(
+                    IllegalStateException("Gemini returned an empty flashcard deck response. Please retry.")
+                )
+            }
+
+            val root = parseAiJsonObject(rawJson)
+            val cardsArr = root.optJSONArray("flashcards") ?: JSONArray()
+            val parsedCards = mutableListOf<CourseFlashcard>()
+            for (i in 0 until cardsArr.length()) {
+                val obj = cardsArr.optJSONObject(i) ?: continue
+                val front = obj.optString("frontPrompt", "").trim()
+                val back = obj.optString("backAnswer", "").trim()
+                if (front.isBlank() || back.isBlank()) continue
+
+                val fallbackSkillName = activeSkills[i % activeSkills.size].name
+                val skillName = obj.optString("skillName", "").trim().ifBlank { fallbackSkillName }
+                val cardType = obj.optString("cardType", "").trim().ifBlank { "Concept Recall" }
+                val hint = obj.optString("hint", "").trim()
+                val formulaNote = obj.optString("formulaNote", "").trim().takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+
+                parsedCards.add(
+                    CourseFlashcard(
+                        id = "fc_u${unitNumber}_${i}_${java.util.UUID.randomUUID().toString().take(6)}",
+                        skillName = skillName,
+                        cardType = cardType,
+                        frontPrompt = front,
+                        hint = hint,
+                        backAnswer = back,
+                        formulaNote = formulaNote,
+                        recallStatus = FlashcardRecallStatus.UNREVIEWED
+                    )
+                )
+            }
+
+            if (parsedCards.isEmpty()) {
+                return@withContext Result.failure(
+                    IllegalStateException("Gemini could not produce valid flashcards for Unit $unitNumber. Please retry.")
+                )
+            }
+
+            Result.success(parsedCards)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Unit flashcard generation failed for Unit $unitNumber: $unitTitle", e)
+            Result.failure(
+                IllegalStateException(
+                    e.localizedMessage ?: "Live flashcard generation failed. Under ZeroMock policy, mock flashcards are not fabricated.",
                     e
                 )
             )

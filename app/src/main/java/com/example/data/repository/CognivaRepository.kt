@@ -2037,4 +2037,65 @@ class CognivaRepository(
 
         return Result.success(updatedCourse)
     }
+
+    suspend fun generateOrLoadUnitFlashcards(
+        courseId: String,
+        unitId: String,
+        forceRegenerate: Boolean = false
+    ): Result<CognivaCourse> {
+        val repo = courseRepository
+            ?: return Result.failure(IllegalStateException("Course storage unavailable."))
+        val course = repo.getCourseById(courseId)
+            ?: return Result.failure(IllegalStateException("Course not found."))
+        val unit = course.units.firstOrNull { it.id == unitId }
+            ?: return Result.failure(IllegalStateException("Course unit not found."))
+
+        if (!forceRegenerate && unit.flashcards.isNotEmpty()) {
+            return Result.success(course)
+        }
+
+        val generatedResult = aiGateway.generateUnitFlashcards(
+            courseTitle = course.courseTitle,
+            unitNumber = unit.unitNumber,
+            unitTitle = unit.title,
+            skills = unit.skills,
+            discipline = course.discipline,
+            sourceContext = course.sourceText
+        )
+
+        val flashcards = generatedResult.getOrElse { err ->
+            return Result.failure(err)
+        }
+
+        val updatedCourse = repo.saveUnitFlashcards(
+            courseId = course.id,
+            unitId = unit.id,
+            flashcards = flashcards
+        ) ?: return Result.failure(IllegalStateException("Failed to persist generated flashcards locally."))
+
+        dao.insertAuditLog(
+            AuditLogEntity(
+                category = "COURSE_CURRICULUM",
+                eventName = if (forceRegenerate) "Unit Flashcards Regenerated" else "Unit Flashcards Generated",
+                verificationStatus = VerificationStatus.VERIFIED.name,
+                detail = "Generated and cached ${flashcards.size} active-recall flashcards for Unit ${unit.unitNumber}: '${unit.title}'."
+            )
+        )
+
+        return Result.success(updatedCourse)
+    }
+
+    suspend fun updateUnitFlashcardStatus(
+        courseId: String,
+        unitId: String,
+        cardId: String,
+        status: com.example.domain.ai.FlashcardRecallStatus
+    ): CognivaCourse? {
+        return courseRepository?.updateFlashcardStatus(
+            courseId = courseId,
+            unitId = unitId,
+            cardId = cardId,
+            status = status
+        )
+    }
 }

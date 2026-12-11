@@ -933,4 +933,17 @@ class FirebaseDeclinedAiGateway : CognivaAiGateway {
             "Comprehensive lesson generation requires live Gemini AI (declined during setup). Under Cogniva's strict ZeroMock Policy, placeholder lessons are never fabricated."
         )
     )
+
+    override suspend fun generateUnitFlashcards(
+        courseTitle: String,
+        unitNumber: Int,
+        unitTitle: String,
+        skills: List<CourseCurriculumSkill>,
+        discipline: Discipline,
+        sourceContext: String
+    ): Result<List<CourseFlashcard>> = Result.failure(
+        IllegalStateException(
+            "AI flashcard generation requires live Gemini AI (declined during setup). Under Cogniva's strict ZeroMock Policy, static mock flashcards are never fabricated."
+        )
+    )
 }

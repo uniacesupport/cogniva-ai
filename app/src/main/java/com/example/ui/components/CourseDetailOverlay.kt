@@ -28,6 +28,7 @@ import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.OfflinePin
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Quiz
+import androidx.compose.material.icons.outlined.Style
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -54,7 +55,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.defaultMinSize
 import com.example.domain.ai.CognivaCourse
+import com.example.domain.ai.FlashcardRecallStatus
 import com.example.domain.model.Discipline
 import com.example.ui.theme.StatusVerifiedGreen
 import com.example.ui.theme.StixTwoMathFontFamily
@@ -66,6 +69,7 @@ fun CourseDetailOverlay(
     onBack: () -> Unit,
     onContinueLearning: (CognivaCourse) -> Unit,
     onReadLesson: (unitIndex: Int, skillIndex: Int) -> Unit,
+    onOpenUnitFlashcards: (unitIndex: Int) -> Unit,
     onToggleSkillMastery: (courseId: String, skillId: String) -> Unit,
     onPracticeSkill: (skillTitle: String, discipline: Discipline) -> Unit,
     onDrillSkill: (skillTitle: String, kcId: String?, discipline: Discipline) -> Unit,
@@ -300,6 +304,32 @@ fun CourseDetailOverlay(
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                     )
                                 }
+                            }
+
+                            val unitFlashcards = unit.flashcards
+                            val masteredFlashcards = unitFlashcards.count { it.recallStatus == FlashcardRecallStatus.MASTERED }
+                            FilledTonalButton(
+                                onClick = { onOpenUnitFlashcards(uIdx) },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("unit_flashcards_button_$uIdx")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Style,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = if (unitFlashcards.isEmpty()) {
+                                        "Module Flashcards · Active Recall"
+                                    } else {
+                                        "Module Flashcards · $masteredFlashcards/${unitFlashcards.size} Mastered"
+                                    },
+                                    style = MaterialTheme.typography.labelLarge
+                                )
                             }
 
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))

@@ -24,11 +24,13 @@ import com.example.data.repository.CourseRepository
 import com.example.domain.ai.CognivaCourse
 import com.example.domain.ai.CourseCurriculumSkill
 import com.example.domain.ai.CourseCurriculumUnit
+import com.example.domain.ai.CourseFlashcard
 import com.example.domain.ai.CourseOutlinePlan
 import com.example.domain.ai.DrillEvaluationResult
 import com.example.domain.ai.DrillQuestion
 import com.example.domain.ai.DrillType
 import com.example.domain.ai.FirebaseAiGateway
+import com.example.domain.ai.FlashcardRecallStatus
 import com.example.domain.ai.StepChoicesResult
 import com.example.domain.engine.DocumentAttachmentProcessor
 import com.example.domain.model.AdaptiveRecommendation
@@ -152,6 +154,44 @@ sealed class CourseGenerationFlowState {
             get() = course.units.getOrNull(unitIndex)
         val currentSkill: CourseCurriculumSkill?
             get() = currentUnit?.skills?.getOrNull(skillIndex)
+    }
+    data class FlashcardReview(
+        val course: CognivaCourse,
+        val unitIndex: Int,
+        val queueCardIds: List<String> = emptyList(),
+        val currentQueueIndex: Int = 0,
+        val isFlipped: Boolean = false,
+        val isHintVisible: Boolean = false,
+        val gotItCardIds: Set<String> = emptySet(),
+        val missedCardIds: Set<String> = emptySet(),
+        val isSessionComplete: Boolean = false,
+        val isLoadingDeck: Boolean = false,
+        val errorMessage: String? = null,
+        val reviewingMissedOnly: Boolean = false
+    ) : CourseGenerationFlowState() {
+        val currentUnit: CourseCurriculumUnit?
+            get() = course.units.getOrNull(unitIndex)
+        val currentCard: CourseFlashcard?
+            get() {
+                val unit = currentUnit ?: return null
+                val targetId = queueCardIds.getOrNull(currentQueueIndex) ?: return null
+                return unit.flashcards.firstOrNull { it.id == targetId }
+            }
+        val masteredInUnitCount: Int
+            get() = currentUnit?.flashcards?.count { it.recallStatus == FlashcardRecallStatus.MASTERED } ?: 0
+        val weakestMissedSkillName: String?
+            get() {
+                val unit = currentUnit ?: return null
+                val missedCards = unit.flashcards.filter {
+                    it.id in missedCardIds || it.recallStatus == FlashcardRecallStatus.NEEDS_REVIEW
+                }
+                return missedCards
+                    .groupingBy { it.skillName }
+                    .eachCount()
+                    .maxByOrNull { it.value }
+                    ?.key
+                    ?: missedCards.firstOrNull()?.skillName
+            }
     }
 }
 
@@ -1067,6 +1107,8 @@ class CognivaViewModel(
     }
 
     fun closeCourseFlow() {
+        lessonLoadJob?.cancel()
+        flashcardLoadJob?.cancel()
         _courseFlowState.value = CourseGenerationFlowState.Idle
     }
 
@@ -1332,6 +1374,217 @@ class CognivaViewModel(
         openCourseSkillLesson(current.course, nextPair.first, nextPair.second)
     }
 
+    private var flashcardLoadJob: Job? = null
+
+    fun openUnitFlashcards(
+        course: CognivaCourse,
+        unitIndex: Int,
+        forceRegenerate: Boolean = false,
+        missedOnly: Boolean = false
+    ) {
+        val unit = course.units.getOrNull(unitIndex) ?: return
+
+        if (!forceRegenerate && unit.flashcards.isNotEmpty()) {
+            flashcardLoadJob?.cancel()
+            val queue = buildFlashcardQueue(unit.flashcards, missedOnly = missedOnly, shuffled = false)
+            _courseFlowState.value = CourseGenerationFlowState.FlashcardReview(
+                course = course,
+                unitIndex = unitIndex,
+                queueCardIds = queue,
+                currentQueueIndex = 0,
+                isFlipped = false,
+                isHintVisible = false,
+                isSessionComplete = queue.isEmpty(),
+                isLoadingDeck = false,
+                errorMessage = null,
+                reviewingMissedOnly = missedOnly
+            )
+            return
+        }
+
+        flashcardLoadJob?.cancel()
+        _courseFlowState.value = CourseGenerationFlowState.FlashcardReview(
+            course = course,
+            unitIndex = unitIndex,
+            isLoadingDeck = true,
+            errorMessage = null,
+            reviewingMissedOnly = false
+        )
+
+        flashcardLoadJob = viewModelScope.launch {
+            val result = repository.generateOrLoadUnitFlashcards(
+                courseId = course.id,
+                unitId = unit.id,
+                forceRegenerate = forceRegenerate
+            )
+            val current = _courseFlowState.value as? CourseGenerationFlowState.FlashcardReview ?: return@launch
+            if (current.course.id != course.id || current.unitIndex != unitIndex) {
+                return@launch
+            }
+            result.onSuccess { updatedCourse ->
+                val updatedCards = updatedCourse.units.getOrNull(unitIndex)?.flashcards.orEmpty()
+                val queue = buildFlashcardQueue(updatedCards, missedOnly = false, shuffled = false)
+                _courseFlowState.value = CourseGenerationFlowState.FlashcardReview(
+                    course = updatedCourse,
+                    unitIndex = unitIndex,
+                    queueCardIds = queue,
+                    currentQueueIndex = 0,
+                    isFlipped = false,
+                    isHintVisible = false,
+                    isSessionComplete = queue.isEmpty(),
+                    isLoadingDeck = false,
+                    errorMessage = null,
+                    reviewingMissedOnly = false
+                )
+            }.onFailure { err ->
+                _courseFlowState.value = current.copy(
+                    isLoadingDeck = false,
+                    errorMessage = err.localizedMessage ?: "Could not generate module flashcards."
+                )
+            }
+        }
+    }
+
+    private fun buildFlashcardQueue(
+        cards: List<CourseFlashcard>,
+        missedOnly: Boolean,
+        shuffled: Boolean
+    ): List<String> {
+        val base = if (missedOnly) {
+            val needingReview = cards.filter { it.recallStatus != FlashcardRecallStatus.MASTERED }
+            needingReview.ifEmpty { cards }
+        } else {
+            cards
+        }
+        val ids = base.map { it.id }
+        return if (shuffled) ids.shuffled() else ids
+    }
+
+    fun flipFlashcard() {
+        val current = _courseFlowState.value as? CourseGenerationFlowState.FlashcardReview ?: return
+        if (current.isLoadingDeck || current.isSessionComplete || current.currentCard == null) return
+        _courseFlowState.value = current.copy(isFlipped = !current.isFlipped)
+    }
+
+    fun toggleFlashcardHint() {
+        val current = _courseFlowState.value as? CourseGenerationFlowState.FlashcardReview ?: return
+        if (current.isLoadingDeck || current.isSessionComplete || current.currentCard == null) return
+        _courseFlowState.value = current.copy(isHintVisible = !current.isHintVisible)
+    }
+
+    fun gradeFlashcard(gotIt: Boolean) {
+        val current = _courseFlowState.value as? CourseGenerationFlowState.FlashcardReview ?: return
+        val unit = current.currentUnit ?: return
+        val card = current.currentCard ?: return
+
+        val nextStatus = if (gotIt) FlashcardRecallStatus.MASTERED else FlashcardRecallStatus.NEEDS_REVIEW
+        val updatedQueue = current.queueCardIds.toMutableList()
+        if (!gotIt && updatedQueue.count { it == card.id } < 2) {
+            val insertAt = (current.currentQueueIndex + 3).coerceAtMost(updatedQueue.size)
+            updatedQueue.add(insertAt, card.id)
+        }
+
+        val nextQueueIndex = current.currentQueueIndex + 1
+        val completed = nextQueueIndex >= updatedQueue.size
+        val nextGotIt = if (gotIt) current.gotItCardIds + card.id else current.gotItCardIds
+        val nextMissed = if (!gotIt) current.missedCardIds + card.id else current.missedCardIds
+
+        // Optimistically update in-state card recallStatus immediately for snappy UX
+        val optimisticUnits = current.course.units.mapIndexed { uIdx, u ->
+            if (uIdx == current.unitIndex) {
+                u.copy(
+                    flashcards = u.flashcards.map { fc ->
+                        if (fc.id == card.id) fc.copy(recallStatus = nextStatus) else fc
+                    }
+                )
+            } else u
+        }
+        val optimisticCourse = current.course.copy(units = optimisticUnits)
+
+        _courseFlowState.value = current.copy(
+            course = optimisticCourse,
+            queueCardIds = updatedQueue,
+            currentQueueIndex = nextQueueIndex,
+            isFlipped = false,
+            isHintVisible = false,
+            gotItCardIds = nextGotIt,
+            missedCardIds = nextMissed,
+            isSessionComplete = completed
+        )
+
+        viewModelScope.launch {
+            val persisted = repository.updateUnitFlashcardStatus(
+                courseId = current.course.id,
+                unitId = unit.id,
+                cardId = card.id,
+                status = nextStatus
+            )
+            if (persisted != null) {
+                val latest = _courseFlowState.value as? CourseGenerationFlowState.FlashcardReview
+                if (latest != null && latest.course.id == persisted.id && latest.unitIndex == current.unitIndex) {
+                    _courseFlowState.value = latest.copy(course = persisted)
+                }
+            }
+        }
+    }
+
+    fun shuffleFlashcardDeck() {
+        val current = _courseFlowState.value as? CourseGenerationFlowState.FlashcardReview ?: return
+        val cards = current.currentUnit?.flashcards.orEmpty()
+        if (cards.isEmpty()) return
+        val shuffledQueue = buildFlashcardQueue(cards, missedOnly = current.reviewingMissedOnly, shuffled = true)
+        _courseFlowState.value = current.copy(
+            queueCardIds = shuffledQueue,
+            currentQueueIndex = 0,
+            isFlipped = false,
+            isHintVisible = false,
+            gotItCardIds = emptySet(),
+            missedCardIds = emptySet(),
+            isSessionComplete = false
+        )
+    }
+
+    fun restartFlashcardDeck(missedOnly: Boolean, shuffled: Boolean = false) {
+        val current = _courseFlowState.value as? CourseGenerationFlowState.FlashcardReview ?: return
+        val cards = current.currentUnit?.flashcards.orEmpty()
+        if (cards.isEmpty()) return
+        val queue = if (missedOnly) {
+            val sessionMissedIds = current.missedCardIds
+            val filtered = cards.filter {
+                it.id in sessionMissedIds || it.recallStatus == FlashcardRecallStatus.NEEDS_REVIEW
+            }.ifEmpty { cards }
+            filtered.map { it.id }.let { if (shuffled) it.shuffled() else it }
+        } else {
+            buildFlashcardQueue(cards, missedOnly = false, shuffled = shuffled)
+        }
+        _courseFlowState.value = current.copy(
+            queueCardIds = queue,
+            currentQueueIndex = 0,
+            isFlipped = false,
+            isHintVisible = false,
+            gotItCardIds = emptySet(),
+            missedCardIds = emptySet(),
+            isSessionComplete = false,
+            reviewingMissedOnly = missedOnly
+        )
+    }
+
+    fun retryOrRegenerateUnitFlashcards(forceRegenerate: Boolean = false) {
+        val current = _courseFlowState.value as? CourseGenerationFlowState.FlashcardReview ?: return
+        openUnitFlashcards(
+            course = current.course,
+            unitIndex = current.unitIndex,
+            forceRegenerate = forceRegenerate,
+            missedOnly = false
+        )
+    }
+
+    fun backFromFlashcardReview() {
+        flashcardLoadJob?.cancel()
+        val current = _courseFlowState.value as? CourseGenerationFlowState.FlashcardReview ?: return
+        _courseFlowState.value = CourseGenerationFlowState.CourseDetail(current.course)
+    }
+
     fun backFromLessonReader() {
         lessonLoadJob?.cancel()
         val current = _courseFlowState.value as? CourseGenerationFlowState.LessonReader ?: return
@@ -1350,6 +1603,9 @@ class CognivaViewModel(
                     is CourseGenerationFlowState.LessonReader -> if (current.course.id == courseId) {
                         _courseFlowState.value = current.copy(course = updated)
                     }
+                    is CourseGenerationFlowState.FlashcardReview -> if (current.course.id == courseId) {
+                        _courseFlowState.value = current.copy(course = updated)
+                    }
                     else -> Unit
                 }
             }
@@ -1358,12 +1614,14 @@ class CognivaViewModel(
 
     fun deleteCourse(courseId: String) {
         lessonLoadJob?.cancel()
+        flashcardLoadJob?.cancel()
         viewModelScope.launch {
             repository.deleteCourse(courseId)
             val current = _courseFlowState.value
             val matchingCourse = when (current) {
                 is CourseGenerationFlowState.CourseDetail -> current.course.id == courseId
                 is CourseGenerationFlowState.LessonReader -> current.course.id == courseId
+                is CourseGenerationFlowState.FlashcardReview -> current.course.id == courseId
                 else -> false
             }
             if (matchingCourse) {
