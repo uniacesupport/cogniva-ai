@@ -390,7 +390,9 @@ data class CognivaCourse(
     val units: List<CourseCurriculumUnit>,
     val masteredSkillIds: Set<String> = emptySet(),
     val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val catalogCourseId: String? = null,
+    val enrolledCurriculumVersionId: String? = null
 ) {
     val totalSkills: Int get() = units.sumOf { unit -> unit.skills.count { it.isSelected } }
     val masteredSkillsCount: Int get() = units.sumOf { unit -> unit.skills.count { it.isSelected && it.id in masteredSkillIds } }

@@ -20,6 +20,7 @@ import com.example.data.local.entity.ProblemStepEntity
 import com.example.data.local.entity.TutoringSessionEntity
 import com.example.data.remote.FirestoreSyncRepository
 import com.example.data.repository.CognivaRepository
+import com.example.data.repository.CourseCatalogRepository
 import com.example.data.repository.CourseRepository
 import com.example.domain.ai.CognivaCourse
 import com.example.domain.ai.CourseCurriculumSkill
@@ -35,7 +36,13 @@ import com.example.domain.ai.StepChoicesResult
 import com.example.domain.engine.DocumentAttachmentProcessor
 import com.example.domain.model.AdaptiveRecommendation
 import com.example.domain.model.AttachmentInfo
+import com.example.domain.model.CatalogCourse
+import com.example.domain.model.CatalogDepartment
+import com.example.domain.model.CatalogFaculty
+import com.example.domain.model.CatalogSearchEngine
 import com.example.domain.model.ConceptMasterySummary
+import com.example.domain.model.CourseAnalyticsOverview
+import com.example.domain.model.CurriculumVersion
 import com.example.domain.model.Discipline
 import com.example.domain.model.VerificationStatus
 import com.google.firebase.firestore.FirebaseFirestore
@@ -109,6 +116,7 @@ data class UserProfileState(
     val displayName: String = "",
     val university: String = "",
     val faculty: String = "",
+    val isAdmin: Boolean = false,
     val isSyncing: Boolean = false,
     val lastSyncedAt: Long? = null,
     val syncError: String? = null
@@ -116,6 +124,8 @@ data class UserProfileState(
 
 sealed class CourseGenerationFlowState {
     object Idle : CourseGenerationFlowState()
+    object DirectoryBrowser : CourseGenerationFlowState()
+    object AdminStudio : CourseGenerationFlowState()
     data class PromptInput(
         val initialInput: String = "",
         val attachment: AttachmentInfo? = null,
@@ -200,6 +210,8 @@ class CognivaViewModel(
     val currentUserId: String,
     val userDisplayName: String?,
     private val repository: CognivaRepository,
+    private val courseRepository: CourseRepository,
+    private val catalogRepository: CourseCatalogRepository,
     private val clearLocalUserCacheOnStart: Boolean = false
 ) : ViewModel() {
 
@@ -209,6 +221,16 @@ class CognivaViewModel(
 
     val courses: StateFlow<List<CognivaCourse>> = repository.observeCourses()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val catalogFaculties: StateFlow<List<CatalogFaculty>> = catalogRepository.faculties
+    val catalogDepartments: StateFlow<List<CatalogDepartment>> = catalogRepository.departments
+    val catalogCourses: StateFlow<List<CatalogCourse>> = catalogRepository.courses
+    val catalogAnalytics: StateFlow<Map<String, CourseAnalyticsOverview>> = catalogRepository.analyticsByCourse
+    val isCatalogLoading: StateFlow<Boolean> = catalogRepository.isLoading
+    val catalogError: StateFlow<String?> = catalogRepository.catalogError
+
+    private val _isEnrollingInCourse = MutableStateFlow(false)
+    val isEnrollingInCourse: StateFlow<Boolean> = _isEnrollingInCourse.asStateFlow()
 
     private val _courseFlowState = MutableStateFlow<CourseGenerationFlowState>(CourseGenerationFlowState.Idle)
     val courseFlowState: StateFlow<CourseGenerationFlowState> = _courseFlowState.asStateFlow()
@@ -315,27 +337,37 @@ class CognivaViewModel(
                 repository.clearUserScopedLocalCache()
             }
             repository.syncRemoteStateOnSignIn(userDisplayName).onSuccess { remote ->
+                val resolvedAdmin = remote?.isAdmin ?: false
                 if (remote != null) {
                     _userProfile.value = _userProfile.value.copy(
                         displayName = remote.displayName.ifBlank { _userProfile.value.displayName },
                         university = remote.university.orEmpty(),
                         faculty = remote.faculty.orEmpty(),
+                        isAdmin = resolvedAdmin,
                         isSyncing = false,
                         lastSyncedAt = System.currentTimeMillis(),
                         syncError = null
                     )
                 } else {
-                    _userProfile.value = _userProfile.value.copy(isSyncing = false)
+                    _userProfile.value = _userProfile.value.copy(isAdmin = false, isSyncing = false)
                 }
+                catalogRepository.startObserving(currentUserId, isAdmin = resolvedAdmin)
             }.onFailure { err ->
                 val msg = err.localizedMessage ?: "offline"
                 _userProfile.value = _userProfile.value.copy(
+                    isAdmin = false,
                     isSyncing = false,
                     syncError = msg
                 )
+                catalogRepository.startObserving(currentUserId, isAdmin = false)
                 _statusMessage.value = "Cloud profile sync notice: $msg"
             }
         }
+    }
+
+    override fun onCleared() {
+        catalogRepository.stopObserving()
+        super.onCleared()
     }
 
     fun updateAcademicProfile(
@@ -373,18 +405,21 @@ class CognivaViewModel(
             _userProfile.value = _userProfile.value.copy(isSyncing = true, syncError = null)
             repository.syncRemoteStateOnSignIn(_userProfile.value.displayName.ifBlank { userDisplayName })
                 .onSuccess { remote ->
+                    val resolvedAdmin = remote?.isAdmin ?: false
                     if (remote != null) {
                         _userProfile.value = _userProfile.value.copy(
                             displayName = remote.displayName.ifBlank { _userProfile.value.displayName },
                             university = remote.university.orEmpty(),
                             faculty = remote.faculty.orEmpty(),
+                            isAdmin = resolvedAdmin,
                             isSyncing = false,
                             lastSyncedAt = System.currentTimeMillis(),
                             syncError = null
                         )
                     } else {
-                        _userProfile.value = _userProfile.value.copy(isSyncing = false)
+                        _userProfile.value = _userProfile.value.copy(isAdmin = false, isSyncing = false)
                     }
+                    catalogRepository.startObserving(currentUserId, isAdmin = resolvedAdmin)
                     _statusMessage.value = "Cloud profile synced."
                 }
                 .onFailure { err ->
@@ -1098,6 +1133,150 @@ class CognivaViewModel(
         _drillState.value = DrillFlowState.Idle
     }
 
+    fun openCourseDirectory() {
+        _courseFlowState.value = CourseGenerationFlowState.DirectoryBrowser
+    }
+
+    fun openAdminStudio() {
+        if (!_userProfile.value.isAdmin) {
+            _statusMessage.value = "Admin Studio requires server-verified administrator access."
+            return
+        }
+        _courseFlowState.value = CourseGenerationFlowState.AdminStudio
+    }
+
+    suspend fun loadPublishedVersionPreview(courseId: String, versionId: String): Result<CurriculumVersion> =
+        catalogRepository.loadCurriculumVersion(courseId, versionId)
+
+    fun enrollInCatalogCourse(course: CatalogCourse, onResult: (Result<CognivaCourse>) -> Unit) {
+        viewModelScope.launch {
+            _isEnrollingInCourse.value = true
+            val res = catalogRepository.enrollInCourse(currentUserId, course, courseRepository)
+            _isEnrollingInCourse.value = false
+            res.onFailure { err ->
+                _statusMessage.value = err.localizedMessage ?: "Enrollment failed."
+            }
+            onResult(res)
+        }
+    }
+
+    fun updateEnrolledCourse(
+        enrolledCourse: CognivaCourse,
+        catalogCourse: CatalogCourse,
+        onResult: (Result<CognivaCourse>) -> Unit
+    ) {
+        viewModelScope.launch {
+            _isEnrollingInCourse.value = true
+            val res = catalogRepository.updateEnrolledCourseToLatestVersion(
+                userId = currentUserId,
+                enrolledCourse = enrolledCourse,
+                catalogCourse = catalogCourse,
+                courseRepository = courseRepository
+            )
+            _isEnrollingInCourse.value = false
+            res.onFailure { err ->
+                _statusMessage.value = err.localizedMessage ?: "Could not update course curriculum."
+            }
+            onResult(res)
+        }
+    }
+
+    private fun requireAdminResult(): Result<Unit> =
+        if (_userProfile.value.isAdmin) {
+            Result.success(Unit)
+        } else {
+            Result.failure(SecurityException("Administrator custom claim required."))
+        }
+
+    suspend fun adminSaveFaculty(faculty: CatalogFaculty, isNew: Boolean): Result<Unit> {
+        requireAdminResult().getOrElse { return Result.failure(it) }
+        return catalogRepository.saveFaculty(faculty, isNew)
+    }
+
+    suspend fun adminArchiveFaculty(facultyId: String, archived: Boolean): Result<Unit> {
+        requireAdminResult().getOrElse { return Result.failure(it) }
+        return catalogRepository.archiveFaculty(facultyId, archived)
+    }
+
+    suspend fun adminSaveDepartment(department: CatalogDepartment, isNew: Boolean): Result<Unit> {
+        requireAdminResult().getOrElse { return Result.failure(it) }
+        return catalogRepository.saveDepartment(department, isNew)
+    }
+
+    suspend fun adminArchiveDepartment(departmentId: String, archived: Boolean): Result<Unit> {
+        requireAdminResult().getOrElse { return Result.failure(it) }
+        return catalogRepository.archiveDepartment(departmentId, archived)
+    }
+
+    suspend fun adminSaveCourse(course: CatalogCourse, isNew: Boolean): Result<Unit> {
+        requireAdminResult().getOrElse { return Result.failure(it) }
+        return catalogRepository.saveCourse(course, isNew)
+    }
+
+    suspend fun adminArchiveCourse(courseId: String, archived: Boolean): Result<Unit> {
+        requireAdminResult().getOrElse { return Result.failure(it) }
+        return catalogRepository.archiveCourse(courseId, archived)
+    }
+
+    suspend fun adminSetCoursePublished(course: CatalogCourse, publish: Boolean): Result<Unit> {
+        requireAdminResult().getOrElse { return Result.failure(it) }
+        return catalogRepository.setCoursePublished(course, publish)
+    }
+
+    suspend fun adminLoadCurriculumVersions(courseId: String): Result<List<CurriculumVersion>> {
+        requireAdminResult().getOrElse { return Result.failure(it) }
+        return catalogRepository.loadCurriculumVersions(courseId, includeDrafts = true)
+    }
+
+    suspend fun adminGenerateDraftCurriculum(course: CatalogCourse): CourseOutlinePlan {
+        val facultyName = catalogFaculties.value.firstOrNull { it.id == course.facultyId }?.name.orEmpty()
+        val deptName = catalogDepartments.value.firstOrNull { it.id == course.departmentId }?.name.orEmpty()
+        val prompt = buildString {
+            append("Course: ${course.title}")
+            if (!course.courseCode.isNullOrBlank()) append(" (${course.courseCode})")
+            append("\nLevel: ${course.academicLevel}")
+            if (deptName.isNotBlank()) append("\nDepartment: $deptName")
+            if (course.description.isNotBlank()) append("\nDescription: ${course.description}")
+            if (course.prerequisites.isNotEmpty()) append("\nPrerequisites: ${course.prerequisites.joinToString(", ")}")
+            if (course.learningObjectives.isNotEmpty()) append("\nObjectives:\n- ${course.learningObjectives.joinToString("\n- ")}")
+            if (course.coreTopics.isNotEmpty()) append("\nCore Topics: ${course.coreTopics.joinToString(", ")}")
+        }
+        return repository.aiGateway.generateCourseCurriculum(
+            sourceText = prompt,
+            attachmentInfo = null,
+            targetSizeLevel = 2,
+            refinementInstructions = null,
+            selectedDiscipline = CatalogSearchEngine.mapFacultyToDiscipline(course.facultyId, facultyName)
+        )
+    }
+
+    suspend fun adminSaveDraftCurriculum(
+        courseId: String,
+        versionId: String?,
+        versionNumber: Int,
+        modules: List<CourseCurriculumUnit>,
+        generatedBy: String
+    ): Result<CurriculumVersion> {
+        requireAdminResult().getOrElse { return Result.failure(it) }
+        return catalogRepository.saveDraftCurriculumVersion(courseId, versionId, versionNumber, modules, generatedBy)
+    }
+
+    suspend fun adminPublishCurriculum(
+        courseId: String,
+        existingDraftVersionId: String?,
+        versionNumber: Int,
+        modules: List<CourseCurriculumUnit>,
+        generatedBy: String
+    ): Result<CurriculumVersion> {
+        requireAdminResult().getOrElse { return Result.failure(it) }
+        return catalogRepository.publishCurriculumVersion(courseId, existingDraftVersionId, versionNumber, modules, generatedBy)
+    }
+
+    suspend fun adminRefreshCourseAnalytics(courseId: String): Result<CourseAnalyticsOverview?> {
+        requireAdminResult().getOrElse { return Result.failure(it) }
+        return catalogRepository.refreshCourseAnalytics(courseId)
+    }
+
     fun openCreateCourse(prefillInput: String = "", attachment: AttachmentInfo? = null) {
         _courseFlowState.value = CourseGenerationFlowState.PromptInput(
             initialInput = prefillInput,
@@ -1644,6 +1823,7 @@ class CognivaViewModel(
                         appContext.getString(R.string.firestore_database_id)
                     )
                     val courseRepo = CourseRepository(appContext)
+                    val catalogRepo = CourseCatalogRepository(firestore)
                     val repository = CognivaRepository(
                         dao = localDb.cognivaDao(),
                         aiGateway = FirebaseAiGateway(),
@@ -1658,6 +1838,8 @@ class CognivaViewModel(
                         currentUserId = userId,
                         userDisplayName = displayName,
                         repository = repository,
+                        courseRepository = courseRepo,
+                        catalogRepository = catalogRepo,
                         clearLocalUserCacheOnStart = switchedAccount
                     )
                 }

@@ -254,3 +254,182 @@ test("Cross-user access is strictly denied across all subcollections", async () 
     })
   );
 });
+
+test("Global STEM catalog enforces admin custom claim, soft delete, courseCount protection, and draft visibility", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const studentDb = testEnv.authenticatedContext(ALICE_UID, { admin: false }).firestore();
+  const spoofedStudentDb = testEnv.authenticatedContext(BOB_UID, { role: "admin" }).firestore();
+  const adminDb = testEnv.authenticatedContext("admin_01", { admin: true }).firestore();
+  const past = new Date(Date.now() - 3000);
+  const later = new Date(Date.now() - 1000);
+
+  // Unauthenticated cannot read catalog or analytics
+  await assertFails(unauthDb.collection("faculties").doc("fac_eng").get());
+  await assertFails(unauthDb.collection("courses").doc("crs_thermo").get());
+  await assertFails(unauthDb.collection("analytics").doc("crs_thermo").get());
+
+  // Student (even with spoofed role claim, missing admin == true) cannot create faculty/dept/course
+  await assertFails(
+    studentDb.collection("faculties").doc("fac_eng").set({
+      name: "Engineering",
+      iconKey: "engineering",
+      displayOrder: 0,
+      isArchived: false,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+  await assertFails(
+    spoofedStudentDb.collection("faculties").doc("fac_eng").set({
+      name: "Engineering",
+      iconKey: "engineering",
+      displayOrder: 0,
+      isArchived: false,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Admin can create faculty, cannot hard-delete
+  await assertSucceeds(
+    adminDb.collection("faculties").doc("fac_eng").set({
+      name: "Engineering",
+      iconKey: "engineering",
+      displayOrder: 0,
+      isArchived: false,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+  await assertFails(adminDb.collection("faculties").doc("fac_eng").delete());
+
+  // Admin cannot set server-maintained courseCount on department
+  await assertFails(
+    adminDb.collection("departments").doc("dept_mech").set({
+      facultyId: "fac_eng",
+      name: "Mechanical Engineering",
+      description: "Thermodynamics and mechanics",
+      courseCount: 99,
+      displayOrder: 0,
+      isArchived: false,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Admin can create department without courseCount
+  await assertSucceeds(
+    adminDb.collection("departments").doc("dept_mech").set({
+      facultyId: "fac_eng",
+      name: "Mechanical Engineering",
+      description: "Thermodynamics and mechanics",
+      displayOrder: 0,
+      isArchived: false,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+  await assertFails(adminDb.collection("departments").doc("dept_mech").update({ courseCount: 5, updatedAt: later }));
+  await assertFails(adminDb.collection("departments").doc("dept_mech").delete());
+
+  // Signed-in students can read faculties & departments
+  await assertSucceeds(studentDb.collection("faculties").doc("fac_eng").get());
+  await assertSucceeds(studentDb.collection("departments").doc("dept_mech").get());
+
+  // Admin creates a draft course (courseCode optional)
+  const draftCourseRef = adminDb.collection("courses").doc("crs_thermo");
+  await assertSucceeds(
+    draftCourseRef.set({
+      facultyId: "fac_eng",
+      departmentId: "dept_mech",
+      title: "Engineering Thermodynamics",
+      academicLevel: "Undergraduate",
+      description: "Laws of thermodynamics and cycles",
+      creditUnits: 3,
+      prerequisites: ["Calculus I"],
+      learningObjectives: ["Apply First Law to closed systems"],
+      coreTopics: ["First Law", "Entropy"],
+      isPublished: false,
+      isArchived: false,
+      createdAt: past,
+      updatedAt: past,
+    })
+  );
+
+  // Admin creates draft curriculum version
+  const verRef = draftCourseRef.collection("curriculumVersions").doc("v1_draft");
+  await assertSucceeds(
+    verRef.set({
+      courseId: "crs_thermo",
+      versionNumber: 1,
+      status: "draft",
+      generatedBy: "gemini",
+      modulesJson: '[{"id":"u1","unitNumber":1,"title":"Basics","skills":[]}]',
+      createdAt: past,
+    })
+  );
+
+  // Draft course and draft curriculum are hidden from students, visible to admin
+  await assertFails(studentDb.collection("courses").doc("crs_thermo").get());
+  await assertFails(studentDb.collection("courses").doc("crs_thermo").collection("curriculumVersions").doc("v1_draft").get());
+  await assertSucceeds(adminDb.collection("courses").doc("crs_thermo").get());
+  await assertSucceeds(adminDb.collection("courses").doc("crs_thermo").collection("curriculumVersions").doc("v1_draft").get());
+
+  // Admin publishes version & course
+  await assertSucceeds(verRef.update({ status: "published" }));
+  await assertSucceeds(
+    draftCourseRef.update({
+      publishedVersionId: "v1_draft",
+      isPublished: true,
+      updatedAt: later,
+    })
+  );
+  await assertFails(draftCourseRef.delete());
+
+  // Now student can read published course & published version
+  await assertSucceeds(studentDb.collection("courses").doc("crs_thermo").get());
+  await assertSucceeds(studentDb.collection("courses").doc("crs_thermo").collection("curriculumVersions").doc("v1_draft").get());
+});
+
+test("Enrollments are owner-only and analytics are admin-read, server-write only", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const adminDb = testEnv.authenticatedContext("admin_01", { admin: true }).firestore();
+  const past = new Date(Date.now() - 2000);
+
+  // Owner enrollment allowed
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("enrollments").doc("crs_thermo").set({
+      courseId: "crs_thermo",
+      curriculumVersionId: "v1_draft",
+      enrolledAt: past,
+    })
+  );
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("enrollments").doc("crs_thermo").get());
+
+  // Cross-user enrollment denied
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("enrollments").doc("crs_thermo").get());
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("enrollments").doc("crs_hijack").set({
+      courseId: "crs_hijack",
+      curriculumVersionId: "v1",
+      enrolledAt: past,
+    })
+  );
+
+  // Analytics: seed via disabled rules
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("analytics").doc("crs_thermo").set({
+      totalEnrollments: 12,
+      averageMasteryPercentage: 68.5,
+      topMisconceptions: ["Sign convention for work"],
+      updatedAt: past,
+    });
+  });
+
+  // Student cannot read or write analytics; admin can read, cannot write
+  await assertFails(aliceDb.collection("analytics").doc("crs_thermo").get());
+  await assertFails(adminDb.collection("analytics").doc("crs_thermo").set({ totalEnrollments: 999 }));
+  await assertSucceeds(adminDb.collection("analytics").doc("crs_thermo").get());
+});
+

@@ -73,10 +73,12 @@ import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.ProgressDashboardScreen
 import com.example.ui.screens.StudyWorkspaceScreen
 import com.example.ui.screens.TutoringWorkspaceScreen
+import com.example.ui.components.AdminStudioOverlay
 import com.example.ui.components.CourseDetailOverlay
 import com.example.ui.components.CourseFlashcardsOverlay
 import com.example.ui.components.CourseLessonOverlay
 import com.example.ui.components.CreateCourseOverlay
+import com.example.ui.components.StemCourseDirectoryOverlay
 import com.example.ui.theme.CognivaTheme
 import com.example.ui.viewmodel.CognivaViewModel
 import com.example.ui.viewmodel.CourseGenerationFlowState
@@ -262,6 +264,13 @@ fun CognivaAppRoot(
     val drillState by viewModel.drillState.collectAsStateWithLifecycle()
     val courses by viewModel.courses.collectAsStateWithLifecycle()
     val courseFlowState by viewModel.courseFlowState.collectAsStateWithLifecycle()
+    val catalogFaculties by viewModel.catalogFaculties.collectAsStateWithLifecycle()
+    val catalogDepartments by viewModel.catalogDepartments.collectAsStateWithLifecycle()
+    val catalogCourses by viewModel.catalogCourses.collectAsStateWithLifecycle()
+    val catalogAnalytics by viewModel.catalogAnalytics.collectAsStateWithLifecycle()
+    val isCatalogLoading by viewModel.isCatalogLoading.collectAsStateWithLifecycle()
+    val catalogError by viewModel.catalogError.collectAsStateWithLifecycle()
+    val isEnrollingInCourse by viewModel.isEnrollingInCourse.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -463,6 +472,7 @@ fun CognivaAppRoot(
                                 defaultUniversity = userProfile.university,
                                 defaultFaculty = userProfile.faculty,
                                 onOpenProfile = { openProfile() },
+                                onOpenDirectoryClick = { viewModel.openCourseDirectory() },
                                 onCreateCourseClick = { viewModel.openCreateCourse() },
                                 onOpenCourseClick = { course -> viewModel.openCourseDetail(course) },
                                 onAddCustomEntry = { uni, fac, crs, disc, top, name, def, form, cond, src ->
@@ -604,6 +614,10 @@ fun CognivaAppRoot(
                                 onNavigateToProgress = {
                                     navController.popBackStack()
                                     navigateToTab(CognivaRoutes.PROGRESS)
+                                },
+                                onOpenAdminStudio = {
+                                    navController.popBackStack()
+                                    viewModel.openAdminStudio()
                                 },
                                 onSignOut = {
                                     signOutUser(
@@ -803,6 +817,57 @@ fun CognivaAppRoot(
                         onCreated = { navigateToTab(CognivaRoutes.TUTOR) }
                     )
                 }
+            )
+        } else if (courseFlowState is CourseGenerationFlowState.DirectoryBrowser) {
+            StemCourseDirectoryOverlay(
+                faculties = catalogFaculties,
+                departments = catalogDepartments,
+                courses = catalogCourses,
+                enrolledCourses = courses,
+                isLoading = isCatalogLoading,
+                catalogError = catalogError,
+                isEnrolling = isEnrollingInCourse,
+                onLoadPublishedVersionPreview = { courseId, versionId ->
+                    viewModel.loadPublishedVersionPreview(courseId, versionId)
+                },
+                onEnrollCourse = { catalogCourse, onDone ->
+                    viewModel.enrollInCatalogCourse(catalogCourse, onDone)
+                },
+                onUpdateEnrolledCourse = { enrolled, catalogCourse, onDone ->
+                    viewModel.updateEnrolledCourse(enrolled, catalogCourse, onDone)
+                },
+                onOpenEnrolledCourse = { enrolled ->
+                    viewModel.openCourseDetail(enrolled)
+                },
+                onCreateCustomCourseClick = {
+                    viewModel.openCreateCourse()
+                },
+                onBack = { viewModel.closeCourseFlow() }
+            )
+        } else if (courseFlowState is CourseGenerationFlowState.AdminStudio && userProfile.isAdmin) {
+            AdminStudioOverlay(
+                faculties = catalogFaculties,
+                departments = catalogDepartments,
+                courses = catalogCourses,
+                analyticsByCourse = catalogAnalytics,
+                isAiAvailable = viewModel.aiAvailable,
+                onBack = { viewModel.closeCourseFlow() },
+                onSaveFaculty = { faculty, isNew -> viewModel.adminSaveFaculty(faculty, isNew) },
+                onArchiveFaculty = { id, archived -> viewModel.adminArchiveFaculty(id, archived) },
+                onSaveDepartment = { dept, isNew -> viewModel.adminSaveDepartment(dept, isNew) },
+                onArchiveDepartment = { id, archived -> viewModel.adminArchiveDepartment(id, archived) },
+                onSaveCourse = { course, isNew -> viewModel.adminSaveCourse(course, isNew) },
+                onArchiveCourse = { id, archived -> viewModel.adminArchiveCourse(id, archived) },
+                onSetCoursePublished = { course, publish -> viewModel.adminSetCoursePublished(course, publish) },
+                onLoadCurriculumVersions = { courseId -> viewModel.adminLoadCurriculumVersions(courseId) },
+                onGenerateDraftCurriculum = { course -> viewModel.adminGenerateDraftCurriculum(course) },
+                onSaveDraftCurriculum = { courseId, verId, verNum, modules, by ->
+                    viewModel.adminSaveDraftCurriculum(courseId, verId, verNum, modules, by)
+                },
+                onPublishCurriculum = { courseId, draftId, verNum, modules, by ->
+                    viewModel.adminPublishCurriculum(courseId, draftId, verNum, modules, by)
+                },
+                onRefreshCourseAnalytics = { courseId -> viewModel.adminRefreshCourseAnalytics(courseId) }
             )
         }
     }

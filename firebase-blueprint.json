@@ -168,6 +168,95 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "CatalogFaculty": {
+      "title": "CatalogFaculty",
+      "description": "Global dynamic STEM faculty/discipline category managed by admins.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "iconKey": { "type": "string" },
+        "displayOrder": { "type": "integer" },
+        "isArchived": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "iconKey", "displayOrder", "isArchived", "createdAt", "updatedAt"]
+    },
+    "CatalogDepartment": {
+      "title": "CatalogDepartment",
+      "description": "Department belonging to a dynamic faculty. courseCount is Cloud Function-owned.",
+      "type": "object",
+      "properties": {
+        "facultyId": { "type": "string" },
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "courseCount": { "type": "integer" },
+        "displayOrder": { "type": "integer" },
+        "isArchived": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["facultyId", "name", "description", "displayOrder", "isArchived", "createdAt", "updatedAt"]
+    },
+    "CatalogCourse": {
+      "title": "CatalogCourse",
+      "description": "Global catalog course blueprint (not tied to a single institution).",
+      "type": "object",
+      "properties": {
+        "facultyId": { "type": "string" },
+        "departmentId": { "type": "string" },
+        "title": { "type": "string" },
+        "courseCode": { "type": "string" },
+        "academicLevel": { "type": "string" },
+        "description": { "type": "string" },
+        "creditUnits": { "type": "integer" },
+        "prerequisites": { "type": "array", "items": { "type": "string" } },
+        "learningObjectives": { "type": "array", "items": { "type": "string" } },
+        "coreTopics": { "type": "array", "items": { "type": "string" } },
+        "publishedVersionId": { "type": "string" },
+        "isPublished": { "type": "boolean" },
+        "isArchived": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["facultyId", "departmentId", "title", "academicLevel", "description", "creditUnits", "prerequisites", "learningObjectives", "coreTopics", "isPublished", "isArchived", "createdAt", "updatedAt"]
+    },
+    "CurriculumVersion": {
+      "title": "CurriculumVersion",
+      "description": "Versioned draft or published canonical curriculum for a catalog course.",
+      "type": "object",
+      "properties": {
+        "courseId": { "type": "string" },
+        "versionNumber": { "type": "integer" },
+        "status": { "type": "string", "enum": ["draft", "published"] },
+        "generatedBy": { "type": "string", "enum": ["gemini", "admin"] },
+        "modulesJson": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["courseId", "versionNumber", "status", "generatedBy", "modulesJson", "createdAt"]
+    },
+    "Enrollment": {
+      "title": "Enrollment",
+      "description": "Idempotent record of a user enrolling in a catalog course version.",
+      "type": "object",
+      "properties": {
+        "courseId": { "type": "string" },
+        "curriculumVersionId": { "type": "string" },
+        "enrolledAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["courseId", "curriculumVersionId", "enrolledAt"]
+    },
+    "CourseAnalytics": {
+      "title": "CourseAnalytics",
+      "description": "Server-aggregated learning insights readable only by admins.",
+      "type": "object",
+      "properties": {
+        "totalEnrollments": { "type": "integer" },
+        "averageMasteryPercentage": { "type": "number" },
+        "topMisconceptions": { "type": "array", "items": { "type": "string" } },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      }
     }
   },
   "firestore": {
@@ -190,6 +279,30 @@
     "/users/{userId}/customKnowledge/{kcId}": {
       "schema": { "$ref": "#/entities/CustomKnowledge" },
       "description": "Custom course concepts uploaded by the student."
+    },
+    "/users/{userId}/enrollments/{courseId}": {
+      "schema": { "$ref": "#/entities/Enrollment" },
+      "description": "Idempotent user enrollments tied to catalog course IDs."
+    },
+    "/faculties/{facultyId}": {
+      "schema": { "$ref": "#/entities/CatalogFaculty" },
+      "description": "Global dynamic STEM faculties managed by admins."
+    },
+    "/departments/{deptId}": {
+      "schema": { "$ref": "#/entities/CatalogDepartment" },
+      "description": "Global academic departments under faculties."
+    },
+    "/courses/{courseId}": {
+      "schema": { "$ref": "#/entities/CatalogCourse" },
+      "description": "Global catalog courses; published courses readable by signed-in users."
+    },
+    "/courses/{courseId}/curriculumVersions/{versionId}": {
+      "schema": { "$ref": "#/entities/CurriculumVersion" },
+      "description": "Versioned draft and published curricula."
+    },
+    "/analytics/{courseId}": {
+      "schema": { "$ref": "#/entities/CourseAnalytics" },
+      "description": "Server-only aggregated analytics readable by admins."
     }
   }
 }

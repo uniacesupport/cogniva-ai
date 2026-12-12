@@ -11,6 +11,10 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isAdmin() {
+      return isSignedIn() && request.auth.token.admin == true;
+    }
+
     function isOwner(userId) {
       return isSignedIn() && request.auth.uid == userId;
     }
@@ -271,6 +275,146 @@ service cloud.firestore {
         allow update: if false;
         allow delete: if isOwner(userId) && isValidId(kcId);
       }
+
+      match /enrollments/{courseId} {
+        allow get: if isOwner(userId) && isValidId(courseId);
+        allow list: if isOwner(userId);
+        allow create, update: if isOwner(userId) && isValidId(courseId) &&
+                                 incoming().keys().hasAll(['courseId', 'curriculumVersionId', 'enrolledAt']) &&
+                                 incoming().keys().hasOnly(['courseId', 'curriculumVersionId', 'enrolledAt']) &&
+                                 isValidEnrollment(incoming(), courseId);
+        allow delete: if isOwner(userId) && isValidId(courseId);
+      }
+    }
+
+    function isValidCatalogFaculty(data) {
+      return data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+             data.iconKey is string && data.iconKey.size() >= 1 && data.iconKey.size() <= 40 &&
+             data.displayOrder is int && data.displayOrder >= 0 && data.displayOrder <= 1000 &&
+             data.isArchived is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCatalogDepartment(data) {
+      return data.facultyId is string && data.facultyId.size() >= 1 && data.facultyId.size() <= 128 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
+             data.description is string && data.description.size() <= 1000 &&
+             (!('courseCount' in data) || (data.courseCount is int && data.courseCount >= 0)) &&
+             data.displayOrder is int && data.displayOrder >= 0 && data.displayOrder <= 1000 &&
+             data.isArchived is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCatalogCourse(data) {
+      return data.facultyId is string && data.facultyId.size() >= 1 && data.facultyId.size() <= 128 &&
+             data.departmentId is string && data.departmentId.size() >= 1 && data.departmentId.size() <= 128 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+             (!('courseCode' in data) || data.courseCode == null || (data.courseCode is string && data.courseCode.size() <= 32)) &&
+             data.academicLevel is string && data.academicLevel.size() >= 1 && data.academicLevel.size() <= 60 &&
+             data.description is string && data.description.size() <= 4000 &&
+             data.creditUnits is int && data.creditUnits >= 0 && data.creditUnits <= 30 &&
+             data.prerequisites is list && data.prerequisites.size() <= 30 &&
+             data.learningObjectives is list && data.learningObjectives.size() <= 40 &&
+             data.coreTopics is list && data.coreTopics.size() <= 50 &&
+             (!('publishedVersionId' in data) || data.publishedVersionId == null || (data.publishedVersionId is string && data.publishedVersionId.size() <= 128)) &&
+             data.isPublished is bool &&
+             data.isArchived is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCurriculumVersion(data, courseId) {
+      return data.courseId == courseId &&
+             data.versionNumber is int && data.versionNumber >= 1 && data.versionNumber <= 10000 &&
+             data.status in ['draft', 'published'] &&
+             data.generatedBy in ['gemini', 'admin'] &&
+             data.modulesJson is string && data.modulesJson.size() >= 2 && data.modulesJson.size() <= 500000 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidEnrollment(data, courseId) {
+      return data.courseId == courseId &&
+             data.curriculumVersionId is string && data.curriculumVersionId.size() >= 1 && data.curriculumVersionId.size() <= 128 &&
+             isValidTimestamp(data.enrolledAt);
+    }
+
+    // Global STEM Course Directory (Firestore single source of truth; writes enforced via admin custom claim)
+    match /faculties/{facultyId} {
+      allow read: if isSignedIn();
+      allow create: if isAdmin() && isValidId(facultyId) &&
+                       incoming().keys().hasAll(['name', 'iconKey', 'displayOrder', 'isArchived', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['name', 'iconKey', 'displayOrder', 'isArchived', 'createdAt', 'updatedAt']) &&
+                       isValidCatalogFaculty(incoming());
+      allow update: if isAdmin() && isValidId(facultyId) &&
+                       isValidCatalogFaculty(incoming()) &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['name', 'iconKey', 'displayOrder', 'isArchived', 'updatedAt']);
+      allow delete: if false; // Soft delete only
+    }
+
+    match /departments/{deptId} {
+      allow read: if isSignedIn();
+      // courseCount is maintained exclusively by Cloud Functions / Admin SDK
+      allow create: if isAdmin() && isValidId(deptId) &&
+                       !('courseCount' in incoming()) &&
+                       incoming().keys().hasAll(['facultyId', 'name', 'description', 'displayOrder', 'isArchived', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['facultyId', 'name', 'description', 'displayOrder', 'isArchived', 'createdAt', 'updatedAt']) &&
+                       isValidCatalogDepartment(incoming());
+      allow update: if isAdmin() && isValidId(deptId) &&
+                       !incoming().diff(existing()).affectedKeys().hasAny(['courseCount']) &&
+                       isValidCatalogDepartment(incoming()) &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['facultyId', 'name', 'description', 'displayOrder', 'isArchived', 'updatedAt']);
+      allow delete: if false; // Soft delete only
+    }
+
+    match /courses/{courseId} {
+      allow read: if isSignedIn() && (existing().isPublished == true || isAdmin());
+      allow create: if isAdmin() && isValidId(courseId) &&
+                       incoming().keys().hasAll([
+                         'facultyId', 'departmentId', 'title', 'academicLevel',
+                         'description', 'creditUnits', 'prerequisites',
+                         'learningObjectives', 'coreTopics', 'isPublished',
+                         'isArchived', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'facultyId', 'departmentId', 'title', 'courseCode', 'academicLevel',
+                         'description', 'creditUnits', 'prerequisites',
+                         'learningObjectives', 'coreTopics', 'publishedVersionId', 'isPublished',
+                         'isArchived', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidCatalogCourse(incoming());
+      allow update: if isAdmin() && isValidId(courseId) &&
+                       isValidCatalogCourse(incoming()) &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'facultyId', 'departmentId', 'title', 'courseCode', 'academicLevel',
+                         'description', 'creditUnits', 'prerequisites',
+                         'learningObjectives', 'coreTopics', 'publishedVersionId', 'isPublished',
+                         'isArchived', 'updatedAt'
+                       ]);
+      allow delete: if false; // Soft delete only
+
+      match /curriculumVersions/{versionId} {
+        allow read: if isSignedIn() && (existing().status == 'published' || isAdmin());
+        allow create: if isAdmin() && isValidId(versionId) &&
+                         incoming().keys().hasAll(['courseId', 'versionNumber', 'status', 'generatedBy', 'modulesJson', 'createdAt']) &&
+                         incoming().keys().hasOnly(['courseId', 'versionNumber', 'status', 'generatedBy', 'modulesJson', 'createdAt']) &&
+                         isValidCurriculumVersion(incoming(), courseId);
+        allow update: if isAdmin() && isValidId(versionId) &&
+                         isValidCurriculumVersion(incoming(), courseId) &&
+                         incoming().courseId == existing().courseId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['versionNumber', 'status', 'generatedBy', 'modulesJson']);
+        allow delete: if false;
+      }
+    }
+
+    match /analytics/{courseId} {
+      allow read: if isAdmin();
+      allow write: if false; // Server-only (Cloud Functions / Admin SDK)
     }
   }
 }

@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.Contrast
@@ -56,6 +57,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -93,6 +95,7 @@ fun ProfileScreen(
     onRefreshCloudSync: () -> Unit,
     onClearTemporaryCache: () -> Unit,
     onNavigateToProgress: () -> Unit,
+    onOpenAdminStudio: () -> Unit = {},
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -419,6 +422,19 @@ fun ProfileScreen(
                 )
             }
 
+            if (profileState.isAdmin) {
+                item {
+                    ProfileNavigationCard(
+                        icon = Icons.Outlined.AdminPanelSettings,
+                        title = "Admin Studio",
+                        subtitle = "Manage global STEM catalog & published curricula",
+                        onClick = onOpenAdminStudio,
+                        testTag = "profile_admin_studio_row",
+                        accentTint = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+
             // Dedicated Sign Out Row
             item {
                 Surface(
@@ -530,12 +546,15 @@ private fun ProfileNavigationCard(
     title: String,
     subtitle: String,
     onClick: () -> Unit,
-    testTag: String
+    testTag: String,
+    accentTint: Color? = null
 ) {
+    val resolvedTint = accentTint ?: MaterialTheme.colorScheme.onSurface
+    val borderColor = accentTint?.copy(alpha = 0.4f) ?: MaterialTheme.colorScheme.outlineVariant
     Surface(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(1.dp, borderColor),
         modifier = Modifier
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.large)
@@ -558,14 +577,14 @@ private fun ProfileNavigationCard(
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurface,
+                    tint = resolvedTint,
                     modifier = Modifier.size(22.dp)
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = title,
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = resolvedTint
                     )
                     Text(
                         text = subtitle,

@@ -106,7 +106,8 @@ data class RemoteUserProfile(
     val userId: String = "",
     val displayName: String = "",
     val university: String? = null,
-    val faculty: String? = null
+    val faculty: String? = null,
+    val isAdmin: Boolean = false
 )
 
 class FirestoreSyncRepository(
@@ -124,10 +125,24 @@ class FirestoreSyncRepository(
         auth.currentUser?.uid
             ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
 
+    suspend fun refreshAdminClaim(forceRefresh: Boolean = true): Boolean {
+        return try {
+            val user = auth.currentUser ?: return false
+            val tokenResult = user.getIdToken(forceRefresh).await()
+            tokenResult.claims["admin"] == true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     suspend fun ensureUserProfile(displayName: String?): Result<RemoteUserProfile> {
         var path = "users"
         return try {
             val uid = requireUserId()
+            // Admin privileges come exclusively from Firebase Auth custom claims, never Firestore user doc fields.
+            val isAdmin = refreshAdminClaim(forceRefresh = true)
             val docRef = db.collection("users").document(uid)
             path = docRef.path
             val snap = docRef.get().await()
@@ -146,7 +161,8 @@ class FirestoreSyncRepository(
                         userId = uid,
                         displayName = safeName,
                         university = null,
-                        faculty = null
+                        faculty = null,
+                        isAdmin = isAdmin
                     )
                 )
             } else {
@@ -164,7 +180,8 @@ class FirestoreSyncRepository(
                         userId = uid,
                         displayName = existingName,
                         university = existingUni,
-                        faculty = existingFac
+                        faculty = existingFac,
+                        isAdmin = isAdmin
                     )
                 )
             }
@@ -212,12 +229,14 @@ class FirestoreSyncRepository(
                     )
                 ).await()
             }
+            val isAdmin = refreshAdminClaim(forceRefresh = false)
             Result.success(
                 RemoteUserProfile(
                     userId = uid,
                     displayName = cleanName,
                     university = cleanUni,
-                    faculty = cleanFac
+                    faculty = cleanFac,
+                    isAdmin = isAdmin
                 )
             )
         } catch (e: CancellationException) {

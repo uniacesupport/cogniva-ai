@@ -257,6 +257,8 @@ class CourseRepository(
         obj.put("sourceText", c.sourceText)
         obj.put("createdAt", c.createdAt)
         obj.put("updatedAt", c.updatedAt)
+        obj.put("catalogCourseId", c.catalogCourseId ?: JSONObject.NULL)
+        obj.put("enrolledCurriculumVersionId", c.enrolledCurriculumVersionId ?: JSONObject.NULL)
 
         val masteredArr = JSONArray()
         for (m in c.masteredSkillIds) {
@@ -313,6 +315,16 @@ class CourseRepository(
             val sourceText = cObj.optString("sourceText", "")
             val createdAt = cObj.optLong("createdAt", System.currentTimeMillis())
             val updatedAt = cObj.optLong("updatedAt", createdAt)
+            val catalogCourseId = if (cObj.isNull("catalogCourseId")) {
+                null
+            } else {
+                cObj.optString("catalogCourseId", "").trim().takeIf { it.isNotEmpty() }
+            }
+            val enrolledCurriculumVersionId = if (cObj.isNull("enrolledCurriculumVersionId")) {
+                null
+            } else {
+                cObj.optString("enrolledCurriculumVersionId", "").trim().takeIf { it.isNotEmpty() }
+            }
 
             val masteredSet = mutableSetOf<String>()
             val masteredArr = cObj.optJSONArray("masteredSkillIds") ?: JSONArray()
@@ -376,7 +388,9 @@ class CourseRepository(
                     units = unitsList,
                     masteredSkillIds = masteredSet,
                     createdAt = createdAt,
-                    updatedAt = updatedAt
+                    updatedAt = updatedAt,
+                    catalogCourseId = catalogCourseId,
+                    enrolledCurriculumVersionId = enrolledCurriculumVersionId
                 )
             )
         }
