@@ -37,6 +37,7 @@ import com.example.domain.ai.FlashcardRecallStatus
 import com.example.domain.ai.LessonChatMessage
 import com.example.domain.ai.StepChoicesResult
 import com.example.domain.engine.DocumentAttachmentProcessor
+import com.example.domain.engine.TutoringFlowSupport
 import com.example.domain.model.AdaptiveRecommendation
 import com.example.domain.model.AttachmentInfo
 import com.example.domain.model.CatalogCourse
@@ -808,6 +809,22 @@ class CognivaViewModel(
         if (problemText.isBlank() && attachment == null) {
             _statusMessage.value = "Please enter a problem statement or attach a photo / PDF first."
             return
+        }
+        if (attachment == null && !isCheckMyWork) {
+            val existingInProgress = TutoringFlowSupport.findMatchingInProgressSession(
+                sessions = sessions.value,
+                problemText = problemText,
+                course = course
+            )
+            if (existingInProgress != null) {
+                dismissPendingTutorSession(restoreOverlay = false)
+                _activeStepChoices.value = null
+                _activeSessionId.value = existingInProgress.id
+                _statusMessage.value = "Resumed your in-progress session."
+                onStarted?.invoke()
+                onCreated(existingInProgress.id)
+                return
+            }
         }
         sessionLaunchJob?.cancel()
         val token = ++sessionLaunchToken

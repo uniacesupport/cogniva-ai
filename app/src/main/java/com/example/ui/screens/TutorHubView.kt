@@ -48,11 +48,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.entity.TutoringSessionEntity
 import com.example.domain.engine.TutoringFlowSupport
+import com.example.domain.model.SessionState
 import com.example.ui.components.StaggeredCardEntrance
 import com.example.ui.theme.NightScholarBg
 import com.example.ui.theme.ScholarCobalt
 import com.example.ui.theme.ScholarCobaltDark
 import com.example.ui.theme.StatusVerifiedGreen
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun TutorHubView(
@@ -64,6 +68,20 @@ fun TutorHubView(
 ) {
     val hubSections = remember(sessions) {
         TutoringFlowSupport.partitionTutorHubSessions(sessions)
+    }
+    val duplicateInProgressTitles = remember(hubSections.inProgress) {
+        hubSections.inProgress
+            .groupingBy { (it.title.ifBlank { it.rawInputText }).trim().lowercase(Locale.ROOT) }
+            .eachCount()
+            .filterValues { it > 1 }
+            .keys
+    }
+    val duplicateCompletedTitles = remember(hubSections.recentlyCompleted) {
+        hubSections.recentlyCompleted
+            .groupingBy { (it.title.ifBlank { it.rawInputText }).trim().lowercase(Locale.ROOT) }
+            .eachCount()
+            .filterValues { it > 1 }
+            .keys
     }
 
     val accentBlue = if (MaterialTheme.colorScheme.background == NightScholarBg) {
@@ -174,12 +192,14 @@ fun TutorHubView(
                     items = hubSections.inProgress,
                     key = { _, session -> "in_progress_${session.id}" }
                 ) { index, session ->
+                    val titleKey = (session.title.ifBlank { session.rawInputText }).trim().lowercase(Locale.ROOT)
                     StaggeredCardEntrance(index = index) {
                         TutorHubSessionCard(
                             session = session,
                             isCompleted = false,
                             accentColor = accentBlue,
                             actionLabel = "Resume Session",
+                            showTimestamp = titleKey in duplicateInProgressTitles,
                             onClick = { onResumeSession(session.id) },
                             testTag = "tutor_hub_resume_${session.id}"
                         )
@@ -201,12 +221,14 @@ fun TutorHubView(
                     items = hubSections.recentlyCompleted,
                     key = { _, session -> "completed_${session.id}" }
                 ) { index, session ->
+                    val titleKey = (session.title.ifBlank { session.rawInputText }).trim().lowercase(Locale.ROOT)
                     StaggeredCardEntrance(index = index) {
                         TutorHubSessionCard(
                             session = session,
                             isCompleted = true,
                             accentColor = StatusVerifiedGreen,
                             actionLabel = "Review Session",
+                            showTimestamp = titleKey in duplicateCompletedTitles,
                             onClick = { onReviewSession(session.id) },
                             testTag = "tutor_hub_review_${session.id}"
                         )
@@ -289,6 +311,7 @@ private fun TutorHubSessionCard(
     isCompleted: Boolean,
     accentColor: Color,
     actionLabel: String,
+    showTimestamp: Boolean = false,
     onClick: () -> Unit,
     testTag: String
 ) {
@@ -296,12 +319,23 @@ private fun TutorHubSessionCard(
     val progressLabel = remember(session) {
         TutoringFlowSupport.buildSessionProgressLabel(session)
     }
-    val progressFraction = remember(session.currentStepIndex, session.totalSteps, isCompleted) {
-        when {
-            isCompleted -> 1f
-            session.totalSteps > 0 -> ((session.currentStepIndex.toFloat()) / session.totalSteps.toFloat()).coerceIn(0f, 1f)
-            else -> 0f
-        }
+    val progressFraction = remember(session.sessionState, session.currentStepIndex, session.totalSteps) {
+        TutoringFlowSupport.computeSessionProgressFraction(session)
+    }
+    val isFinalVerification = !isCompleted && session.sessionState == SessionState.INDEPENDENT_CHECK.name
+    val pillLabel = when {
+        isCompleted -> "Completed"
+        isFinalVerification -> "Final Verification"
+        else -> "In Progress"
+    }
+    val pillColor = if (isFinalVerification) {
+        MaterialTheme.colorScheme.tertiary
+    } else {
+        accentColor
+    }
+    val updatedLabel = remember(session.updatedAt, showTimestamp) {
+        if (!showTimestamp) null
+        else SimpleDateFormat("MMM d · h:mm a", Locale.getDefault()).format(Date(session.updatedAt))
     }
 
     Card(
@@ -336,7 +370,7 @@ private fun TutorHubSessionCard(
                 )
                 Spacer(Modifier.width(8.dp))
                 Surface(
-                    color = accentColor.copy(alpha = 0.12f),
+                    color = pillColor.copy(alpha = 0.12f),
                     shape = RoundedCornerShape(8.dp)
                 ) {
                     Row(
@@ -348,15 +382,15 @@ private fun TutorHubSessionCard(
                             Icon(
                                 imageVector = Icons.Outlined.CheckCircle,
                                 contentDescription = null,
-                                tint = accentColor,
+                                tint = pillColor,
                                 modifier = Modifier.size(13.dp)
                             )
                         }
                         Text(
-                            text = if (isCompleted) "Completed" else "In Progress",
+                            text = pillLabel,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
-                            color = accentColor
+                            color = pillColor
                         )
                     }
                 }
@@ -378,6 +412,16 @@ private fun TutorHubSessionCard(
                 overflow = TextOverflow.Ellipsis
             )
 
+            if (updatedLabel != null) {
+                Text(
+                    text = "Updated $updatedLabel",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
             if (!isCompleted && session.totalSteps > 0) {
                 LinearProgressIndicator(
                     progress = { progressFraction },
@@ -385,7 +429,7 @@ private fun TutorHubSessionCard(
                         .fillMaxWidth()
                         .height(5.dp)
                         .clip(RoundedCornerShape(999.dp)),
-                    color = accentColor,
+                    color = pillColor,
                     trackColor = MaterialTheme.colorScheme.surfaceVariant
                 )
             }

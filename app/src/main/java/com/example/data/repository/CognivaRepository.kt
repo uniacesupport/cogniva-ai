@@ -613,6 +613,7 @@ class CognivaRepository(
         isCheckMyWork: Boolean = false
     ) {
         val existing = dao.getSessionById(sessionId) ?: return
+        if (existing.sessionState == SessionState.SESSION_COMPLETED.name) return
         val cleanText = confirmedText.trim()
         if (cleanText.isEmpty()) return
 
@@ -1120,6 +1121,7 @@ class CognivaRepository(
 
     suspend fun requestClarification(sessionId: String, questionText: String) {
         val session = dao.getSessionById(sessionId) ?: return
+        if (session.sessionState == SessionState.SESSION_COMPLETED.name) return
         val steps = dao.getStepsForSession(sessionId)
         val pausedStep = steps.getOrNull(session.currentStepIndex) ?: return
 

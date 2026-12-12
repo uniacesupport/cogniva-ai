@@ -44,6 +44,12 @@ Previously, closing a tutoring session with **X**, system **Back**, **View Maste
 - `app/src/main/java/com/example/MainActivity.kt`: Wired `sessions`, `onCloseSession`, `onOpenSession`, `onNewProblem`, and `onViewMastery`.
 - `app/src/test/java/com/example/TutorSessionHubTest.kt`: Unit tests for lifecycle classification, multiple in-progress session partitioning, ordering, and progress labels.
 
+## Refinements Added
+- **Duplicate in-progress session prevention**: `CognivaViewModel.startNewSession` calls `TutoringFlowSupport.findMatchingInProgressSession(...)` (for non-attachment, non-Check-My-Work launches) to resume an existing unfinished session matching the same normalized problem text and course instead of creating duplicate Room/Firestore records. Completed sessions are never matched so students can intentionally practice again after finishing.
+- **Timestamp disambiguation**: When two distinct persisted records already share the same title inside a hub section, `TutorHubSessionCard` shows a compact `Updated MMM d · h:mm a` caption without hiding or deleting backend data.
+- **Final Verification progress clarity**: `TutoringFlowSupport.computeSessionProgressFraction(...)` treats Final Verification as its own stage (`totalSteps + 1`), so a 3-step problem progresses strictly as `Step 1 (0%) → Step 2 (25%) → Step 3 (50%, "Verification next") → Final Verification (75%, distinct pill & "3/3 steps done · Verification pending") → Completed (100%, "3/3 steps · Verified")`. Redundant course names are stripped from the progress subtitle.
+- **Complete read-only protection**: Added early `SESSION_COMPLETED` return guards in `confirmProblemStatement` and `requestClarification` alongside `submitStudentResponse`, `requestNextHint`, `generateChoicesForCurrentStep`, and `revealCurrentStep`. Completed sessions display `Review · <Discipline>` in the top bar.
+
 ## Verification
 - `compile_applet` succeeds cleanly.
 - Targeted unit tests pass: `TutorSessionHubTest`, `TutoringFlowSupportTest`, `CognivaEngineTest`, `OnboardingModelsTest`, `CourseCatalogLogicTest`.

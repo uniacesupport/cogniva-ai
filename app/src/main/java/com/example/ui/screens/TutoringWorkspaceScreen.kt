@@ -419,6 +419,8 @@ fun TutoringWorkspaceScreen(
                             text = when {
                                 compactImeLayout && steps.isNotEmpty() ->
                                     "Step ${(session.currentStepIndex + 1).coerceAtMost(steps.size)} of ${steps.size}"
+                                state == SessionState.SESSION_COMPLETED ->
+                                    "Review · ${session.discipline}"
                                 state == SessionState.INPUT_VALIDATION ->
                                     "Confirm Problem · ${session.discipline}"
                                 else ->

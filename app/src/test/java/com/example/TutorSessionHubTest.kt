@@ -5,6 +5,8 @@ import com.example.domain.engine.TutorSessionLifecycleStatus
 import com.example.domain.engine.TutoringFlowSupport
 import com.example.domain.model.SessionState
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -15,9 +17,11 @@ class TutorSessionHubTest {
         title: String,
         state: SessionState,
         discipline: String = "Engineering",
+        course: String? = null,
         topic: String = "",
         currentStepIndex: Int = 0,
         totalSteps: Int = 3,
+        independentCompleted: Boolean = state == SessionState.SESSION_COMPLETED,
         updatedAt: Long = 1000L
     ) = TutoringSessionEntity(
         id = id,
@@ -34,7 +38,7 @@ class TutorSessionHubTest {
         discipline = discipline,
         university = null,
         faculty = null,
-        course = null,
+        course = course,
         topic = topic,
         subtopic = "",
         activeKnowledgeComponentId = null,
@@ -45,7 +49,7 @@ class TutorSessionHubTest {
         totalSteps = totalSteps,
         extractionStatus = "VERIFIED",
         aiCapabilityStatus = "VERIFIED",
-        independentCompleted = state == SessionState.SESSION_COMPLETED,
+        independentCompleted = independentCompleted,
         hintsUsedCount = 0,
         clarificationCount = 0,
         createdAt = 500L,
@@ -88,72 +92,117 @@ class TutorSessionHubTest {
     }
 
     @Test
-    fun partitionTutorHubSessions_preservesCompletedSessionAsReadOnlyAfterReview() {
-        val completed = makeSession(
-            id = "done_1",
-            title = "Fluid Classification",
-            state = SessionState.SESSION_COMPLETED,
-            currentStepIndex = 2,
-            totalSteps = 3,
-            updatedAt = 900L
+    fun findMatchingInProgressSession_reusesUnfinishedAndIgnoresCompleted() {
+        val prompt = "Guide me through understanding and applying: Distinguish between fluids and solids (Fundamentals of Fluid Mechanics)"
+        val sessions = listOf(
+            makeSession(
+                id = "done_1",
+                title = prompt,
+                state = SessionState.SESSION_COMPLETED,
+                course = "Fundamentals of Fluid Mechanics",
+                updatedAt = 900L
+            ),
+            makeSession(
+                id = "active_old",
+                title = prompt,
+                state = SessionState.WAITING_FOR_STUDENT,
+                course = "Fundamentals of Fluid Mechanics",
+                updatedAt = 200L
+            ),
+            makeSession(
+                id = "active_new",
+                title = "  $prompt  ",
+                state = SessionState.INDEPENDENT_CHECK,
+                course = "fundamentals of fluid mechanics",
+                updatedAt = 500L
+            )
         )
-        val sections = TutoringFlowSupport.partitionTutorHubSessions(listOf(completed))
-        assertTrue(sections.inProgress.isEmpty())
-        assertEquals(1, sections.recentlyCompleted.size)
-        assertEquals(SessionState.SESSION_COMPLETED.name, sections.recentlyCompleted.first().sessionState)
-        assertEquals(900L, sections.recentlyCompleted.first().updatedAt)
-        assertTrue(sections.recentlyCompleted.first().independentCompleted)
+
+        val match = TutoringFlowSupport.findMatchingInProgressSession(
+            sessions = sessions,
+            problemText = prompt,
+            course = "Fundamentals of Fluid Mechanics"
+        )
+        assertNotNull(match)
+        assertEquals("active_new", match?.id)
+
+        val completedOnlyMatch = TutoringFlowSupport.findMatchingInProgressSession(
+            sessions = listOf(sessions.first()),
+            problemText = prompt,
+            course = "Fundamentals of Fluid Mechanics"
+        )
+        assertNull(completedOnlyMatch)
     }
 
     @Test
-    fun buildSessionProgressLabel_formatsInProgressAndCompletedClearly() {
-        val inProgress = makeSession(
+    fun computeSessionProgressFraction_distinguishesLastStepVerificationAndCompleted() {
+        val step1 = makeSession("s1", "P", SessionState.WAITING_FOR_STUDENT, currentStepIndex = 0, totalSteps = 3)
+        val step2 = makeSession("s2", "P", SessionState.WAITING_FOR_STUDENT, currentStepIndex = 1, totalSteps = 3)
+        val step3 = makeSession("s3", "P", SessionState.WAITING_FOR_STUDENT, currentStepIndex = 2, totalSteps = 3)
+        val finalCheck = makeSession("s4", "P", SessionState.INDEPENDENT_CHECK, currentStepIndex = 2, totalSteps = 3)
+        val done = makeSession("s5", "P", SessionState.SESSION_COMPLETED, currentStepIndex = 2, totalSteps = 3)
+
+        assertEquals(0.0f, TutoringFlowSupport.computeSessionProgressFraction(step1), 0.001f)
+        assertEquals(0.25f, TutoringFlowSupport.computeSessionProgressFraction(step2), 0.001f)
+        assertEquals(0.50f, TutoringFlowSupport.computeSessionProgressFraction(step3), 0.001f)
+        assertEquals(0.75f, TutoringFlowSupport.computeSessionProgressFraction(finalCheck), 0.001f)
+        assertEquals(1.0f, TutoringFlowSupport.computeSessionProgressFraction(done), 0.001f)
+    }
+
+    @Test
+    fun buildSessionProgressLabel_avoidsRepeatingCourseAndDistinguishesVerification() {
+        val lastStep = makeSession(
             id = "p1",
-            title = "Fluid Shear Problem",
+            title = "Distinguishing Between Fluids and Solids",
             state = SessionState.WAITING_FOR_STUDENT,
-            topic = "Deformation Under Shear Stress",
-            currentStepIndex = 1,
+            course = "Fundamentals of Fluid Mechanics",
+            topic = "Fundamentals of Fluid Mechanics",
+            currentStepIndex = 2,
             totalSteps = 3
         )
         assertEquals(
-            "Step 2 of 3 · Deformation Under Shear Stress",
-            TutoringFlowSupport.buildSessionProgressLabel(inProgress)
+            "Step 3 of 3 · Verification next",
+            TutoringFlowSupport.buildSessionProgressLabel(lastStep)
         )
 
         val finalCheck = makeSession(
             id = "p2",
-            title = "Final Check",
+            title = "Distinguishing Between Fluids and Solids",
             state = SessionState.INDEPENDENT_CHECK,
-            topic = "Viscosity",
+            course = "Fundamentals of Fluid Mechanics",
+            topic = "Fundamentals of Fluid Mechanics",
             currentStepIndex = 2,
             totalSteps = 3
         )
         assertEquals(
-            "Final Verification · Viscosity",
+            "3/3 steps done · Verification pending",
             TutoringFlowSupport.buildSessionProgressLabel(finalCheck)
         )
 
-        val needsConfirm = makeSession(
-            id = "p3",
-            title = "Photo Upload",
-            state = SessionState.INPUT_VALIDATION,
-            totalSteps = 0
-        )
-        assertEquals(
-            "Needs confirmation",
-            TutoringFlowSupport.buildSessionProgressLabel(needsConfirm)
-        )
-
-        val completed = makeSession(
+        val verified = makeSession(
             id = "c1",
             title = "Fluid Classification",
             state = SessionState.SESSION_COMPLETED,
             currentStepIndex = 2,
-            totalSteps = 3
+            totalSteps = 3,
+            independentCompleted = true
+        )
+        assertEquals(
+            "3/3 steps · Verified",
+            TutoringFlowSupport.buildSessionProgressLabel(verified)
+        )
+
+        val assistedComplete = makeSession(
+            id = "c2",
+            title = "Fluid Classification",
+            state = SessionState.SESSION_COMPLETED,
+            currentStepIndex = 2,
+            totalSteps = 3,
+            independentCompleted = false
         )
         assertEquals(
             "3/3 steps completed",
-            TutoringFlowSupport.buildSessionProgressLabel(completed)
+            TutoringFlowSupport.buildSessionProgressLabel(assistedComplete)
         )
     }
 }
