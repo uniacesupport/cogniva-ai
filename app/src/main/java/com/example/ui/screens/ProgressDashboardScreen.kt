@@ -54,6 +54,7 @@ import com.example.domain.model.VerificationStatus
 import com.example.ui.components.MathFormattedText
 import com.example.ui.components.MetricSummaryTile
 import com.example.ui.components.ProfileAvatarButton
+import com.example.ui.components.StaggeredCardEntrance
 import com.example.ui.components.VerificationBadge
 import java.util.Locale
 
@@ -143,49 +144,53 @@ fun ProgressDashboardScreen(
 
             // 2x2 Transparent Metric Grid
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        MetricSummaryTile(
-                            label = "Independent Rate",
-                            value = independentRateText,
-                            subtitle = "$independentCorrect / ${eligibleIndependent.size} eligible attempts",
-                            modifier = Modifier.weight(1f)
-                        )
-                        MetricSummaryTile(
-                            label = "Assisted Rate",
-                            value = assistedRateText,
-                            subtitle = "$assistedCorrect / ${assistedAttempts.size} hinted attempts",
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        MetricSummaryTile(
-                            label = "Sessions Started",
-                            value = "${sessions.size}",
-                            subtitle = "$completedSessions completed",
-                            modifier = Modifier.weight(1f)
-                        )
-                        MetricSummaryTile(
-                            label = "Independent Solves",
-                            value = "$independentSessions",
-                            subtitle = "Zero hints used",
-                            modifier = Modifier.weight(1f)
-                        )
+                StaggeredCardEntrance(index = 0) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            MetricSummaryTile(
+                                label = "Independent Rate",
+                                value = independentRateText,
+                                subtitle = "$independentCorrect / ${eligibleIndependent.size} eligible attempts",
+                                modifier = Modifier.weight(1f)
+                            )
+                            MetricSummaryTile(
+                                label = "Assisted Rate",
+                                value = assistedRateText,
+                                subtitle = "$assistedCorrect / ${assistedAttempts.size} hinted attempts",
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            MetricSummaryTile(
+                                label = "Sessions Started",
+                                value = "${sessions.size}",
+                                subtitle = "$completedSessions completed",
+                                modifier = Modifier.weight(1f)
+                            )
+                            MetricSummaryTile(
+                                label = "Independent Solves",
+                                value = "$independentSessions",
+                                subtitle = "Zero hints used",
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
                 }
             }
 
             // Active Recall & Mistake Drills Section
             item {
+                StaggeredCardEntrance(index = 1) {
                 Card(
                     shape = MaterialTheme.shapes.large,
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -279,6 +284,7 @@ fun ProgressDashboardScreen(
                             }
                         }
                     }
+                }
                 }
             }
 

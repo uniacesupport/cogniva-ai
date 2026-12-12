@@ -14,6 +14,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -100,6 +101,8 @@ import com.example.ui.components.MathFormattedText
 import com.example.ui.components.MathSymbolBar
 import com.example.ui.components.ProfileAvatarButton
 import com.example.ui.components.VerificationBadge
+import com.example.ui.components.rememberInteractiveCardMotion
+import com.example.ui.components.subtlePressScale
 import com.example.ui.theme.OxfordNavy
 import java.io.File
 
@@ -786,7 +789,11 @@ fun StudyWorkspaceScreen(
                 }
             } else {
                 items(sessions, key = { it.id }) { session ->
-                    Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .padding(horizontal = 16.dp)
+                            .animateItem()
+                    ) {
                         SessionHistoryCard(
                             session = session,
                             onResume = { onResumeSession(session.id) },
@@ -810,13 +817,24 @@ private fun SessionHistoryCard(
     val status = VerificationStatus.entries.firstOrNull { it.name == session.aiCapabilityStatus }
         ?: VerificationStatus.UNAVAILABLE
 
+    val interactionSource = remember { MutableInteractionSource() }
+    val cardMotion = rememberInteractiveCardMotion(
+        interactionSource = interactionSource,
+        restElevation = 1.dp,
+        hoveredElevation = 3.dp,
+        pressedElevation = 6.dp,
+        pressedScale = 0.985f
+    )
     Card(
         onClick = onResume,
+        interactionSource = interactionSource,
         shape = MaterialTheme.shapes.medium,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = cardMotion.elevation),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
+            .subtlePressScale(cardMotion.scale)
             .testTag("session_card_${session.id}")
     ) {
         Column(

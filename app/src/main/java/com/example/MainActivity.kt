@@ -6,6 +6,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -73,6 +74,7 @@ import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.ProgressDashboardScreen
 import com.example.ui.screens.StudyWorkspaceScreen
 import com.example.ui.screens.TutoringWorkspaceScreen
+import com.example.ui.components.AcademicMotion
 import com.example.ui.components.AdminStudioOverlay
 import com.example.ui.components.CourseDetailOverlay
 import com.example.ui.components.CourseFlashcardsOverlay
@@ -364,7 +366,11 @@ fun CognivaAppRoot(
                 Box(modifier = Modifier.weight(1f).fillMaxSize()) {
                     NavHost(
                         navController = navController,
-                        startDestination = CognivaRoutes.STUDY
+                        startDestination = CognivaRoutes.STUDY,
+                        enterTransition = { AcademicMotion.tabEnterTransition() },
+                        exitTransition = { AcademicMotion.tabExitTransition() },
+                        popEnterTransition = { AcademicMotion.tabEnterTransition() },
+                        popExitTransition = { AcademicMotion.tabExitTransition() }
                     ) {
                         composable(CognivaRoutes.STUDY) {
                             StudyWorkspaceScreen(
@@ -582,7 +588,13 @@ fun CognivaAppRoot(
                             )
                         }
 
-                        composable(CognivaRoutes.PROFILE) {
+                        composable(
+                            route = CognivaRoutes.PROFILE,
+                            enterTransition = { AcademicMotion.profileEnterTransition() },
+                            exitTransition = { AcademicMotion.profileExitTransition() },
+                            popEnterTransition = { AcademicMotion.tabEnterTransition() },
+                            popExitTransition = { AcademicMotion.profileExitTransition() }
+                        ) {
                             val independentSolves = sessions.count {
                                 it.sessionState == SessionState.SESSION_COMPLETED.name && it.independentCompleted
                             }
@@ -691,14 +703,26 @@ fun CognivaAppRoot(
         CreateCourseOverlay(
             state = courseFlowState,
             onClose = { viewModel.closeCourseFlow() },
-            onSubmitPrompt = { ctx, prompt, attachment, sizeLevel ->
-                viewModel.submitCoursePrompt(ctx, prompt, attachment, sizeLevel)
+            onSubmitPrompt = { ctx, prompt, attachment, depth ->
+                viewModel.submitCoursePrompt(ctx, prompt, attachment, depth)
             },
-            onChangeCourseSize = { ctx, newSizeLevel ->
-                viewModel.changeCourseSize(ctx, newSizeLevel)
+            onChangeCourseDepth = { ctx, newDepth ->
+                viewModel.changeCourseDepth(ctx, newDepth)
             },
             onToggleSkill = { uIdx, sIdx ->
                 viewModel.toggleCurriculumSkill(uIdx, sIdx)
+            },
+            onToggleUnit = { uIdx ->
+                viewModel.toggleCurriculumUnit(uIdx)
+            },
+            onRenameUnit = { uIdx, newTitle ->
+                viewModel.renameCurriculumUnit(uIdx, newTitle)
+            },
+            onRenameCourseTitle = { newTitle ->
+                viewModel.renameCourseTitle(newTitle)
+            },
+            onMoveUnit = { uIdx, direction ->
+                viewModel.moveCurriculumUnit(uIdx, direction)
             },
             onRefineOutline = { ctx, instruction ->
                 viewModel.refineCourseOutline(ctx, instruction)
@@ -708,167 +732,208 @@ fun CognivaAppRoot(
             }
         )
 
-        if (courseFlowState is CourseGenerationFlowState.CourseDetail) {
-            val detailCourse = (courseFlowState as CourseGenerationFlowState.CourseDetail).course
-            CourseDetailOverlay(
-                course = detailCourse,
-                onBack = { viewModel.closeCourseFlow() },
-                onContinueLearning = { course ->
-                    viewModel.openContinueLearningLesson(course)
-                },
-                onReadLesson = { unitIdx, skillIdx ->
-                    viewModel.openCourseSkillLesson(detailCourse, unitIdx, skillIdx)
-                },
-                onOpenUnitFlashcards = { unitIdx ->
-                    viewModel.openUnitFlashcards(detailCourse, unitIdx)
-                },
-                onToggleSkillMastery = { courseId, skillId ->
-                    viewModel.toggleCourseSkillMastery(courseId, skillId)
-                },
-                onPracticeSkill = { skillTitle, discipline ->
-                    viewModel.closeCourseFlow()
-                    viewModel.startNewSession(
-                        context = context,
-                        problemText = "Guide me through understanding and applying: $skillTitle (${detailCourse.courseTitle})",
-                        selectedDiscipline = discipline,
-                        university = userProfile.university.takeIf { it.isNotBlank() },
-                        faculty = userProfile.faculty.takeIf { it.isNotBlank() },
-                        course = detailCourse.courseTitle,
-                        onCreated = { navigateToTab(CognivaRoutes.TUTOR) }
-                    )
-                },
-                onDrillSkill = { skillTitle, kcId, discipline ->
-                    val resolvedKcId = kcId ?: knowledgeComponents.firstOrNull {
-                        it.conceptName.equals(skillTitle, ignoreCase = true)
-                    }?.id
-                    viewModel.closeCourseFlow()
-                    viewModel.startDrill(
-                        drillType = DrillType.ACTIVE_RECALL,
-                        knowledgeComponentId = resolvedKcId,
-                        discipline = discipline
-                    )
-                },
-                onViewKnowledgeComponent = { _ ->
-                    viewModel.closeCourseFlow()
-                    navigateToTab(CognivaRoutes.KNOWLEDGE)
-                },
-                onDeleteCourse = { courseId ->
-                    viewModel.deleteCourse(courseId)
+        val overlayTargetState = if (courseFlowState is CourseGenerationFlowState.AdminStudio && !userProfile.isAdmin) {
+            CourseGenerationFlowState.Idle
+        } else {
+            courseFlowState
+        }
+
+        AnimatedContent(
+            targetState = overlayTargetState,
+            contentKey = { state ->
+                when (state) {
+                    is CourseGenerationFlowState.CourseDetail -> "detail_${state.course.id}"
+                    is CourseGenerationFlowState.LessonReader -> "lesson_${state.course.id}"
+                    is CourseGenerationFlowState.FlashcardReview -> "flashcards_${state.course.id}"
+                    is CourseGenerationFlowState.DirectoryBrowser -> "directory"
+                    is CourseGenerationFlowState.AdminStudio -> "admin"
+                    else -> "none"
                 }
-            )
-        } else if (courseFlowState is CourseGenerationFlowState.LessonReader) {
-            val lessonState = courseFlowState as CourseGenerationFlowState.LessonReader
-            CourseLessonOverlay(
-                state = lessonState,
-                onBack = { viewModel.backFromLessonReader() },
-                onNavigateSkill = { delta -> viewModel.navigateLessonSkill(delta) },
-                onRetryLesson = { viewModel.retryOrRegenerateCourseSkillLesson(forceRegenerate = false) },
-                onRegenerateLesson = { viewModel.retryOrRegenerateCourseSkillLesson(forceRegenerate = true) },
-                onToggleMastery = { courseId, skillId ->
-                    viewModel.toggleCourseSkillMastery(courseId, skillId)
-                },
-                onPracticeSkill = { skillTitle, discipline ->
-                    viewModel.closeCourseFlow()
-                    viewModel.startNewSession(
-                        context = context,
-                        problemText = "Guide me through understanding and applying: $skillTitle (${lessonState.course.courseTitle})",
-                        selectedDiscipline = discipline,
-                        university = userProfile.university.takeIf { it.isNotBlank() },
-                        faculty = userProfile.faculty.takeIf { it.isNotBlank() },
-                        course = lessonState.course.courseTitle,
-                        onCreated = { navigateToTab(CognivaRoutes.TUTOR) }
-                    )
-                },
-                onDrillSkill = { skillTitle, discipline ->
-                    val resolvedKcId = knowledgeComponents.firstOrNull {
-                        it.conceptName.equals(skillTitle, ignoreCase = true)
-                    }?.id
-                    viewModel.closeCourseFlow()
-                    viewModel.startDrill(
-                        drillType = DrillType.ACTIVE_RECALL,
-                        knowledgeComponentId = resolvedKcId,
-                        discipline = discipline
+            },
+            transitionSpec = { AcademicMotion.overlayContentTransform() },
+            label = "cogniva_overlay_transition"
+        ) { activeOverlay ->
+            when (activeOverlay) {
+                is CourseGenerationFlowState.CourseDetail -> {
+                    val detailCourse = activeOverlay.course
+                    CourseDetailOverlay(
+                        course = detailCourse,
+                        onBack = { viewModel.closeCourseFlow() },
+                        onContinueLearning = { course ->
+                            viewModel.openContinueLearningLesson(course)
+                        },
+                        onReadLesson = { unitIdx, skillIdx ->
+                            viewModel.openCourseSkillLesson(detailCourse, unitIdx, skillIdx)
+                        },
+                        onOpenUnitFlashcards = { unitIdx ->
+                            viewModel.openUnitFlashcards(detailCourse, unitIdx)
+                        },
+                        onToggleSkillMastery = { courseId, skillId ->
+                            viewModel.toggleCourseSkillMastery(courseId, skillId)
+                        },
+                        onPracticeSkill = { skillTitle, discipline ->
+                            viewModel.closeCourseFlow()
+                            viewModel.startNewSession(
+                                context = context,
+                                problemText = "Guide me through understanding and applying: $skillTitle (${detailCourse.courseTitle})",
+                                selectedDiscipline = discipline,
+                                university = userProfile.university.takeIf { it.isNotBlank() },
+                                faculty = userProfile.faculty.takeIf { it.isNotBlank() },
+                                course = detailCourse.courseTitle,
+                                onCreated = { navigateToTab(CognivaRoutes.TUTOR) }
+                            )
+                        },
+                        onDrillSkill = { skillTitle, kcId, discipline ->
+                            val resolvedKcId = kcId ?: knowledgeComponents.firstOrNull {
+                                it.conceptName.equals(skillTitle, ignoreCase = true)
+                            }?.id
+                            viewModel.closeCourseFlow()
+                            viewModel.startDrill(
+                                drillType = DrillType.ACTIVE_RECALL,
+                                knowledgeComponentId = resolvedKcId,
+                                discipline = discipline
+                            )
+                        },
+                        onViewKnowledgeComponent = { _ ->
+                            viewModel.closeCourseFlow()
+                            navigateToTab(CognivaRoutes.KNOWLEDGE)
+                        },
+                        onDeleteCourse = { courseId ->
+                            viewModel.deleteCourse(courseId)
+                        }
                     )
                 }
-            )
-        } else if (courseFlowState is CourseGenerationFlowState.FlashcardReview) {
-            val flashcardState = courseFlowState as CourseGenerationFlowState.FlashcardReview
-            CourseFlashcardsOverlay(
-                state = flashcardState,
-                onBack = { viewModel.backFromFlashcardReview() },
-                onFlipCard = { viewModel.flipFlashcard() },
-                onToggleHint = { viewModel.toggleFlashcardHint() },
-                onGradeCard = { gotIt -> viewModel.gradeFlashcard(gotIt) },
-                onShuffleDeck = { viewModel.shuffleFlashcardDeck() },
-                onRestartDeck = { missedOnly, shuffled ->
-                    viewModel.restartFlashcardDeck(missedOnly = missedOnly, shuffled = shuffled)
-                },
-                onRetryDeck = { viewModel.retryOrRegenerateUnitFlashcards(forceRegenerate = false) },
-                onRegenerateDeck = { viewModel.retryOrRegenerateUnitFlashcards(forceRegenerate = true) },
-                onPracticeSkill = { skillTitle, discipline ->
-                    viewModel.closeCourseFlow()
-                    viewModel.startNewSession(
-                        context = context,
-                        problemText = "Guide me through understanding and applying: $skillTitle (${flashcardState.course.courseTitle})",
-                        selectedDiscipline = discipline,
-                        university = userProfile.university.takeIf { it.isNotBlank() },
-                        faculty = userProfile.faculty.takeIf { it.isNotBlank() },
-                        course = flashcardState.course.courseTitle,
-                        onCreated = { navigateToTab(CognivaRoutes.TUTOR) }
+                is CourseGenerationFlowState.LessonReader -> {
+                    val lessonChatMap by viewModel.lessonChatMessagesBySkill.collectAsStateWithLifecycle()
+                    val isLessonChatStreaming by viewModel.isLessonChatStreaming.collectAsStateWithLifecycle()
+                    val lessonChatError by viewModel.lessonChatError.collectAsStateWithLifecycle()
+                    val activeSkillId = activeOverlay.currentSkill?.id.orEmpty()
+
+                    CourseLessonOverlay(
+                        state = activeOverlay,
+                        lessonChatMessages = lessonChatMap[activeSkillId].orEmpty(),
+                        isLessonChatStreaming = isLessonChatStreaming,
+                        lessonChatError = lessonChatError,
+                        onSendLessonChat = { msg -> viewModel.sendLessonChatMessage(msg) },
+                        onStopLessonChat = { viewModel.stopLessonChatStreaming() },
+                        onClearLessonChat = { viewModel.clearLessonChat(activeSkillId) },
+                        onRetryLessonChat = { viewModel.retryLastLessonChatMessage() },
+                        onBack = { viewModel.backFromLessonReader() },
+                        onNavigateSkill = { delta -> viewModel.navigateLessonSkill(delta) },
+                        onRetryLesson = { viewModel.retryOrRegenerateCourseSkillLesson(forceRegenerate = false) },
+                        onRegenerateLesson = { viewModel.retryOrRegenerateCourseSkillLesson(forceRegenerate = true) },
+                        onToggleMastery = { courseId, skillId ->
+                            viewModel.toggleCourseSkillMastery(courseId, skillId)
+                        },
+                        onPracticeSkill = { skillTitle, discipline ->
+                            viewModel.closeCourseFlow()
+                            viewModel.startNewSession(
+                                context = context,
+                                problemText = "Guide me through understanding and applying: $skillTitle (${activeOverlay.course.courseTitle})",
+                                selectedDiscipline = discipline,
+                                university = userProfile.university.takeIf { it.isNotBlank() },
+                                faculty = userProfile.faculty.takeIf { it.isNotBlank() },
+                                course = activeOverlay.course.courseTitle,
+                                onCreated = { navigateToTab(CognivaRoutes.TUTOR) }
+                            )
+                        },
+                        onDrillSkill = { skillTitle, discipline ->
+                            val resolvedKcId = knowledgeComponents.firstOrNull {
+                                it.conceptName.equals(skillTitle, ignoreCase = true)
+                            }?.id
+                            viewModel.closeCourseFlow()
+                            viewModel.startDrill(
+                                drillType = DrillType.ACTIVE_RECALL,
+                                knowledgeComponentId = resolvedKcId,
+                                discipline = discipline
+                            )
+                        }
                     )
                 }
-            )
-        } else if (courseFlowState is CourseGenerationFlowState.DirectoryBrowser) {
-            StemCourseDirectoryOverlay(
-                faculties = catalogFaculties,
-                departments = catalogDepartments,
-                courses = catalogCourses,
-                enrolledCourses = courses,
-                isLoading = isCatalogLoading,
-                catalogError = catalogError,
-                isEnrolling = isEnrollingInCourse,
-                onLoadPublishedVersionPreview = { courseId, versionId ->
-                    viewModel.loadPublishedVersionPreview(courseId, versionId)
-                },
-                onEnrollCourse = { catalogCourse, onDone ->
-                    viewModel.enrollInCatalogCourse(catalogCourse, onDone)
-                },
-                onUpdateEnrolledCourse = { enrolled, catalogCourse, onDone ->
-                    viewModel.updateEnrolledCourse(enrolled, catalogCourse, onDone)
-                },
-                onOpenEnrolledCourse = { enrolled ->
-                    viewModel.openCourseDetail(enrolled)
-                },
-                onCreateCustomCourseClick = {
-                    viewModel.openCreateCourse()
-                },
-                onBack = { viewModel.closeCourseFlow() }
-            )
-        } else if (courseFlowState is CourseGenerationFlowState.AdminStudio && userProfile.isAdmin) {
-            AdminStudioOverlay(
-                faculties = catalogFaculties,
-                departments = catalogDepartments,
-                courses = catalogCourses,
-                analyticsByCourse = catalogAnalytics,
-                isAiAvailable = viewModel.aiAvailable,
-                onBack = { viewModel.closeCourseFlow() },
-                onSaveFaculty = { faculty, isNew -> viewModel.adminSaveFaculty(faculty, isNew) },
-                onArchiveFaculty = { id, archived -> viewModel.adminArchiveFaculty(id, archived) },
-                onSaveDepartment = { dept, isNew -> viewModel.adminSaveDepartment(dept, isNew) },
-                onArchiveDepartment = { id, archived -> viewModel.adminArchiveDepartment(id, archived) },
-                onSaveCourse = { course, isNew -> viewModel.adminSaveCourse(course, isNew) },
-                onArchiveCourse = { id, archived -> viewModel.adminArchiveCourse(id, archived) },
-                onSetCoursePublished = { course, publish -> viewModel.adminSetCoursePublished(course, publish) },
-                onLoadCurriculumVersions = { courseId -> viewModel.adminLoadCurriculumVersions(courseId) },
-                onGenerateDraftCurriculum = { course -> viewModel.adminGenerateDraftCurriculum(course) },
-                onSaveDraftCurriculum = { courseId, verId, verNum, modules, by ->
-                    viewModel.adminSaveDraftCurriculum(courseId, verId, verNum, modules, by)
-                },
-                onPublishCurriculum = { courseId, draftId, verNum, modules, by ->
-                    viewModel.adminPublishCurriculum(courseId, draftId, verNum, modules, by)
-                },
-                onRefreshCourseAnalytics = { courseId -> viewModel.adminRefreshCourseAnalytics(courseId) }
-            )
+                is CourseGenerationFlowState.FlashcardReview -> {
+                    CourseFlashcardsOverlay(
+                        state = activeOverlay,
+                        onBack = { viewModel.backFromFlashcardReview() },
+                        onFlipCard = { viewModel.flipFlashcard() },
+                        onToggleHint = { viewModel.toggleFlashcardHint() },
+                        onGradeCard = { gotIt -> viewModel.gradeFlashcard(gotIt) },
+                        onShuffleDeck = { viewModel.shuffleFlashcardDeck() },
+                        onRestartDeck = { missedOnly, shuffled ->
+                            viewModel.restartFlashcardDeck(missedOnly = missedOnly, shuffled = shuffled)
+                        },
+                        onRetryDeck = { viewModel.retryOrRegenerateUnitFlashcards(forceRegenerate = false) },
+                        onRegenerateDeck = { viewModel.retryOrRegenerateUnitFlashcards(forceRegenerate = true) },
+                        onPracticeSkill = { skillTitle, discipline ->
+                            viewModel.closeCourseFlow()
+                            viewModel.startNewSession(
+                                context = context,
+                                problemText = "Guide me through understanding and applying: $skillTitle (${activeOverlay.course.courseTitle})",
+                                selectedDiscipline = discipline,
+                                university = userProfile.university.takeIf { it.isNotBlank() },
+                                faculty = userProfile.faculty.takeIf { it.isNotBlank() },
+                                course = activeOverlay.course.courseTitle,
+                                onCreated = { navigateToTab(CognivaRoutes.TUTOR) }
+                            )
+                        }
+                    )
+                }
+                is CourseGenerationFlowState.DirectoryBrowser -> {
+                    StemCourseDirectoryOverlay(
+                        faculties = catalogFaculties,
+                        departments = catalogDepartments,
+                        courses = catalogCourses,
+                        enrolledCourses = courses,
+                        isLoading = isCatalogLoading,
+                        catalogError = catalogError,
+                        isEnrolling = isEnrollingInCourse,
+                        onLoadPublishedVersionPreview = { courseId, versionId ->
+                            viewModel.loadPublishedVersionPreview(courseId, versionId)
+                        },
+                        onEnrollCourse = { catalogCourse, onDone ->
+                            viewModel.enrollInCatalogCourse(catalogCourse, onDone)
+                        },
+                        onUpdateEnrolledCourse = { enrolled, catalogCourse, onDone ->
+                            viewModel.updateEnrolledCourse(enrolled, catalogCourse, onDone)
+                        },
+                        onOpenEnrolledCourse = { enrolled ->
+                            viewModel.openCourseDetail(enrolled)
+                        },
+                        onCreateCustomCourseClick = {
+                            viewModel.openCreateCourse()
+                        },
+                        onBack = { viewModel.closeCourseFlow() }
+                    )
+                }
+                is CourseGenerationFlowState.AdminStudio -> {
+                    if (userProfile.isAdmin) {
+                        AdminStudioOverlay(
+                            faculties = catalogFaculties,
+                            departments = catalogDepartments,
+                            courses = catalogCourses,
+                            analyticsByCourse = catalogAnalytics,
+                            isAiAvailable = viewModel.aiAvailable,
+                            onBack = { viewModel.closeCourseFlow() },
+                            onSaveFaculty = { faculty, isNew -> viewModel.adminSaveFaculty(faculty, isNew) },
+                            onArchiveFaculty = { id, archived -> viewModel.adminArchiveFaculty(id, archived) },
+                            onSaveDepartment = { dept, isNew -> viewModel.adminSaveDepartment(dept, isNew) },
+                            onArchiveDepartment = { id, archived -> viewModel.adminArchiveDepartment(id, archived) },
+                            onSaveCourse = { course, isNew -> viewModel.adminSaveCourse(course, isNew) },
+                            onArchiveCourse = { id, archived -> viewModel.adminArchiveCourse(id, archived) },
+                            onSetCoursePublished = { course, publish -> viewModel.adminSetCoursePublished(course, publish) },
+                            onLoadCurriculumVersions = { courseId -> viewModel.adminLoadCurriculumVersions(courseId) },
+                            onGenerateDraftCurriculum = { course -> viewModel.adminGenerateDraftCurriculum(course) },
+                            onSaveDraftCurriculum = { courseId, verId, verNum, modules, by ->
+                                viewModel.adminSaveDraftCurriculum(courseId, verId, verNum, modules, by)
+                            },
+                            onPublishCurriculum = { courseId, draftId, verNum, modules, by ->
+                                viewModel.adminPublishCurriculum(courseId, draftId, verNum, modules, by)
+                            },
+                            onRefreshCourseAnalytics = { courseId -> viewModel.adminRefreshCourseAnalytics(courseId) }
+                        )
+                    }
+                }
+                else -> Unit
+            }
         }
     }
 }

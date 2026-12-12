@@ -1,8 +1,12 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -67,7 +71,10 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.data.preferences.AppThemeMode
 import com.example.domain.model.VerificationStatus
+import com.example.ui.components.AcademicMotion
 import com.example.ui.components.VerificationBadge
+import com.example.ui.components.rememberInteractiveCardMotion
+import com.example.ui.components.subtlePressScale
 import com.example.ui.viewmodel.UserProfileState
 import java.text.DateFormat
 import java.util.Date
@@ -437,14 +444,27 @@ fun ProfileScreen(
 
             // Dedicated Sign Out Row
             item {
+                val signOutInteraction = remember { MutableInteractionSource() }
+                val signOutMotion = rememberInteractiveCardMotion(
+                    interactionSource = signOutInteraction,
+                    restElevation = 0.dp,
+                    pressedElevation = 4.dp,
+                    pressedScale = 0.985f
+                )
                 Surface(
                     shape = MaterialTheme.shapes.large,
                     color = MaterialTheme.colorScheme.surface,
+                    shadowElevation = signOutMotion.elevation,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.28f)),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .subtlePressScale(signOutMotion.scale)
                         .clip(MaterialTheme.shapes.large)
-                        .clickable { showSignOutConfirm = true }
+                        .clickable(
+                            interactionSource = signOutInteraction,
+                            indication = androidx.compose.material3.ripple(),
+                            onClick = { showSignOutConfirm = true }
+                        )
                         .defaultMinSize(minHeight = 58.dp)
                         .testTag("profile_sign_out_row")
                 ) {
@@ -491,16 +511,25 @@ private fun ThemeOptionPill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val container = if (selected) {
-        MaterialTheme.colorScheme.primary
-    } else {
-        MaterialTheme.colorScheme.surface
-    }
-    val content = if (selected) {
-        MaterialTheme.colorScheme.onPrimary
-    } else {
-        MaterialTheme.colorScheme.onSurface
-    }
+    val interactionSource = remember { MutableInteractionSource() }
+    val motion = rememberInteractiveCardMotion(
+        interactionSource = interactionSource,
+        isSelected = selected,
+        restElevation = 0.dp,
+        selectedElevation = 2.dp,
+        pressedElevation = 4.dp,
+        pressedScale = 0.965f
+    )
+    val container by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+        animationSpec = tween(AcademicMotion.FAST_DURATION_MS),
+        label = "theme_pill_container"
+    )
+    val content by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+        animationSpec = tween(AcademicMotion.FAST_DURATION_MS),
+        label = "theme_pill_content"
+    )
     val border = if (selected) {
         null
     } else {
@@ -510,11 +539,17 @@ private fun ThemeOptionPill(
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = container,
+        shadowElevation = motion.elevation,
         border = border,
         modifier = modifier
+            .subtlePressScale(motion.scale)
             .defaultMinSize(minHeight = 48.dp)
             .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = androidx.compose.material3.ripple(),
+                onClick = onClick
+            )
     ) {
         Row(
             modifier = Modifier
@@ -551,14 +586,28 @@ private fun ProfileNavigationCard(
 ) {
     val resolvedTint = accentTint ?: MaterialTheme.colorScheme.onSurface
     val borderColor = accentTint?.copy(alpha = 0.4f) ?: MaterialTheme.colorScheme.outlineVariant
+    val interactionSource = remember { MutableInteractionSource() }
+    val motion = rememberInteractiveCardMotion(
+        interactionSource = interactionSource,
+        restElevation = 0.dp,
+        hoveredElevation = 2.dp,
+        pressedElevation = 5.dp,
+        pressedScale = 0.985f
+    )
     Surface(
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surface,
+        shadowElevation = motion.elevation,
         border = BorderStroke(1.dp, borderColor),
         modifier = Modifier
             .fillMaxWidth()
+            .subtlePressScale(motion.scale)
             .clip(MaterialTheme.shapes.large)
-            .clickable(onClick = onClick)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = androidx.compose.material3.ripple(),
+                onClick = onClick
+            )
             .defaultMinSize(minHeight = 62.dp)
             .testTag(testTag)
     ) {

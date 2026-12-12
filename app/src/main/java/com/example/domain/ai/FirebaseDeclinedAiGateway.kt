@@ -905,11 +905,13 @@ class FirebaseDeclinedAiGateway : CognivaAiGateway {
     )
 
     override suspend fun generateCourseCurriculum(
+        context: android.content.Context?,
         sourceText: String,
         attachmentInfo: AttachmentInfo?,
-        targetSizeLevel: Int,
+        depth: CurriculumDepth,
         refinementInstructions: String?,
-        selectedDiscipline: Discipline?
+        selectedDiscipline: Discipline?,
+        currentOutlineContext: String?
     ): CourseOutlinePlan = CourseOutlinePlan(
         courseTitle = sourceText.take(80),
         detectedDiscipline = selectedDiscipline ?: Discipline.MATHEMATICS,
@@ -917,6 +919,7 @@ class FirebaseDeclinedAiGateway : CognivaAiGateway {
         totalSkills = 0,
         units = emptyList(),
         aiStatus = VerificationStatus.UNAVAILABLE,
+        depth = depth,
         errorMessage = "Dynamic course curriculum generation requires Firebase AI Logic (declined during setup). Under Cogniva's strict ZeroMock Policy, fake courses or mock syllabi are never fabricated."
     )
 
@@ -946,4 +949,18 @@ class FirebaseDeclinedAiGateway : CognivaAiGateway {
             "AI flashcard generation requires live Gemini AI (declined during setup). Under Cogniva's strict ZeroMock Policy, static mock flashcards are never fabricated."
         )
     )
+
+    override fun streamLessonChatReply(
+        courseTitle: String,
+        unitTitle: String,
+        skillName: String,
+        discipline: Discipline,
+        lesson: CourseSkillLesson,
+        history: List<LessonChatMessage>,
+        userMessage: String
+    ): kotlinx.coroutines.flow.Flow<String> = kotlinx.coroutines.flow.flow {
+        throw IllegalStateException(
+            "Live lesson chat requires Firebase AI Logic (declined during setup). Under Cogniva's strict ZeroMock Policy, tutor replies are never simulated."
+        )
+    }
 }

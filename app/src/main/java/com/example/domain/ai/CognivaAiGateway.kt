@@ -7,6 +7,7 @@ import com.example.domain.model.AttachmentInfo
 import com.example.domain.model.Discipline
 import com.example.domain.model.ResponseClassification
 import com.example.domain.model.VerificationStatus
+import kotlinx.coroutines.flow.Flow
 
 data class AttachmentExtractionResult(
     val extractedText: String?,
@@ -284,11 +285,13 @@ interface CognivaAiGateway {
     ): SynthesizedKnowledgeResult
 
     suspend fun generateCourseCurriculum(
+        context: Context? = null,
         sourceText: String,
         attachmentInfo: AttachmentInfo? = null,
-        targetSizeLevel: Int = 1,
+        depth: CurriculumDepth = CurriculumDepth.BALANCED,
         refinementInstructions: String? = null,
-        selectedDiscipline: Discipline? = null
+        selectedDiscipline: Discipline? = null,
+        currentOutlineContext: String? = null
     ): CourseOutlinePlan
 
     suspend fun generateCourseSkillLesson(
@@ -309,7 +312,25 @@ interface CognivaAiGateway {
         discipline: Discipline,
         sourceContext: String
     ): Result<List<CourseFlashcard>>
+
+    fun streamLessonChatReply(
+        courseTitle: String,
+        unitTitle: String,
+        skillName: String,
+        discipline: Discipline,
+        lesson: CourseSkillLesson,
+        history: List<LessonChatMessage>,
+        userMessage: String
+    ): Flow<String>
 }
+
+data class LessonChatMessage(
+    val id: String = java.util.UUID.randomUUID().toString(),
+    val role: String, // "user" or "model"
+    val text: String,
+    val isStreaming: Boolean = false,
+    val isError: Boolean = false
+)
 
 enum class FlashcardRecallStatus {
     UNREVIEWED,
@@ -335,6 +356,27 @@ data class WorkedSolutionStep(
     val equationsLatex: List<String> = emptyList()
 )
 
+enum class LessonSectionRole {
+    CONCEPT,
+    REFERENCE,
+    CONDITIONS,
+    COMPARISON,
+    PROCESS,
+    TRAPS,
+    TAKEAWAYS;
+
+    companion object {
+        fun fromRaw(raw: String): LessonSectionRole =
+            entries.firstOrNull { it.name.equals(raw.trim(), ignoreCase = true) } ?: CONCEPT
+    }
+}
+
+data class DynamicLessonSection(
+    val title: String,
+    val role: LessonSectionRole,
+    val body: String
+)
+
 data class CourseSkillLesson(
     val summaryOverview: String,
     val coreExplanation: String,
@@ -351,8 +393,36 @@ data class CourseSkillLesson(
     val generatedAt: Long = System.currentTimeMillis(),
     val workedExampleSteps: List<WorkedSolutionStep> = emptyList(),
     val workedExampleFinalAnswer: String? = null,
-    val workedExampleConclusion: String? = null
-)
+    val workedExampleConclusion: String? = null,
+    val whyItMatters: String = "",
+    val prerequisites: List<String> = emptyList(),
+    val sections: List<DynamicLessonSection> = emptyList(),
+    val exampleLabel: String = "",
+    val quickTakeaways: List<String> = emptyList()
+) {
+    /**
+     * Returns the AI-generated dynamic sections when present; for legacy cached lessons stored
+     * before dynamic sections were introduced, maps only non-blank legacy fields without
+     * fabricating missing sections.
+     */
+    fun resolvedSections(): List<DynamicLessonSection> {
+        if (sections.isNotEmpty()) return sections
+        return buildList {
+            if (coreExplanation.isNotBlank()) {
+                add(DynamicLessonSection("Concept & Intuition", LessonSectionRole.CONCEPT, coreExplanation))
+            }
+            if (keyFormulasAndUnits.isNotBlank()) {
+                add(DynamicLessonSection("Key Equations & Units", LessonSectionRole.REFERENCE, keyFormulasAndUnits))
+            }
+            if (applicableConditions.isNotBlank()) {
+                add(DynamicLessonSection("When It Applies & Assumptions", LessonSectionRole.CONDITIONS, applicableConditions))
+            }
+            if (commonPitfalls.isNotBlank()) {
+                add(DynamicLessonSection("Common Mistakes & Exam Traps", LessonSectionRole.TRAPS, commonPitfalls))
+            }
+        }
+    }
+}
 
 data class CourseCurriculumSkill(
     val id: String,
@@ -371,6 +441,33 @@ data class CourseCurriculumUnit(
     val flashcards: List<CourseFlashcard> = emptyList()
 )
 
+enum class CurriculumDepth(
+    val label: String,
+    val shortHint: String,
+    val promptGuideline: String
+) {
+    OVERVIEW(
+        label = "Overview",
+        shortHint = "1–2 skills/topic",
+        promptGuideline = "Depth: OVERVIEW — generate 1 to 2 crisp, high-yield actionable skills per unit (concise exam-prep focus). NEVER drop or shorten topics from an uploaded/pasted outline."
+    ),
+    BALANCED(
+        label = "Balanced",
+        shortHint = "2–3 skills/topic",
+        promptGuideline = "Depth: BALANCED — generate 2 to 3 well-scoped actionable skills per unit (standard university mastery depth). NEVER drop or shorten topics from an uploaded/pasted outline."
+    ),
+    DEEP_DIVE(
+        label = "Deep Dive",
+        shortHint = "3–5 skills/topic",
+        promptGuideline = "Depth: DEEP DIVE — generate 3 to 5 thorough actionable skills per unit covering derivations, proofs, edge cases, and applications. NEVER drop or shorten topics from an uploaded/pasted outline."
+    )
+}
+
+enum class CurriculumCoverageMode(val label: String) {
+    PRESERVED_OUTLINE("Full outline preserved"),
+    AUTO_SCOPED("Auto-scoped syllabus")
+}
+
 data class CourseOutlinePlan(
     val courseTitle: String,
     val detectedDiscipline: Discipline,
@@ -379,7 +476,11 @@ data class CourseOutlinePlan(
     val units: List<CourseCurriculumUnit>,
     val aiStatus: VerificationStatus,
     val isIllustrativeGuidance: Boolean = false,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val coverageMode: CurriculumCoverageMode = CurriculumCoverageMode.AUTO_SCOPED,
+    val detectedTopicCount: Int = totalUnits,
+    val depth: CurriculumDepth = CurriculumDepth.BALANCED,
+    val sourceNotes: List<String> = emptyList()
 )
 
 data class CognivaCourse(

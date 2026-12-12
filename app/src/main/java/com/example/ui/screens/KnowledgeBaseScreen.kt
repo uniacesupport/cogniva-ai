@@ -13,6 +13,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -92,6 +93,8 @@ import com.example.ui.components.MathFormattedText
 import com.example.ui.components.ProfileAvatarButton
 import com.example.ui.components.SmartMathContent
 import com.example.ui.components.hasDisplayMath
+import com.example.ui.components.rememberInteractiveCardMotion
+import com.example.ui.components.subtlePressScale
 import com.example.ui.theme.OxfordNavy
 import com.example.ui.theme.ScholarCobalt
 import com.example.ui.theme.StatusPartialAmber
@@ -444,17 +447,28 @@ fun KnowledgeBaseScreen(
                                 val totalSkills = course.totalSkills
                                 val masteredSkills = course.masteredSkillsCount
                                 val pct = (course.progressFraction * 100).toInt()
+                                val courseInteraction = remember { MutableInteractionSource() }
+                                val courseMotion = rememberInteractiveCardMotion(
+                                    interactionSource = courseInteraction,
+                                    restElevation = 1.dp,
+                                    hoveredElevation = 4.dp,
+                                    pressedElevation = 6.dp,
+                                    pressedScale = 0.975f
+                                )
 
                                 Card(
+                                    onClick = { onOpenCourseClick(course) },
+                                    interactionSource = courseInteraction,
                                     modifier = Modifier
                                         .width(220.dp)
                                         .height(130.dp)
-                                        .clickable { onOpenCourseClick(course) }
+                                        .subtlePressScale(courseMotion.scale)
                                         .testTag("course_card_${course.id}"),
                                     shape = RoundedCornerShape(16.dp),
                                     colors = CardDefaults.cardColors(
                                         containerColor = MaterialTheme.colorScheme.surface
                                     ),
+                                    elevation = CardDefaults.cardElevation(defaultElevation = courseMotion.elevation),
                                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f))
                                 ) {
                                     Column(
@@ -656,13 +670,25 @@ fun KnowledgeBaseScreen(
                 }
             } else {
                 items(filtered, key = { it.id }) { kc ->
+                    val kcInteraction = remember { MutableInteractionSource() }
+                    val kcMotion = rememberInteractiveCardMotion(
+                        interactionSource = kcInteraction,
+                        restElevation = 0.dp,
+                        hoveredElevation = 3.dp,
+                        pressedElevation = 6.dp,
+                        pressedScale = 0.985f
+                    )
                     Card(
                         onClick = { inspectedKc = kc },
+                        interactionSource = kcInteraction,
                         shape = MaterialTheme.shapes.medium,
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        elevation = CardDefaults.cardElevation(defaultElevation = kcMotion.elevation),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .animateItem()
+                            .subtlePressScale(kcMotion.scale)
                             .padding(horizontal = 16.dp)
                             .testTag("kc_card_${kc.id}")
                     ) {

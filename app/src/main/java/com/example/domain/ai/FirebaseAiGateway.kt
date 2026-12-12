@@ -3,6 +3,8 @@ package com.example.domain.ai
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import android.util.Log
 import com.example.data.local.entity.KnowledgeComponentEntity
@@ -28,6 +30,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
@@ -397,17 +402,28 @@ class FirebaseAiGateway : CognivaAiGateway {
 
     private val courseOutlineSchema = Schema.obj(
         properties = mapOf(
-            "courseTitle" to Schema.string(description = "Concise university course title or topic name, e.g. 'GET205: Fundamentals of Fluid Mechanics I'"),
+            "courseTitle" to Schema.string(description = "Concise university course title or topic name, e.g. 'GET209: Engineering Mathematics'"),
             "discipline" to Schema.string(description = "Academic discipline (MATHEMATICS, PHYSICS, CHEMISTRY, BIOLOGY, ENGINEERING, COMPUTER_SCIENCE, GENERAL_SCIENCE)"),
+            "coverageMode" to Schema.enumeration(
+                values = listOf("PRESERVED_OUTLINE", "AUTO_SCOPED"),
+                description = "PRESERVED_OUTLINE when the source contains an explicit syllabus, numbered/bulleted outline, or photo/document of topics; AUTO_SCOPED when only a course code or broad topic was supplied."
+            ),
+            "detectedTopicCount" to Schema.integer(
+                description = "Exact count of distinct topics found in the provided outline/syllabus/attachment, or the derived unit count if AUTO_SCOPED."
+            ),
+            "sourceNotes" to Schema.array(
+                items = Schema.string(description = "Brief factual note about OCR ambiguity, rotated/handwritten wording normalization, or unreadable items."),
+                description = "Honest notes about unclear handwriting, corrected typos from the source (e.g. 'Read \"Matrices & determination\" as \"Matrices & determinants\"'), or illegible lines. Empty if fully clear."
+            ),
             "units" to Schema.array(
                 items = Schema.obj(
                     properties = mapOf(
-                        "unitTitle" to Schema.string(description = "Academic unit or module title, e.g. 'Fluid Properties and Statics'"),
+                        "unitTitle" to Schema.string(description = "Academic unit or module title matching the source topic order"),
                         "skills" to Schema.array(
                             items = Schema.obj(
                                 properties = mapOf(
-                                    "skillName" to Schema.string(description = "Action-oriented micro-skill competency statement, e.g. 'Define fluid properties like density and viscosity'"),
-                                    "description" to Schema.string(description = "Clear 1-sentence description of the concept or skill"),
+                                    "skillName" to Schema.string(description = "Action-oriented micro-skill competency statement starting with a Bloom's verb"),
+                                    "description" to Schema.string(description = "Crisp 1-sentence description (12-20 words max) of the concept or skill"),
                                     "formulaSnippet" to Schema.string(description = "Key formula in standard LaTeX if applicable ($...$), otherwise empty string", nullable = true)
                                 ),
                                 optionalProperties = listOf("formulaSnippet")
@@ -416,42 +432,71 @@ class FirebaseAiGateway : CognivaAiGateway {
                         )
                     )
                 ),
-                description = "Sequential modules/units breaking down the course curriculum"
+                description = "Sequential modules/units preserving every topic from any uploaded or pasted outline"
             )
-        )
+        ),
+        optionalProperties = listOf("sourceNotes")
     )
 
     private val skillLessonSchema = Schema.obj(
         properties = mapOf(
-            "summaryOverview" to Schema.string(description = "Crisp 1-2 sentence overview framing what the learner will understand by the end of this lesson"),
-            "coreExplanation" to Schema.string(description = "Comprehensive progressive textbook explanation: (1) Academic Definition, (2) In Simple Terms, (3) Relatable Real-World Analogy, (4) Structured Conceptual Breakdown (when classifications/types apply), and (5) Mathematical/Physical Interpretation with symbols and SI units. Formatted with clean markdown headings and short paragraphs."),
-            "keyFormulasAndUnits" to Schema.string(description = "Each governing equation formatted in LaTeX followed by a clear symbol-by-symbol breakdown and SI units."),
-            "applicableConditions" to Schema.string(description = "Key assumptions, boundary conditions, and when this principle holds vs breaks down."),
-            "workedExampleProblem" to Schema.string(description = "Concrete, realistic university-level worked example problem statement using clear values and units."),
+            "whyItMatters" to Schema.string(description = "One sharp, engaging sentence connecting this skill to real systems, ideas, decisions, or later topics. NEVER start with 'In this lesson, you will learn'."),
+            "prerequisites" to Schema.array(
+                items = Schema.string(description = "Short prerequisite concept name (2-5 words)"),
+                description = "0 to 3 prerequisite concepts the learner genuinely needs first. Omit or leave empty if self-contained."
+            ),
+            "sections" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "title" to Schema.string(description = "Natural, discipline- and topic-specific section title chosen for this exact skill (never generic boilerplate)."),
+                        "role" to Schema.enumeration(
+                            listOf("CONCEPT", "REFERENCE", "CONDITIONS", "COMPARISON", "PROCESS", "TRAPS", "TAKEAWAYS"),
+                            description = "Visual layout role matching this section's purpose: CONCEPT (core intuition/explanation), REFERENCE (key equations/symbols/definitions/terms/dates), CONDITIONS (assumptions/scope/constraints/when it applies vs breaks), COMPARISON (contrasting types/models/theories/schools), PROCESS (mechanisms/steps/derivations/workflows), TRAPS (common mistakes/misconceptions/exam traps), TAKEAWAYS (concise wrap-up bullets)."
+                        ),
+                        "body" to Schema.string(description = "Crisp Markdown + optional LaTeX body with short 1-3 sentence paragraphs, bullet lists, or ### subheadings. Zero duplication with other sections.")
+                    )
+                ),
+                description = "3 to 6 dynamically ordered sections chosen specifically to teach THIS topic in THIS discipline. Omit any role that does not genuinely serve this skill."
+            ),
+            "exampleLabel" to Schema.string(description = "Discipline-authentic label for the applied example section (e.g. 'Worked Engineering Problem', 'Proof & Derivation', 'Algorithm Trace', 'Reaction Walkthrough', 'Biological Case', 'Market Case Study', 'Textual Analysis').", nullable = true),
+            "workedExampleProblem" to Schema.string(description = "Realistic, discipline-authentic problem, scenario, proof statement, code input, case, or excerpt to analyze. Leave empty if an applied example genuinely does not fit.", nullable = true),
             "workedExampleSteps" to Schema.array(
                 items = Schema.obj(
                     properties = mapOf(
-                        "title" to Schema.string(description = "Short action heading for this step (e.g., 'Write the governing formula', 'Identify given values', 'Substitute and solve for density')"),
-                        "explanation" to Schema.string(description = "Brief 1-2 sentence prose explanation of what is done in this step and why (keep formulas/calculations in equationsLatex, not crammed into prose)."),
+                        "title" to Schema.string(description = "Short action heading for this step"),
+                        "explanation" to Schema.string(description = "Concise 1-2 sentence explanation of this reasoning step."),
                         "equationsLatex" to Schema.array(
-                            items = Schema.string(description = "Pure LaTeX equation or substitution line without surrounding $$ delimiters (e.g., \\rho = \\frac{m}{V}, or m = 2\\text{ kg}). Use \\frac for fractions and double-escaped backslashes in JSON."),
-                            description = "0 to 3 centered display equations for this step"
+                            items = Schema.string(description = "Pure LaTeX equation or expression without surrounding $$ delimiters. Leave empty for qualitative/non-mathematical steps."),
+                            description = "0 to 3 centered display equations for this step (empty list is encouraged when qualitative)"
                         )
                     )
                 ),
-                description = "Clean textbook-style sequence of 3 to 5 discrete worked solution steps"
+                description = "0 to 5 crisp, sequential walkthrough steps"
             ),
-            "workedExampleFinalAnswer" to Schema.string(description = "Final computed equation/result with units in clean LaTeX without surrounding $$ (e.g., \\rho = 4\\text{ kg/m}^3)"),
-            "workedExampleConclusion" to Schema.string(description = "Crisp 1-sentence concluding takeaway interpreting the final answer with units (e.g., 'Therefore, the density of the liquid is 900.05 kg/m³.')"),
-            "workedExampleSolution" to Schema.string(description = "Clean step-by-step summary separating each Step N onto its own paragraph with $$...$$ display equations."),
-            "commonPitfalls" to Schema.string(description = "2-3 common student mistakes, unit traps, or exam pitfalls and how to avoid them."),
+            "workedExampleFinalAnswer" to Schema.string(description = "Final quantitative result in LaTeX without $$ delimiters, or empty string if qualitative/analytical.", nullable = true),
+            "workedExampleConclusion" to Schema.string(description = "Crisp 1-sentence concluding takeaway interpreting the example result.", nullable = true),
+            "workedExampleSolution" to Schema.string(description = "Optional markdown summary of the walkthrough if workedExampleSteps is empty.", nullable = true),
+            "quickTakeaways" to Schema.array(
+                items = Schema.string(description = "High-yield memory bullet (1 short sentence)"),
+                description = "2 to 3 crisp exam-ready takeaways (do not duplicate a TAKEAWAYS section if already included in sections)."
+            ),
             "quickCheckQuestion" to Schema.string(description = "One focused conceptual check question testing real understanding of this lesson."),
             "quickCheckChoices" to Schema.array(
                 items = Schema.string(description = "Concise answer option"),
                 description = "Exactly 4 distinct multiple-choice options"
             ),
             "correctChoiceIndex" to Schema.integer(description = "0-based index (0 to 3) of the single correct option in quickCheckChoices"),
-            "quickCheckExplanation" to Schema.string(description = "1-2 sentence explanation of why the correct option holds and why common distractors fail.")
+            "quickCheckExplanation" to Schema.string(description = "1-2 sentence explanation of why the correct option holds and why distractors fail.")
+        ),
+        optionalProperties = listOf(
+            "prerequisites",
+            "exampleLabel",
+            "workedExampleProblem",
+            "workedExampleSteps",
+            "workedExampleFinalAnswer",
+            "workedExampleConclusion",
+            "workedExampleSolution",
+            "quickTakeaways"
         )
     )
 
@@ -461,12 +506,13 @@ class FirebaseAiGateway : CognivaAiGateway {
                 items = Schema.obj(
                     properties = mapOf(
                         "skillName" to Schema.string(description = "Exact skill name from this module that the card tests"),
-                        "cardType" to Schema.string(description = "Short category tag such as 'Concept Recall', 'Formula Recall', 'SI Units & Symbols', or 'Condition & Trap'"),
-                        "frontPrompt" to Schema.string(description = "Sharp active-recall prompt or question for the front of the card (1-3 sentences max, no answer spoilers). Use standard LaTeX ($...$ inline) with escaped backslashes."),
+                        "cardType" to Schema.string(description = "Discipline-appropriate recall category chosen dynamically for this card (e.g., 'Core Concept', 'Equation Recall', 'Mechanism', 'Case Application', 'Assumption & Edge Case', 'Term & Distinction', 'Argument Analysis')"),
+                        "frontPrompt" to Schema.string(description = "Sharp active-recall prompt or question for the front of the card (1-3 sentences max, no answer spoilers). Use standard LaTeX ($...$ inline) only when relevant."),
                         "hint" to Schema.string(description = "Brief 1-sentence retrieval cue that nudges memory without giving away the answer."),
                         "backAnswer" to Schema.string(description = "Clear, concise, authoritative answer for the back of the card (1-4 sentences). Use standard LaTeX where helpful."),
-                        "formulaNote" to Schema.string(description = "Optional governing equation, SI unit summary, or boundary condition in LaTeX ($...$ or $$...$$), or empty string if not applicable.")
-                    )
+                        "formulaNote" to Schema.string(description = "Optional supporting equation, key distinction, or constraint note, or empty string if not applicable.", nullable = true)
+                    ),
+                    optionalProperties = listOf("formulaNote")
                 ),
                 description = "Focused active-recall flashcards covering all skills in the unit"
             )
@@ -1716,8 +1762,31 @@ class FirebaseAiGateway : CognivaAiGateway {
                     sampleSize *= 2
                 }
                 val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-                context.contentResolver.openInputStream(uri)?.use {
+                val raw = context.contentResolver.openInputStream(uri)?.use {
                     BitmapFactory.decodeStream(it, null, opts)
+                } ?: return@withContext null
+
+                val rotationDegrees = try {
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        when (ExifInterface(stream).getAttributeInt(
+                            ExifInterface.TAG_ORIENTATION,
+                            ExifInterface.ORIENTATION_NORMAL
+                        )) {
+                            ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                            ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                            ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                            else -> 0f
+                        }
+                    } ?: 0f
+                } catch (_: Exception) {
+                    0f
+                }
+
+                if (rotationDegrees != 0f) {
+                    val matrix = Matrix().apply { postRotate(rotationDegrees) }
+                    Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
+                } else {
+                    raw
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Bitmap decode failed", e)
@@ -1726,75 +1795,222 @@ class FirebaseAiGateway : CognivaAiGateway {
         }
 
     override suspend fun generateCourseCurriculum(
+        context: Context?,
         sourceText: String,
         attachmentInfo: AttachmentInfo?,
-        targetSizeLevel: Int,
+        depth: CurriculumDepth,
         refinementInstructions: String?,
-        selectedDiscipline: Discipline?
+        selectedDiscipline: Discipline?,
+        currentOutlineContext: String?
     ): CourseOutlinePlan = withContext(Dispatchers.IO) {
-        val sizeGuideline = when (targetSizeLevel.coerceIn(1, 4)) {
-            1 -> "Size Level 1 (Compact Overview): EXACTLY 3 thematic units with 3 actionable skills each (total 9 skills)."
-            2 -> "Size Level 2 (Core Curriculum): EXACTLY 4 thematic units with 4 actionable skills each (total 16 skills)."
-            3 -> "Size Level 3 (Standard Syllabus): EXACTLY 5 thematic units with 5 actionable skills each (total 25 skills)."
-            else -> "Size Level 4 (Comprehensive Masterclass): EXACTLY 7 thematic units with 5 actionable skills each (total 35 skills)."
-        }
+        val localSourceNotes = mutableListOf<String>()
+        val attachedBitmaps = mutableListOf<Bitmap>()
+        var extractedTextAttachment: String? = null
 
-        val prompt = buildString {
-            append("You are an expert university curriculum designer and Socratic STEM educator.\n")
-            append("Analyze this academic course, syllabus, lecture notes, or study topic and decompose it into a clean, hierarchical curriculum.\n\n")
-            append("Source Material / Topic:\n\"$sourceText\"\n\n")
-            selectedDiscipline?.let { append("Discipline: ${it.label}\n\n") }
-            attachmentInfo?.let { append("Attached Document / Note: ${it.displayName} (${it.pageCount} page(s))\n\n") }
-            if (!refinementInstructions.isNullOrBlank()) {
-                append("Student Refinement Request:\n\"$refinementInstructions\"\nCarefully adapt the units and skills to incorporate this refinement.\n\n")
+        if (attachmentInfo != null) {
+            if (context == null) {
+                return@withContext CourseOutlinePlan(
+                    courseTitle = sourceText.ifBlank { attachmentInfo.displayName }.take(80),
+                    detectedDiscipline = selectedDiscipline ?: Discipline.MATHEMATICS,
+                    totalUnits = 0,
+                    totalSkills = 0,
+                    units = emptyList(),
+                    aiStatus = VerificationStatus.FAILED,
+                    depth = depth,
+                    errorMessage = "Unable to read attachment '${attachmentInfo.displayName}' because Android context is unavailable."
+                )
             }
-            append("Course Sizing Requirement:\n$sizeGuideline\n\n")
-            append("Pedagogical Rules:\n")
-            append("1. Title: Crisp, official academic course or topic title (e.g. 'GET205: Fundamentals of Fluid Mechanics I' or 'Multivariable Calculus').\n")
-            append("2. Units: Coherent sequential modules ordered from foundational concepts to advanced applications.\n")
-            append("3. Skills: Every skill must start with an active Bloom's taxonomy verb (e.g., 'Define', 'Calculate', 'Distinguish', 'Apply', 'Analyze', 'Derive', 'Interpret') and express a single, bite-sized measurable competency.\n")
-            append("4. Math/Formula formatting: Format mathematical symbols cleanly using standard LaTeX ($...$).\n")
-            append("5. Zero empty placeholders: Provide genuine academic units and skills matching the source material.")
-        }
 
-        val primaryAttempt = runCatching {
-            withTimeout(PRIMARY_TIMEOUT_MS) {
-                primaryCourseOutlineModel.generateContent(prompt)
-            }
-        }
-        val response = if (primaryAttempt.isSuccess) {
-            primaryAttempt.getOrNull()
-        } else {
-            val ex = primaryAttempt.exceptionOrNull()
-            if (ex is CancellationException) throw ex
-            Log.w(TAG, "Primary course generation failed (${ex?.message}), attempting fallback", ex)
-            runCatching {
-                withTimeout(FALLBACK_TIMEOUT_MS) {
-                    fallbackCourseOutlineModel.generateContent(prompt)
+            val uri = Uri.parse(attachmentInfo.uriString)
+            val isTextAttachment = attachmentInfo.mimeType.startsWith("text/", ignoreCase = true) ||
+                attachmentInfo.displayName.endsWith(".txt", ignoreCase = true) ||
+                attachmentInfo.displayName.endsWith(".md", ignoreCase = true)
+
+            when {
+                attachmentInfo.isPdf -> {
+                    val pdfPages = DocumentAttachmentProcessor.renderPdfPages(
+                        context = context,
+                        uri = uri,
+                        maxPages = 6,
+                        maxWidthPx = 1280
+                    )
+                    if (pdfPages == null || pdfPages.bitmaps.isEmpty()) {
+                        return@withContext CourseOutlinePlan(
+                            courseTitle = sourceText.ifBlank { attachmentInfo.displayName }.take(80),
+                            detectedDiscipline = selectedDiscipline ?: Discipline.MATHEMATICS,
+                            totalUnits = 0,
+                            totalSkills = 0,
+                            units = emptyList(),
+                            aiStatus = VerificationStatus.FAILED,
+                            depth = depth,
+                            errorMessage = "Could not render PDF pages from '${attachmentInfo.displayName}'. Please check the file or paste the outline text."
+                        )
+                    }
+                    attachedBitmaps.addAll(pdfPages.bitmaps)
+                    if (pdfPages.totalPages > pdfPages.renderedPages) {
+                        localSourceNotes.add(
+                            "Analyzed pages 1–${pdfPages.renderedPages} of ${pdfPages.totalPages} in ${attachmentInfo.displayName}. Paste any remaining topics if needed."
+                        )
+                    }
                 }
-            }.getOrNull()
+                isTextAttachment -> {
+                    val textResult = DocumentAttachmentProcessor.readTextAttachment(context, uri)
+                    if (textResult == null || textResult.content.isBlank()) {
+                        return@withContext CourseOutlinePlan(
+                            courseTitle = sourceText.ifBlank { attachmentInfo.displayName }.take(80),
+                            detectedDiscipline = selectedDiscipline ?: Discipline.MATHEMATICS,
+                            totalUnits = 0,
+                            totalSkills = 0,
+                            units = emptyList(),
+                            aiStatus = VerificationStatus.FAILED,
+                            depth = depth,
+                            errorMessage = "Could not read text from '${attachmentInfo.displayName}'. It may be empty or inaccessible."
+                        )
+                    }
+                    extractedTextAttachment = textResult.content
+                    if (textResult.truncated) {
+                        localSourceNotes.add(
+                            "Read the first ${textResult.content.length} of ${textResult.totalLength} characters in ${attachmentInfo.displayName}."
+                        )
+                    }
+                }
+                else -> {
+                    val bitmap = decodeScaledBitmap(context, uri)
+                    if (bitmap == null) {
+                        return@withContext CourseOutlinePlan(
+                            courseTitle = sourceText.ifBlank { attachmentInfo.displayName }.take(80),
+                            detectedDiscipline = selectedDiscipline ?: Discipline.MATHEMATICS,
+                            totalUnits = 0,
+                            totalSkills = 0,
+                            units = emptyList(),
+                            aiStatus = VerificationStatus.FAILED,
+                            depth = depth,
+                            errorMessage = "Could not decode image '${attachmentInfo.displayName}'. Please choose a clearer photo or paste the outline text."
+                        )
+                    }
+                    attachedBitmaps.add(bitmap)
+                }
+            }
         }
 
-        val text = response?.text?.trim().orEmpty()
-        if (text.isEmpty()) {
+        val promptText = buildString {
+            append("You are an expert university curriculum designer and Socratic STEM educator.\n")
+            append("Inspect ALL provided text and attached syllabus images/pages (even if handwritten or rotated 90°/180°/upside-down) and build a clean, hierarchical curriculum.\n\n")
+            if (sourceText.isNotBlank()) {
+                append("Student Input / Prompt:\n\"$sourceText\"\n\n")
+            }
+            if (!extractedTextAttachment.isNullOrBlank()) {
+                append("Attached Syllabus Text (${attachmentInfo?.displayName ?: "document"}):\n$extractedTextAttachment\n\n")
+            }
+            attachmentInfo?.let {
+                append("Attached Source Metadata: ${it.displayName} (${it.mimeType}, ${it.pageCount} page(s))\n\n")
+            }
+            selectedDiscipline?.let { append("Preferred Discipline: ${it.label}\n\n") }
+            if (!currentOutlineContext.isNullOrBlank()) {
+                append("Existing Curriculum Outline (preserve every unit and order unless explicitly asked to modify/merge/remove):\n$currentOutlineContext\n\n")
+            }
+            if (!refinementInstructions.isNullOrBlank()) {
+                append("Student Refinement / Depth Adjustment Request:\n\"$refinementInstructions\"\nApply this carefully while respecting all unmentioned topics.\n\n")
+            }
+            append("SOURCE-FIRST COVERAGE RULES (CRITICAL):\n")
+            append("1. If the input or attachment contains an explicit syllabus, numbered/bulleted/Roman-numeral list, course outline, or handwritten/printed list of topics:\n")
+            append("   - Set coverageMode = \"PRESERVED_OUTLINE\".\n")
+            append("   - Set detectedTopicCount to the EXACT count of distinct topics found.\n")
+            append("   - Preserve EVERY single topic in order as its own unit. NEVER drop, omit, truncate, cap at 3/4/5 units, or mash unrelated topics together.\n")
+            append("   - If handwriting or wording has a minor typo/ambiguity (e.g. 'Matrices & determination' or 'different equation'), normalize the unit title accurately AND record what was originally written in sourceNotes.\n")
+            append("   - If any line is genuinely illegible, do NOT invent a topic — explicitly note it in sourceNotes.\n")
+            append("2. If NO explicit outline is provided (only a course code or broad subject title like 'GET205' or 'Calculus III'):\n")
+            append("   - Set coverageMode = \"AUTO_SCOPED\".\n")
+            append("   - Derive the natural university-level sequence of units warranted by the subject (no arbitrary 3-unit or 4-unit cap).\n")
+            append("   - Set detectedTopicCount equal to the number of derived units.\n\n")
+            append("STUDY DEPTH SETTING (controls skill detail per topic, NEVER drops topics):\n")
+            append("${depth.promptGuideline}\n\n")
+            append("PEDAGOGICAL & FORMATTING RULES:\n")
+            append("- Title: Crisp, official academic course title (preserve course code if present, e.g. 'GET 209: Engineering Mathematics').\n")
+            append("- Skills: Start each skillName with an active Bloom's verb ('Define', 'Calculate', 'Derive', 'Apply', 'Analyze', 'Evaluate', 'Distinguish').\n")
+            append("- Conciseness: Keep each description to 1 crisp sentence (12–20 words max) so outlines with 10+ units never truncate.\n")
+            append("- Math formatting: Use clean LaTeX (\$...\$) for formulas.\n")
+            append("- Zero fabrication: Never invent topics not supported by the source/subject, and report uncertainties honestly in sourceNotes.")
+        }
+
+        val promptContent = content {
+            attachedBitmaps.forEach { bitmap ->
+                image(bitmap)
+            }
+            text(promptText)
+        }
+
+        val rawJson = try {
+            runWithFallback(primaryCourseOutlineModel, fallbackCourseOutlineModel) { model ->
+                streamJson(model, promptContent)
+            }
+        } catch (e: TimeoutCancellationException) {
+            Log.e(TAG, "Course curriculum generation timed out", e)
             return@withContext CourseOutlinePlan(
-                courseTitle = sourceText.take(80),
+                courseTitle = sourceText.ifBlank { attachmentInfo?.displayName ?: "Course Outline" }.take(80),
                 detectedDiscipline = selectedDiscipline ?: Discipline.MATHEMATICS,
                 totalUnits = 0,
                 totalSkills = 0,
                 units = emptyList(),
                 aiStatus = VerificationStatus.FAILED,
-                errorMessage = "Live AI curriculum generation timed out or returned no output. ZeroMock policy prohibits fabricating course outline."
+                depth = depth,
+                errorMessage = "Live AI curriculum generation timed out. Please check your connection and try again."
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Course curriculum generation failed", e)
+            return@withContext CourseOutlinePlan(
+                courseTitle = sourceText.ifBlank { attachmentInfo?.displayName ?: "Course Outline" }.take(80),
+                detectedDiscipline = selectedDiscipline ?: Discipline.MATHEMATICS,
+                totalUnits = 0,
+                totalSkills = 0,
+                units = emptyList(),
+                aiStatus = VerificationStatus.FAILED,
+                depth = depth,
+                errorMessage = e.localizedMessage ?: "Live AI curriculum generation failed."
+            )
+        }
+
+        val text = rawJson.trim()
+        if (text.isEmpty()) {
+            return@withContext CourseOutlinePlan(
+                courseTitle = sourceText.ifBlank { attachmentInfo?.displayName ?: "Course Outline" }.take(80),
+                detectedDiscipline = selectedDiscipline ?: Discipline.MATHEMATICS,
+                totalUnits = 0,
+                totalSkills = 0,
+                units = emptyList(),
+                aiStatus = VerificationStatus.FAILED,
+                depth = depth,
+                errorMessage = "Live AI curriculum generation returned no output. ZeroMock policy prohibits fabricating a course outline."
             )
         }
 
         try {
             val json = parseAiJsonObject(text)
-            val title = json.optString("courseTitle", sourceText.take(80)).ifBlank { sourceText.take(80) }
+            val fallbackTitle = sourceText.ifBlank { attachmentInfo?.displayName ?: "Course Outline" }.take(80)
+            val title = json.optString("courseTitle", fallbackTitle).ifBlank { fallbackTitle }
             val discStr = json.optString("discipline", selectedDiscipline?.name ?: "ENGINEERING")
             val disc = Discipline.entries.firstOrNull { it.name.equals(discStr, ignoreCase = true) }
                 ?: selectedDiscipline
                 ?: Discipline.MATHEMATICS
+
+            val coverageStr = json.optString("coverageMode", "AUTO_SCOPED")
+            val coverageMode = if (coverageStr.equals("PRESERVED_OUTLINE", ignoreCase = true)) {
+                CurriculumCoverageMode.PRESERVED_OUTLINE
+            } else {
+                CurriculumCoverageMode.AUTO_SCOPED
+            }
+
+            val aiSourceNotes = mutableListOf<String>()
+            val notesArray = json.optJSONArray("sourceNotes")
+            if (notesArray != null) {
+                for (i in 0 until notesArray.length()) {
+                    val note = notesArray.optString(i, "").trim()
+                    if (note.isNotBlank()) aiSourceNotes.add(note)
+                }
+            }
+            val combinedNotes = (localSourceNotes + aiSourceNotes).distinct()
 
             val unitsArray = json.optJSONArray("units") ?: JSONArray()
             val parsedUnits = mutableListOf<CourseCurriculumUnit>()
@@ -1802,7 +2018,7 @@ class FirebaseAiGateway : CognivaAiGateway {
 
             for (u in 0 until unitsArray.length()) {
                 val uObj = unitsArray.optJSONObject(u) ?: continue
-                val unitTitle = uObj.optString("unitTitle", "Unit ${u + 1}")
+                val unitTitle = uObj.optString("unitTitle", "Unit ${u + 1}").ifBlank { "Unit ${u + 1}" }
                 val skillsArray = uObj.optJSONArray("skills") ?: JSONArray()
                 val unitSkills = mutableListOf<CourseCurriculumSkill>()
 
@@ -1815,8 +2031,8 @@ class FirebaseAiGateway : CognivaAiGateway {
                             CourseCurriculumSkill(
                                 id = "skill_${u + 1}_${s + 1}_${System.currentTimeMillis()}_$skillCount",
                                 name = skillName,
-                                description = sObj.optString("description", ""),
-                                formulaSnippet = sObj.optString("formulaSnippet", "").takeIf { it.isNotBlank() },
+                                description = sObj.optString("description", "").trim(),
+                                formulaSnippet = sObj.optString("formulaSnippet", "").trim().takeIf { it.isNotBlank() },
                                 isSelected = true
                             )
                         )
@@ -1834,6 +2050,8 @@ class FirebaseAiGateway : CognivaAiGateway {
                 }
             }
 
+            val detectedTopicCount = json.optInt("detectedTopicCount", parsedUnits.size).coerceAtLeast(parsedUnits.size)
+
             if (parsedUnits.isEmpty()) {
                 CourseOutlinePlan(
                     courseTitle = title,
@@ -1842,16 +2060,30 @@ class FirebaseAiGateway : CognivaAiGateway {
                     totalSkills = 0,
                     units = emptyList(),
                     aiStatus = VerificationStatus.FAILED,
-                    errorMessage = "Gemini was unable to extract valid units and skills from the input."
+                    coverageMode = coverageMode,
+                    detectedTopicCount = 0,
+                    depth = depth,
+                    sourceNotes = combinedNotes,
+                    errorMessage = "Gemini was unable to extract valid units and skills from the provided input."
                 )
             } else {
+                val finalNotes = combinedNotes.toMutableList()
+                if (coverageMode == CurriculumCoverageMode.PRESERVED_OUTLINE && parsedUnits.size < detectedTopicCount) {
+                    finalNotes.add(
+                        "Detected $detectedTopicCount topics in your outline, extracted ${parsedUnits.size} units. Review below and use Refine if anything should be split out."
+                    )
+                }
                 CourseOutlinePlan(
                     courseTitle = title,
                     detectedDiscipline = disc,
                     totalUnits = parsedUnits.size,
                     totalSkills = skillCount,
                     units = parsedUnits,
-                    aiStatus = VerificationStatus.VERIFIED
+                    aiStatus = VerificationStatus.VERIFIED,
+                    coverageMode = coverageMode,
+                    detectedTopicCount = detectedTopicCount,
+                    depth = depth,
+                    sourceNotes = finalNotes
                 )
             }
         } catch (e: CancellationException) {
@@ -1859,12 +2091,13 @@ class FirebaseAiGateway : CognivaAiGateway {
         } catch (e: Exception) {
             Log.e(TAG, "Course curriculum parsing failed", e)
             CourseOutlinePlan(
-                courseTitle = sourceText.take(80),
+                courseTitle = sourceText.ifBlank { attachmentInfo?.displayName ?: "Course Outline" }.take(80),
                 detectedDiscipline = selectedDiscipline ?: Discipline.MATHEMATICS,
                 totalUnits = 0,
                 totalSkills = 0,
                 units = emptyList(),
                 aiStatus = VerificationStatus.FAILED,
+                depth = depth,
                 errorMessage = e.localizedMessage ?: "Failed to parse course outline JSON."
             )
         }
@@ -1882,44 +2115,41 @@ class FirebaseAiGateway : CognivaAiGateway {
         val prompt = content {
             text(
                 """
-                You are an authoritative, engaging university lecturer writing a comprehensive, high-retention textbook lesson module in ${discipline.label}.
+                You are an authoritative, engaging university lecturer designing a bespoke, textbook-grade lesson module for this EXACT topic and discipline.
+                Discipline: ${discipline.label}
                 Course: $courseTitle
                 Unit: $unitTitle
                 Target Skill: $skillName
                 Skill Brief: ${skillDescription.ifBlank { skillName }}
-                Governing Formula (if applicable): ${formulaSnippet?.takeIf { it.isNotBlank() } ?: "None specified"}
-                ${if (sourceContext.isNotBlank()) "Course Background Context:\n${sourceContext.take(1500)}\n" else ""}
+                Known Formula/Notation Hint (only if relevant): ${formulaSnippet?.takeIf { it.isNotBlank() && it != "N/A" } ?: "None"}
+                ${if (sourceContext.isNotBlank()) "Course Background Context:\n${sourceContext.take(1600)}\n" else ""}
 
-                ADAPTIVE STEM TEACHING ARCHITECTURE & PEDAGOGICAL PRINCIPLES:
-                Students must encounter each concept progressively—moving naturally from formal academic rigor to intuitive everyday understanding, practical mental visualization, structured taxonomy, and deep mathematical relationships.
+                DYNAMIC, DISCIPLINE-NATIVE ARCHITECTURE (NO ONE-SIZE-FITS-ALL TEMPLATE):
+                Design the lesson's structure, section titles, order, and visual roles specifically for "$skillName" inside ${discipline.label}.
+                - Do NOT force an engineering/physics layout onto other disciplines. For example, never force "SI Units" onto Biology, Economics, Humanities, or pure proof topics, and never force formal equations where qualitative reasoning, mechanisms, frameworks, or arguments are primary.
+                - Conversely, when the skill IS quantitative, mathematical, physical, chemical, or algorithmic, give it full mathematical/analytical rigor (governing relationships, symbol meanings, units or complexity bounds, derivations, or traces) naturally where they belong.
+                - Choose 3 to 6 crisp, uniquely titled `sections` in the most pedagogical order for THIS skill, assigning each a `role` from:
+                  * `CONCEPT` — core definition, intuition, mental model, or theoretical framing
+                  * `REFERENCE` — high-yield reference table/list: equations & units, theorems, key terms, constants, syntax, or key texts/dates (ONLY if genuinely useful)
+                  * `CONDITIONS` — assumptions, scope, validity limits, edge cases, or historical/institutional context (ONLY if genuinely useful)
+                  * `COMPARISON` — contrasting competing types, theories, models, structures, or schools of thought (ONLY if genuinely useful)
+                  * `PROCESS` — biological pathway, reaction mechanism, derivation, workflow, or algorithm trace (ONLY if genuinely useful)
+                  * `TRAPS` — genuine misconceptions, exam traps, sign/unit errors, or analytical fallacies
+                  * `TAKEAWAYS` — compact synthesis (only if you prefer it as a section instead of `quickTakeaways`)
 
-                1. CORE EXPLANATION (coreExplanation) - ADAPTIVE TEACHING SCENARIO:
-                   Structure `coreExplanation` using clear markdown section headers (e.g. ###), short digestible paragraphs (1-3 sentences max), and spaced bullet lists (never long unbroken walls of text). Follow this progressive sequence:
-                   - Clear Academic Definition:
-                     Begin directly with a precise, scientifically and mathematically accurate definition using appropriate academic terminology. Avoid empty conversational intro sentences.
-                   - In Simple Terms:
-                     Immediately translate the definition into accessible, everyday language. Answer: "What does this actually mean in practice?" Preserve scientific accuracy while simplifying the language.
-                   - Relatable Real-World Analogy:
-                     Connect the concept to something students can physically visualize or experience in the real world (e.g., fluid friction, electrical water pipes, spring stiffness, chemical equilibria, or traffic flow). Never introduce misconceptions; clarify analogy limitations where appropriate.
-                   - Structured Conceptual Breakdown:
-                     When the topic involves classifications, types, properties, boundary conditions, components, or variables, organize them into clearly labeled subsections (e.g., A. ..., B. ... or 1. ..., 2. ...) with 1-2 concise explanatory sentences each. Do not force subdivisions if the concept is unitary; adapt dynamically to the subject matter.
-                   - Mathematical & Physical Interpretation:
-                     Whenever formulas or quantitative relationships apply, define every symbol, variable, and SI unit. Explain what the equation tells us physically (e.g., what happens when one variable increases or another decreases; physical intuition over rote symbol manipulation).
-
-                2. WORKED EXAMPLE PRESENTATION (TEXTBOOK STEP-BY-STEP RIGOR):
-                   - Never cluster steps into one dense paragraph!
-                   - Break `workedExampleSteps` into 3 to 5 crisp, numbered steps (e.g., 'Write the governing formula', 'Identify given values', 'Substitute values into equation', 'Solve and verify SI units').
-                   - Keep each step's `explanation` to 1-2 short sentences. Put the actual equations/substitutions cleanly inside `equationsLatex` using stacked `\frac{...}{...}` rather than inline `a/b` slashes.
-                   - Always provide `workedExampleFinalAnswer` (with units) and a crisp 1-sentence `workedExampleConclusion` takeaway.
-
-                3. SEPARATION OF CONCERNS & FORMATTING:
-                   - `coreExplanation`: Comprehensive conceptual understanding and progressive intuition.
-                   - `keyFormulasAndUnits`: Clean, high-yield reference list of governing equations, symbol definitions, and SI units.
-                   - `applicableConditions`: Specific boundary conditions, assumptions, and when the principle breaks down.
-                   - `commonPitfalls`: 2-3 genuine exam traps, common misconceptions, or sign/unit errors.
-                   - `quickCheckQuestion`: One focused conceptual check question with 4 distinct options testing true comprehension.
-                   - Math formatting: Standard LaTeX with double-escaped backslashes inside JSON. Inline symbols in single dollars: ${'$'}\\rho${'$'}, ${'$'}\\gamma = \\rho g${'$'}. Major equations in $$...$$ display blocks. Always leave space around math delimiters.
-                   - Dynamism across all courses: Adapt language, examples, and depth dynamically to the discipline (${discipline.label}) and target skill ($skillName).
+                STRICT QUALITY & ZERO-DUPLICATION RULES:
+                1. `whyItMatters`: One sharp sentence explaining why this concept matters in practice, theory, or the rest of $courseTitle. NEVER start with "In this lesson, you will learn…".
+                2. `prerequisites`: 0 to 3 short prerequisite names the learner genuinely needs first (empty list if self-contained).
+                3. ZERO DUPLICATION: Define each equation, symbol, term, or distinction ONCE in the single best section. Do not repeat the same formula breakdown inside both `CONCEPT` and `REFERENCE`.
+                4. Formatting inside `body`: Use short paragraphs (1–3 sentences), spaced bullet lists, and clean `###` subheadings where helpful. Use standard LaTeX (`${'$'}...${'$'}` inline, `$$...$$` display, double-escaped backslashes inside JSON) ONLY when math/chemistry/symbolic notation belongs. Never dump unbroken walls of text.
+                5. Applied Example (`exampleLabel`, `workedExampleProblem`, `workedExampleSteps`, `workedExampleFinalAnswer`, `workedExampleConclusion`):
+                   - Give `exampleLabel` an authentic title matching ${discipline.label} and this skill (e.g. "Derivation & Proof", "Worked Engineering Problem", "Reaction Mechanism", "Algorithm Trace", "Biological Case", "Market Case Study", "Primary Source Analysis").
+                   - Break the walkthrough into 2 to 5 crisp `workedExampleSteps`. Keep each `explanation` to 1–2 short sentences. Put display LaTeX inside `equationsLatex` (empty list for qualitative/analytical steps).
+                   - Only populate `workedExampleFinalAnswer` when there is a crisp final expression/value; leave empty for essays, analyses, or qualitative explanations.
+                   - If an applied example genuinely does not fit the skill, leave `workedExampleProblem` and `workedExampleSteps` empty rather than forcing one.
+                6. `quickTakeaways`: 2–3 crisp exam-ready memory points (leave empty if you already included a `TAKEAWAYS` section in `sections`).
+                7. `quickCheckQuestion` / `quickCheckChoices` (4 distinct options) / `correctChoiceIndex` / `quickCheckExplanation`: One focused conceptual check testing real comprehension of this specific lesson.
+                8. Never invent missing syllabus content, textbook citations, or unverified facts.
                 """.trimIndent()
             )
         }
@@ -1929,17 +2159,53 @@ class FirebaseAiGateway : CognivaAiGateway {
                 streamJson(model, prompt)
             }
             val json = parseAiJsonObject(rawJson)
-            val summaryOverview = json.optString("summaryOverview", "").trim()
-            val coreExplanation = json.optString("coreExplanation", "").trim()
-            val keyFormulasAndUnits = json.optString("keyFormulasAndUnits", "").trim()
-            val applicableConditions = json.optString("applicableConditions", "").trim()
-            val workedExampleProblem = json.optString("workedExampleProblem", "").trim()
-            val rawWorkedExampleSolution = json.optString("workedExampleSolution", "").trim()
-            val workedExampleFinalAnswer = json.optString("workedExampleFinalAnswer", "")
-                .trim()
+            val whyItMatters = json.optString("whyItMatters", "").trim()
+                .takeIf { !it.equals("null", ignoreCase = true) }
+                .orEmpty()
+
+            val prereqArr = json.optJSONArray("prerequisites") ?: JSONArray()
+            val prerequisites = (0 until prereqArr.length())
+                .map { idx -> prereqArr.optString(idx, "").trim() }
+                .filter { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+                .distinct()
+                .take(4)
+
+            val sectionsArr = json.optJSONArray("sections") ?: JSONArray()
+            val parsedSections = mutableListOf<DynamicLessonSection>()
+            for (i in 0 until sectionsArr.length()) {
+                val sObj = sectionsArr.optJSONObject(i) ?: continue
+                val title = sObj.optString("title", "").trim()
+                val roleRaw = sObj.optString("role", "CONCEPT").trim()
+                val body = sObj.optString("body", "").trim()
+                if (title.isNotEmpty() && body.isNotEmpty()) {
+                    parsedSections.add(
+                        DynamicLessonSection(
+                            title = title,
+                            role = LessonSectionRole.fromRaw(roleRaw),
+                            body = body
+                        )
+                    )
+                }
+            }
+
+            if (parsedSections.isEmpty()) {
+                return@withContext Result.failure(
+                    IllegalStateException("Gemini returned an incomplete lesson with no sections for \"$skillName\". Please retry.")
+                )
+            }
+
+            val exampleLabel = json.optString("exampleLabel", "").trim()
                 .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
-            val workedExampleConclusion = json.optString("workedExampleConclusion", "")
-                .trim()
+                .orEmpty()
+            val workedExampleProblem = json.optString("workedExampleProblem", "").trim()
+                .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+                .orEmpty()
+            val rawWorkedExampleSolution = json.optString("workedExampleSolution", "").trim()
+                .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+                .orEmpty()
+            val workedExampleFinalAnswer = json.optString("workedExampleFinalAnswer", "").trim()
+                .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+            val workedExampleConclusion = json.optString("workedExampleConclusion", "").trim()
                 .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
 
             val stepsArr = json.optJSONArray("workedExampleSteps") ?: JSONArray()
@@ -1961,7 +2227,7 @@ class FirebaseAiGateway : CognivaAiGateway {
                 if (explanation.isNotEmpty() || eqList.isNotEmpty()) {
                     parsedWorkedSteps.add(
                         WorkedSolutionStep(
-                            stepNumber = sIdx + 1,
+                            stepNumber = parsedWorkedSteps.size + 1,
                             title = title,
                             explanation = explanation,
                             equationsLatex = eqList
@@ -1970,7 +2236,7 @@ class FirebaseAiGateway : CognivaAiGateway {
                 }
             }
 
-            val formattedFallbackSolution = if (parsedWorkedSteps.isNotEmpty()) {
+            val formattedWorkedSolution = if (parsedWorkedSteps.isNotEmpty()) {
                 buildString {
                     parsedWorkedSteps.forEachIndexed { idx, step ->
                         if (idx > 0) append("\n\n")
@@ -2000,7 +2266,12 @@ class FirebaseAiGateway : CognivaAiGateway {
                 rawWorkedExampleSolution
             }
 
-            val commonPitfalls = json.optString("commonPitfalls", "").trim()
+            val takeawaysArr = json.optJSONArray("quickTakeaways") ?: JSONArray()
+            val quickTakeaways = (0 until takeawaysArr.length())
+                .map { idx -> takeawaysArr.optString(idx, "").trim() }
+                .filter { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+                .take(4)
+
             val quickCheckQuestion = json.optString("quickCheckQuestion", "").trim()
             val quickCheckExplanation = json.optString("quickCheckExplanation", "").trim()
 
@@ -2009,22 +2280,28 @@ class FirebaseAiGateway : CognivaAiGateway {
                 .map { idx -> choicesArr.optString(idx, "").trim() }
                 .filter { it.isNotEmpty() }
 
-            if (coreExplanation.isBlank() || (formattedFallbackSolution.isBlank() && parsedWorkedSteps.isEmpty())) {
-                return@withContext Result.failure(
-                    IllegalStateException("Gemini returned an incomplete lesson for \"$skillName\". Please retry.")
-                )
-            }
+            // Derive legacy compatibility fields strictly from returned AI sections (zero fabricated text)
+            val conceptJoined = parsedSections
+                .filter { it.role == LessonSectionRole.CONCEPT || it.role == LessonSectionRole.COMPARISON || it.role == LessonSectionRole.PROCESS }
+                .joinToString("\n\n") { "### ${it.title}\n${it.body}" }
+            val referenceJoined = parsedSections
+                .filter { it.role == LessonSectionRole.REFERENCE }
+                .joinToString("\n\n") { if (parsedSections.count { s -> s.role == LessonSectionRole.REFERENCE } > 1) "### ${it.title}\n${it.body}" else it.body }
+            val conditionsJoined = parsedSections
+                .filter { it.role == LessonSectionRole.CONDITIONS }
+                .joinToString("\n\n") { if (parsedSections.count { s -> s.role == LessonSectionRole.CONDITIONS } > 1) "### ${it.title}\n${it.body}" else it.body }
+            val trapsJoined = parsedSections
+                .filter { it.role == LessonSectionRole.TRAPS }
+                .joinToString("\n\n") { if (parsedSections.count { s -> s.role == LessonSectionRole.TRAPS } > 1) "### ${it.title}\n${it.body}" else it.body }
 
-            val wordCount = listOf(
-                summaryOverview,
-                coreExplanation,
-                keyFormulasAndUnits,
-                applicableConditions,
-                workedExampleProblem,
-                formattedFallbackSolution,
-                commonPitfalls
-            ).sumOf { it.split(Regex("""\s+""")).count { w -> w.isNotBlank() } }
-            val readMinutes = ((wordCount + 149) / 150).coerceIn(2, 10)
+            val wordCount = buildList {
+                add(whyItMatters)
+                parsedSections.forEach { add(it.title); add(it.body) }
+                add(workedExampleProblem)
+                add(formattedWorkedSolution)
+                quickTakeaways.forEach { add(it) }
+            }.sumOf { it.split(Regex("""\s+""")).count { w -> w.isNotBlank() } }
+            val readMinutes = ((wordCount + 149) / 150).coerceIn(2, 12)
             val safeCorrectIndex = if (choices.isNotEmpty()) {
                 json.optInt("correctChoiceIndex", 0).coerceIn(0, choices.lastIndex)
             } else {
@@ -2033,15 +2310,13 @@ class FirebaseAiGateway : CognivaAiGateway {
 
             Result.success(
                 CourseSkillLesson(
-                    summaryOverview = summaryOverview.ifBlank { skillDescription.ifBlank { skillName } },
-                    coreExplanation = coreExplanation,
-                    keyFormulasAndUnits = keyFormulasAndUnits.ifBlank {
-                        formulaSnippet?.let { "Key Equation:\n\n$$$it$$" } ?: "Focus on definitions and SI unit consistency."
-                    },
-                    applicableConditions = applicableConditions.ifBlank { "Applies across standard ${courseTitle} assumptions." },
-                    workedExampleProblem = workedExampleProblem.ifBlank { "Apply $skillName to a representative problem." },
-                    workedExampleSolution = formattedFallbackSolution,
-                    commonPitfalls = commonPitfalls.ifBlank { "Watch unit conversions and sign conventions carefully." },
+                    summaryOverview = whyItMatters,
+                    coreExplanation = conceptJoined,
+                    keyFormulasAndUnits = referenceJoined,
+                    applicableConditions = conditionsJoined,
+                    workedExampleProblem = workedExampleProblem,
+                    workedExampleSolution = formattedWorkedSolution,
+                    commonPitfalls = trapsJoined,
                     quickCheckQuestion = quickCheckQuestion,
                     quickCheckChoices = choices,
                     correctChoiceIndex = safeCorrectIndex,
@@ -2050,7 +2325,12 @@ class FirebaseAiGateway : CognivaAiGateway {
                     generatedAt = System.currentTimeMillis(),
                     workedExampleSteps = parsedWorkedSteps,
                     workedExampleFinalAnswer = workedExampleFinalAnswer,
-                    workedExampleConclusion = workedExampleConclusion
+                    workedExampleConclusion = workedExampleConclusion,
+                    whyItMatters = whyItMatters,
+                    prerequisites = prerequisites,
+                    sections = parsedSections,
+                    exampleLabel = exampleLabel,
+                    quickTakeaways = quickTakeaways
                 )
             )
         } catch (e: CancellationException) {
@@ -2106,18 +2386,14 @@ class FirebaseAiGateway : CognivaAiGateway {
             $skillsSummary
 
             Generate exactly $targetCardCount varied active-recall flashcards distributed across all skills listed above.
-            Mix card types deliberately:
-            - "Formula Recall" (ask learner to recall the governing equation, relationship, or rearrangement without giving it on the front)
-            - "Concept Recall" (test physical/theoretical intuition, "why" or "when" a law applies)
-            - "SI Units & Symbols" (test key variable meanings, dimensions, or consistent SI/unit conversions)
-            - "Condition & Trap" (test boundary assumptions, common misconception pitfalls, or limiting cases)
+            Choose discipline-appropriate card types dynamically for ${discipline.label} (e.g., for quantitative/STEM skills: equations, mechanisms, derivations, units, assumptions, edge cases; for qualitative/biological/economic/humanities skills: key distinctions, causal mechanisms, models & trade-offs, primary evidence, counterarguments, or case applications). Never force SI-unit or formula cards where they do not belong.
 
             STRICT RULES:
             - Never reveal the answer on the frontPrompt!
             - Keep frontPrompt sharp and scannable (1-3 sentences).
             - Keep backAnswer crisp, complete, and directly answering frontPrompt.
-            - Use standard LaTeX ($...$ inline, $$...$$ block) for equations/Greek letters/variables. Always escape backslashes properly in JSON (e.g. \\frac, \\rho, \\gamma).
-            - Put supporting equation + SI units breakdown in formulaNote when helpful (or "" if purely qualitative).
+            - Use standard LaTeX ($...$ inline, $$...$$ block) ONLY when equations/Greek letters/variables are genuinely part of the topic. Always escape backslashes properly in JSON.
+            - Put a supporting equation, distinction, or condition note in formulaNote when helpful (or "" if not applicable).
             - Provide a genuinely helpful 1-sentence retrieval cue in hint that nudges recall without spoiling backAnswer.
         """.trimIndent()
 
@@ -2180,4 +2456,120 @@ class FirebaseAiGateway : CognivaAiGateway {
             )
         }
     }
+
+    private fun createLessonChatModel(
+        modelName: String,
+        level: ThinkingLevel,
+        systemPrompt: String
+    ): GenerativeModel = Firebase.ai.generativeModel(
+        modelName = modelName,
+        systemInstruction = content { text(systemPrompt) },
+        generationConfig = generationConfig {
+            maxOutputTokens = 2048
+            thinkingConfig = thinkingConfig {
+                thinkingLevel = level
+            }
+        }
+    )
+
+    override fun streamLessonChatReply(
+        courseTitle: String,
+        unitTitle: String,
+        skillName: String,
+        discipline: Discipline,
+        lesson: CourseSkillLesson,
+        history: List<LessonChatMessage>,
+        userMessage: String
+    ): Flow<String> = flow {
+        val systemPrompt = buildString {
+            append("You are an encouraging, clear university tutor answering a student's follow-up questions about the exact lesson they are currently reading.\n")
+            append("Course: $courseTitle\n")
+            append("Unit: $unitTitle\n")
+            append("Discipline: ${discipline.label}\n")
+            append("Current Lesson: $skillName\n\n")
+            append("--- LESSON CONTEXT ---\n")
+            val hook = lesson.whyItMatters.ifBlank { lesson.summaryOverview }
+            if (hook.isNotBlank()) append("Why It Matters: $hook\n")
+            if (lesson.prerequisites.isNotEmpty()) {
+                append("Prerequisites: ${lesson.prerequisites.joinToString(", ")}\n")
+            }
+            val dynamicSections = lesson.resolvedSections()
+            val perSectionCap = if (dynamicSections.isNotEmpty()) (5600 / dynamicSections.size).coerceIn(700, 2200) else 2000
+            dynamicSections.forEach { sec ->
+                append("\n[${sec.title}]\n${sec.body.take(perSectionCap)}\n")
+            }
+            if (lesson.workedExampleProblem.isNotBlank()) {
+                val exTitle = lesson.exampleLabel.ifBlank { "Example" }
+                append("\n[$exTitle]\n${lesson.workedExampleProblem.take(800)}\n")
+                if (lesson.workedExampleConclusion != null) {
+                    append("Conclusion: ${lesson.workedExampleConclusion}\n")
+                }
+            }
+            if (lesson.quickTakeaways.isNotEmpty()) {
+                append("\n[Quick Takeaways]\n")
+                lesson.quickTakeaways.forEach { append("- $it\n") }
+            }
+            append("--- END LESSON CONTEXT ---\n\n")
+            append("TEACHING RULES:\n")
+            append("1. Answer the student's question directly and conversationally—do NOT force a rigid Step 1 / Step 2 solver flow.\n")
+            append("2. Adapt your style naturally to ${discipline.label}; ground explanations accurately in the lesson context above and never invent citations or quote missing sections.\n")
+            append("3. Use standard LaTeX (\$...\$ inline, \$\$...\$\$ display) only when mathematical/symbolic notation belongs.\n")
+            append("4. Use short paragraphs, crisp bullet points, and clear subheadings when helpful. Keep responses focused and digestible.")
+        }
+
+        val sanitizedHistory = history
+            .filter { !it.isError && !it.isStreaming && it.text.isNotBlank() && (it.role == "user" || it.role == "model") }
+            .dropWhile { it.role != "user" }
+            .map { msg -> content(msg.role) { text(msg.text) } }
+
+        val primary = createLessonChatModel(PRIMARY_MODEL, ThinkingLevel.LOW, systemPrompt)
+        val fallback = createLessonChatModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, systemPrompt)
+
+        var emittedAny = false
+        try {
+            withTimeout(PRIMARY_TIMEOUT_MS) {
+                val chat = primary.startChat(history = sanitizedHistory)
+                chat.sendMessageStream(userMessage).collect { chunk ->
+                    val delta = chunk.text
+                    if (!delta.isNullOrEmpty()) {
+                        emittedAny = true
+                        emit(delta)
+                    }
+                }
+            }
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            if (emittedAny) throw e
+            Log.w(TAG, "Primary lesson chat timed out before emitting; falling back to $FALLBACK_MODEL", e)
+            withTimeout(FALLBACK_TIMEOUT_MS) {
+                val chat = fallback.startChat(history = sanitizedHistory)
+                chat.sendMessageStream(userMessage).collect { chunk ->
+                    val delta = chunk.text
+                    if (!delta.isNullOrEmpty()) {
+                        emittedAny = true
+                        emit(delta)
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (emittedAny || !isTransientAiFailure(e)) throw e
+            Log.w(TAG, "Primary lesson chat hit transient error; falling back to $FALLBACK_MODEL", e)
+            withTimeout(FALLBACK_TIMEOUT_MS) {
+                val chat = fallback.startChat(history = sanitizedHistory)
+                chat.sendMessageStream(userMessage).collect { chunk ->
+                    val delta = chunk.text
+                    if (!delta.isNullOrEmpty()) {
+                        emittedAny = true
+                        emit(delta)
+                    }
+                }
+            }
+        }
+
+        if (!emittedAny) {
+            throw IllegalStateException("Live Gemini tutor returned an empty reply. Please try again.")
+        }
+    }.flowOn(Dispatchers.IO)
 }

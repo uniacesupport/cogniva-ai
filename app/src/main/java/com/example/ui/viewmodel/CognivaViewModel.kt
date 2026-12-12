@@ -27,11 +27,13 @@ import com.example.domain.ai.CourseCurriculumSkill
 import com.example.domain.ai.CourseCurriculumUnit
 import com.example.domain.ai.CourseFlashcard
 import com.example.domain.ai.CourseOutlinePlan
+import com.example.domain.ai.CurriculumDepth
 import com.example.domain.ai.DrillEvaluationResult
 import com.example.domain.ai.DrillQuestion
 import com.example.domain.ai.DrillType
 import com.example.domain.ai.FirebaseAiGateway
 import com.example.domain.ai.FlashcardRecallStatus
+import com.example.domain.ai.LessonChatMessage
 import com.example.domain.ai.StepChoicesResult
 import com.example.domain.engine.DocumentAttachmentProcessor
 import com.example.domain.model.AdaptiveRecommendation
@@ -129,19 +131,20 @@ sealed class CourseGenerationFlowState {
     data class PromptInput(
         val initialInput: String = "",
         val attachment: AttachmentInfo? = null,
-        val targetSizeLevel: Int = 1,
+        val depth: CurriculumDepth = CurriculumDepth.BALANCED,
         val errorMessage: String? = null
     ) : CourseGenerationFlowState()
     data class Generating(
         val promptSnippet: String,
-        val targetSizeLevel: Int,
+        val depth: CurriculumDepth,
+        val hasAttachment: Boolean = false,
         val isRefining: Boolean = false
     ) : CourseGenerationFlowState()
     data class ReviewOutline(
         val plan: CourseOutlinePlan,
         val originalPrompt: String,
         val attachment: AttachmentInfo?,
-        val currentSizeLevel: Int,
+        val currentDepth: CurriculumDepth,
         val refinementText: String = "",
         val isRefiningInProgress: Boolean = false,
         val errorMessage: String? = null
@@ -1242,9 +1245,10 @@ class CognivaViewModel(
             if (course.coreTopics.isNotEmpty()) append("\nCore Topics: ${course.coreTopics.joinToString(", ")}")
         }
         return repository.aiGateway.generateCourseCurriculum(
+            context = null,
             sourceText = prompt,
             attachmentInfo = null,
-            targetSizeLevel = 2,
+            depth = CurriculumDepth.BALANCED,
             refinementInstructions = null,
             selectedDiscipline = CatalogSearchEngine.mapFacultyToDiscipline(course.facultyId, facultyName)
         )
@@ -1281,7 +1285,7 @@ class CognivaViewModel(
         _courseFlowState.value = CourseGenerationFlowState.PromptInput(
             initialInput = prefillInput,
             attachment = attachment ?: _pendingAttachment.value,
-            targetSizeLevel = 1
+            depth = CurriculumDepth.BALANCED
         )
     }
 
@@ -1295,7 +1299,7 @@ class CognivaViewModel(
         context: Context,
         promptText: String,
         attachment: AttachmentInfo? = null,
-        targetSizeLevel: Int = 1
+        depth: CurriculumDepth = CurriculumDepth.BALANCED
     ) {
         val trimmed = promptText.trim()
         val effectiveAttachment = attachment ?: (_courseFlowState.value as? CourseGenerationFlowState.PromptInput)?.attachment
@@ -1303,7 +1307,7 @@ class CognivaViewModel(
             _courseFlowState.value = CourseGenerationFlowState.PromptInput(
                 initialInput = promptText,
                 attachment = effectiveAttachment,
-                targetSizeLevel = targetSizeLevel,
+                depth = depth,
                 errorMessage = "Please enter a course topic, paste a syllabus, or attach course material."
             )
             return
@@ -1311,15 +1315,17 @@ class CognivaViewModel(
 
         _courseFlowState.value = CourseGenerationFlowState.Generating(
             promptSnippet = if (trimmed.isNotEmpty()) trimmed.take(80) else (effectiveAttachment?.displayName ?: "Course Material"),
-            targetSizeLevel = targetSizeLevel,
+            depth = depth,
+            hasAttachment = effectiveAttachment != null,
             isRefining = false
         )
 
         viewModelScope.launch {
             val plan = repository.aiGateway.generateCourseCurriculum(
+                context = context,
                 sourceText = trimmed,
                 attachmentInfo = effectiveAttachment,
-                targetSizeLevel = targetSizeLevel,
+                depth = depth,
                 refinementInstructions = null,
                 selectedDiscipline = null
             )
@@ -1328,48 +1334,53 @@ class CognivaViewModel(
                     plan = plan,
                     originalPrompt = trimmed,
                     attachment = effectiveAttachment,
-                    currentSizeLevel = targetSizeLevel
+                    currentDepth = depth
                 )
             } else {
                 _courseFlowState.value = CourseGenerationFlowState.PromptInput(
                     initialInput = trimmed,
                     attachment = effectiveAttachment,
-                    targetSizeLevel = targetSizeLevel,
+                    depth = depth,
                     errorMessage = plan.errorMessage ?: "Failed to generate course outline. Please check your connection and try again."
                 )
             }
         }
     }
 
-    fun changeCourseSize(context: Context, newSizeLevel: Int) {
+    fun changeCourseDepth(context: Context, newDepth: CurriculumDepth) {
         val current = _courseFlowState.value as? CourseGenerationFlowState.ReviewOutline ?: return
-        if (current.currentSizeLevel == newSizeLevel || current.isRefiningInProgress) return
+        if (current.currentDepth == newDepth || current.isRefiningInProgress) return
 
+        val outlineSummary = buildOutlineContextSummary(current.plan)
         _courseFlowState.value = current.copy(
-            currentSizeLevel = newSizeLevel,
+            currentDepth = newDepth,
             isRefiningInProgress = true,
             errorMessage = null
         )
 
         viewModelScope.launch {
             val plan = repository.aiGateway.generateCourseCurriculum(
+                context = context,
                 sourceText = current.originalPrompt,
                 attachmentInfo = current.attachment,
-                targetSizeLevel = newSizeLevel,
-                refinementInstructions = "Scale depth and coverage to size level $newSizeLevel",
-                selectedDiscipline = current.plan.detectedDiscipline
+                depth = newDepth,
+                refinementInstructions = "Adjust skill detail per unit to ${newDepth.label} depth (${newDepth.shortHint}). Keep ALL existing units and their order intact — do not drop or merge any topics.",
+                selectedDiscipline = current.plan.detectedDiscipline,
+                currentOutlineContext = outlineSummary
             )
+            val latest = _courseFlowState.value as? CourseGenerationFlowState.ReviewOutline ?: return@launch
             if (plan.aiStatus == VerificationStatus.VERIFIED && plan.units.isNotEmpty()) {
-                _courseFlowState.value = current.copy(
+                _courseFlowState.value = latest.copy(
                     plan = plan,
-                    currentSizeLevel = newSizeLevel,
+                    currentDepth = newDepth,
                     isRefiningInProgress = false,
                     errorMessage = null
                 )
             } else {
-                _courseFlowState.value = current.copy(
+                _courseFlowState.value = latest.copy(
+                    currentDepth = current.currentDepth,
                     isRefiningInProgress = false,
-                    errorMessage = plan.errorMessage ?: "Could not adjust course size."
+                    errorMessage = plan.errorMessage ?: "Could not adjust study depth."
                 )
             }
         }
@@ -1391,11 +1402,61 @@ class CognivaViewModel(
         _courseFlowState.value = current.copy(plan = currentPlan.copy(units = updatedUnits))
     }
 
+    fun toggleCurriculumUnit(unitIndex: Int) {
+        val current = _courseFlowState.value as? CourseGenerationFlowState.ReviewOutline ?: return
+        val currentPlan = current.plan
+        val targetUnit = currentPlan.units.getOrNull(unitIndex) ?: return
+        val shouldSelectAll = targetUnit.skills.any { !it.isSelected }
+        val updatedUnits = currentPlan.units.mapIndexed { uIdx, unit ->
+            if (uIdx == unitIndex) {
+                unit.copy(skills = unit.skills.map { it.copy(isSelected = shouldSelectAll) })
+            } else unit
+        }
+        _courseFlowState.value = current.copy(plan = currentPlan.copy(units = updatedUnits))
+    }
+
+    fun renameCurriculumUnit(unitIndex: Int, newTitle: String) {
+        val trimmed = newTitle.trim()
+        if (trimmed.isEmpty()) return
+        val current = _courseFlowState.value as? CourseGenerationFlowState.ReviewOutline ?: return
+        val currentPlan = current.plan
+        val updatedUnits = currentPlan.units.mapIndexed { uIdx, unit ->
+            if (uIdx == unitIndex) unit.copy(title = trimmed) else unit
+        }
+        _courseFlowState.value = current.copy(plan = currentPlan.copy(units = updatedUnits))
+    }
+
+    fun renameCourseTitle(newTitle: String) {
+        val trimmed = newTitle.trim()
+        if (trimmed.isEmpty()) return
+        val current = _courseFlowState.value as? CourseGenerationFlowState.ReviewOutline ?: return
+        _courseFlowState.value = current.copy(plan = current.plan.copy(courseTitle = trimmed))
+    }
+
+    fun moveCurriculumUnit(unitIndex: Int, direction: Int) {
+        val current = _courseFlowState.value as? CourseGenerationFlowState.ReviewOutline ?: return
+        val units = current.plan.units.toMutableList()
+        val targetIndex = unitIndex + direction
+        if (unitIndex !in units.indices || targetIndex !in units.indices) return
+        val moved = units.removeAt(unitIndex)
+        units.add(targetIndex, moved)
+        val renumbered = units.mapIndexed { index, unit -> unit.copy(unitNumber = index + 1) }
+        _courseFlowState.value = current.copy(plan = current.plan.copy(units = renumbered))
+    }
+
+    private fun buildOutlineContextSummary(plan: CourseOutlinePlan): String = buildString {
+        append("Course Title: ${plan.courseTitle}\n")
+        plan.units.forEachIndexed { idx, unit ->
+            append("${idx + 1}. ${unit.title} [${unit.skills.size} skills]\n")
+        }
+    }
+
     fun refineCourseOutline(context: Context, refinementInstruction: String) {
         val current = _courseFlowState.value as? CourseGenerationFlowState.ReviewOutline ?: return
         val trimmed = refinementInstruction.trim()
         if (trimmed.isEmpty() || current.isRefiningInProgress) return
 
+        val outlineSummary = buildOutlineContextSummary(current.plan)
         _courseFlowState.value = current.copy(
             isRefiningInProgress = true,
             errorMessage = null
@@ -1403,21 +1464,24 @@ class CognivaViewModel(
 
         viewModelScope.launch {
             val plan = repository.aiGateway.generateCourseCurriculum(
+                context = context,
                 sourceText = current.originalPrompt,
                 attachmentInfo = current.attachment,
-                targetSizeLevel = current.currentSizeLevel,
+                depth = current.currentDepth,
                 refinementInstructions = trimmed,
-                selectedDiscipline = current.plan.detectedDiscipline
+                selectedDiscipline = current.plan.detectedDiscipline,
+                currentOutlineContext = outlineSummary
             )
+            val latest = _courseFlowState.value as? CourseGenerationFlowState.ReviewOutline ?: return@launch
             if (plan.aiStatus == VerificationStatus.VERIFIED && plan.units.isNotEmpty()) {
-                _courseFlowState.value = current.copy(
+                _courseFlowState.value = latest.copy(
                     plan = plan,
                     refinementText = "",
                     isRefiningInProgress = false,
                     errorMessage = null
                 )
             } else {
-                _courseFlowState.value = current.copy(
+                _courseFlowState.value = latest.copy(
                     isRefiningInProgress = false,
                     errorMessage = plan.errorMessage ?: "Could not refine course outline."
                 )
@@ -1428,7 +1492,19 @@ class CognivaViewModel(
     fun finalizeAndSaveCourse() {
         val current = _courseFlowState.value as? CourseGenerationFlowState.ReviewOutline ?: return
         val plan = current.plan
-        val totalActiveSkills = plan.units.sumOf { u -> u.skills.count { it.isSelected } }
+        val activeUnits = plan.units
+            .mapNotNull { unit ->
+                val selectedSkills = unit.skills.filter { it.isSelected }
+                if (selectedSkills.isEmpty()) null else unit.copy(skills = selectedSkills)
+            }
+            .mapIndexed { index, unit -> unit.copy(unitNumber = index + 1) }
+
+        if (activeUnits.isEmpty()) {
+            _courseFlowState.value = current.copy(errorMessage = "Select at least one skill before creating this course.")
+            return
+        }
+
+        val totalActiveSkills = activeUnits.sumOf { it.skills.size }
 
         _courseFlowState.value = CourseGenerationFlowState.FiringUpCourse(
             courseTitle = plan.courseTitle,
@@ -1441,7 +1517,7 @@ class CognivaViewModel(
                 courseTitle = plan.courseTitle,
                 discipline = plan.detectedDiscipline,
                 sourceText = current.originalPrompt,
-                units = plan.units
+                units = activeUnits
             )
             val savedCourse = repository.createCourseAndPopulateKnowledgeComponents(course)
             _courseFlowState.value = CourseGenerationFlowState.CourseDetail(savedCourse)
@@ -1449,9 +1525,20 @@ class CognivaViewModel(
     }
 
     private var lessonLoadJob: kotlinx.coroutines.Job? = null
+    private var lessonChatJob: kotlinx.coroutines.Job? = null
+
+    private val _lessonChatMessagesBySkill = MutableStateFlow<Map<String, List<LessonChatMessage>>>(emptyMap())
+    val lessonChatMessagesBySkill: StateFlow<Map<String, List<LessonChatMessage>>> = _lessonChatMessagesBySkill.asStateFlow()
+
+    private val _isLessonChatStreaming = MutableStateFlow(false)
+    val isLessonChatStreaming: StateFlow<Boolean> = _isLessonChatStreaming.asStateFlow()
+
+    private val _lessonChatError = MutableStateFlow<String?>(null)
+    val lessonChatError: StateFlow<String?> = _lessonChatError.asStateFlow()
 
     fun openCourseDetail(course: CognivaCourse) {
         lessonLoadJob?.cancel()
+        stopLessonChatStreaming()
         _courseFlowState.value = CourseGenerationFlowState.CourseDetail(course)
     }
 
@@ -1766,8 +1853,108 @@ class CognivaViewModel(
 
     fun backFromLessonReader() {
         lessonLoadJob?.cancel()
+        stopLessonChatStreaming()
         val current = _courseFlowState.value as? CourseGenerationFlowState.LessonReader ?: return
         _courseFlowState.value = CourseGenerationFlowState.CourseDetail(current.course)
+    }
+
+    fun sendLessonChatMessage(rawMessage: String) {
+        val trimmed = rawMessage.trim()
+        if (trimmed.isEmpty() || _isLessonChatStreaming.value) return
+        val current = _courseFlowState.value as? CourseGenerationFlowState.LessonReader ?: return
+        val unit = current.currentUnit ?: return
+        val skill = current.currentSkill ?: return
+        val lesson = skill.lesson ?: return
+
+        val skillId = skill.id
+        val priorMessages = _lessonChatMessagesBySkill.value[skillId].orEmpty()
+        val userMsg = LessonChatMessage(role = "user", text = trimmed)
+        val assistantMsgId = java.util.UUID.randomUUID().toString()
+        val placeholderAssistant = LessonChatMessage(
+            id = assistantMsgId,
+            role = "model",
+            text = "",
+            isStreaming = true
+        )
+
+        _lessonChatError.value = null
+        _isLessonChatStreaming.value = true
+        _lessonChatMessagesBySkill.value = _lessonChatMessagesBySkill.value + (
+            skillId to (priorMessages + userMsg + placeholderAssistant)
+        )
+
+        lessonChatJob?.cancel()
+        lessonChatJob = viewModelScope.launch {
+            val acc = StringBuilder()
+            try {
+                repository.aiGateway.streamLessonChatReply(
+                    courseTitle = current.course.courseTitle,
+                    unitTitle = "Unit ${unit.unitNumber}: ${unit.title}",
+                    skillName = skill.name,
+                    discipline = current.course.discipline,
+                    lesson = lesson,
+                    history = priorMessages,
+                    userMessage = trimmed
+                ).collect { delta ->
+                    acc.append(delta)
+                    val updatedList = _lessonChatMessagesBySkill.value[skillId].orEmpty().map { item ->
+                        if (item.id == assistantMsgId) {
+                            item.copy(text = acc.toString(), isStreaming = true, isError = false)
+                        } else item
+                    }
+                    _lessonChatMessagesBySkill.value = _lessonChatMessagesBySkill.value + (skillId to updatedList)
+                }
+
+                val finishedList = _lessonChatMessagesBySkill.value[skillId].orEmpty().map { item ->
+                    if (item.id == assistantMsgId) {
+                        item.copy(text = acc.toString(), isStreaming = false, isError = false)
+                    } else item
+                }
+                _lessonChatMessagesBySkill.value = _lessonChatMessagesBySkill.value + (skillId to finishedList)
+            } catch (e: CancellationException) {
+                val stoppedList = _lessonChatMessagesBySkill.value[skillId].orEmpty().mapNotNull { item ->
+                    if (item.id == assistantMsgId) {
+                        if (item.text.isBlank()) null else item.copy(isStreaming = false)
+                    } else item
+                }
+                _lessonChatMessagesBySkill.value = _lessonChatMessagesBySkill.value + (skillId to stoppedList)
+                throw e
+            } catch (e: Exception) {
+                val errMsg = e.localizedMessage ?: "Unable to reach live Gemini tutor."
+                val failedList = _lessonChatMessagesBySkill.value[skillId].orEmpty().map { item ->
+                    if (item.id == assistantMsgId) {
+                        item.copy(text = errMsg, isStreaming = false, isError = true)
+                    } else item
+                }
+                _lessonChatMessagesBySkill.value = _lessonChatMessagesBySkill.value + (skillId to failedList)
+                _lessonChatError.value = null
+            } finally {
+                _isLessonChatStreaming.value = false
+            }
+        }
+    }
+
+    fun stopLessonChatStreaming() {
+        lessonChatJob?.cancel()
+        lessonChatJob = null
+        _isLessonChatStreaming.value = false
+    }
+
+    fun retryLastLessonChatMessage() {
+        val current = _courseFlowState.value as? CourseGenerationFlowState.LessonReader ?: return
+        val skillId = current.currentSkill?.id ?: return
+        val list = _lessonChatMessagesBySkill.value[skillId].orEmpty()
+        val lastUserIdx = list.indexOfLast { it.role == "user" }
+        if (lastUserIdx < 0) return
+        val lastUserText = list[lastUserIdx].text
+        _lessonChatMessagesBySkill.value = _lessonChatMessagesBySkill.value + (skillId to list.take(lastUserIdx))
+        sendLessonChatMessage(lastUserText)
+    }
+
+    fun clearLessonChat(skillId: String) {
+        stopLessonChatStreaming()
+        _lessonChatError.value = null
+        _lessonChatMessagesBySkill.value = _lessonChatMessagesBySkill.value - skillId
     }
 
     fun toggleCourseSkillMastery(courseId: String, skillId: String) {

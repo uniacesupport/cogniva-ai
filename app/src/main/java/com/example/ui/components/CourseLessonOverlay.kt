@@ -1,25 +1,31 @@
 package com.example.ui.components
 
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,15 +37,19 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.CheckCircleOutline
+import androidx.compose.material.icons.outlined.CompareArrows
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.FormatSize
 import androidx.compose.material.icons.outlined.Functions
 import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.MenuBook
@@ -48,12 +58,15 @@ import androidx.compose.material.icons.outlined.Quiz
 import androidx.compose.material.icons.outlined.Rule
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.School
+import androidx.compose.material.icons.outlined.Timeline
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -63,22 +76,31 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.domain.ai.CourseSkillLesson
+import com.example.domain.ai.DynamicLessonSection
+import com.example.domain.ai.LessonChatMessage
+import com.example.domain.ai.LessonSectionRole
 import com.example.domain.model.Discipline
 import com.example.ui.theme.ScholarCobalt
 import com.example.ui.theme.StatusPartialAmber
@@ -88,11 +110,55 @@ import com.example.ui.theme.StatusVerifiedContainer
 import com.example.ui.theme.StatusVerifiedGreen
 import com.example.ui.theme.StixTwoMathFontFamily
 import com.example.ui.viewmodel.CourseGenerationFlowState
+import kotlinx.coroutines.launch
+
+private const val READER_PREFS_NAME = "cogniva_reader_prefs"
+private const val KEY_FONT_SCALE = "lesson_font_scale"
+
+internal fun compactJumpLabel(rawTitle: String): String {
+    val cleaned = rawTitle
+        .replace(Regex("""^[0-9]+[.)]\s*"""), "")
+        .replace(Regex("""\s+"""), " ")
+        .trim()
+    if (cleaned.length <= 22) return cleaned
+    val words = cleaned.split(" ")
+    return buildString {
+        for (word in words) {
+            if (isNotEmpty() && length + 1 + word.length > 21) break
+            if (isNotEmpty()) append(" ")
+            append(word)
+        }
+    }.trim().ifBlank { cleaned.take(20) + "…" }
+}
+
+private fun containsLatexNotation(text: String): Boolean =
+    text.contains("$") || text.contains("\\(") || text.contains("\\[")
+
+private fun iconForSectionRole(role: LessonSectionRole, discipline: Discipline): ImageVector = when (role) {
+    LessonSectionRole.CONCEPT -> Icons.Outlined.School
+    LessonSectionRole.REFERENCE -> when (discipline) {
+        Discipline.MATHEMATICS, Discipline.PHYSICS, Discipline.CHEMISTRY,
+        Discipline.ENGINEERING, Discipline.COMPUTER_SCIENCE -> Icons.Outlined.Functions
+        Discipline.BIOLOGY, Discipline.ECONOMICS, Discipline.HUMANITIES -> Icons.Outlined.MenuBook
+    }
+    LessonSectionRole.CONDITIONS -> Icons.Outlined.Rule
+    LessonSectionRole.COMPARISON -> Icons.Outlined.CompareArrows
+    LessonSectionRole.PROCESS -> Icons.Outlined.Timeline
+    LessonSectionRole.TRAPS -> Icons.Rounded.WarningAmber
+    LessonSectionRole.TAKEAWAYS -> Icons.Outlined.Lightbulb
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CourseLessonOverlay(
     state: CourseGenerationFlowState.LessonReader,
+    lessonChatMessages: List<LessonChatMessage> = emptyList(),
+    isLessonChatStreaming: Boolean = false,
+    lessonChatError: String? = null,
+    onSendLessonChat: (String) -> Unit = {},
+    onStopLessonChat: () -> Unit = {},
+    onClearLessonChat: () -> Unit = {},
+    onRetryLessonChat: () -> Unit = {},
     onBack: () -> Unit,
     onNavigateSkill: (delta: Int) -> Unit,
     onRetryLesson: () -> Unit,
@@ -105,6 +171,13 @@ fun CourseLessonOverlay(
     BackHandler {
         onBack()
     }
+
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val prefs = remember(context) { context.getSharedPreferences(READER_PREFS_NAME, Context.MODE_PRIVATE) }
+    var fontScale by remember { mutableFloatStateOf(prefs.getFloat(KEY_FONT_SCALE, 1.0f).coerceIn(0.9f, 1.25f)) }
+    var showTextSizeMenu by remember { mutableStateOf(false) }
+    var showTutorSheet by remember { mutableStateOf(false) }
 
     val course = state.course
     val unit = state.currentUnit
@@ -131,7 +204,103 @@ fun CourseLessonOverlay(
 
     LaunchedEffect(skill.id) {
         listState.scrollToItem(0)
+        showTutorSheet = false
     }
+
+    // Smooth live reading progress inside the current lesson
+    val rawReadProgress by remember {
+        derivedStateOf {
+            val layoutInfo = listState.layoutInfo
+            val total = layoutInfo.totalItemsCount
+            if (total <= 1) 0f
+            else {
+                val visibleLast = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                if (visibleLast >= total - 1 && !listState.canScrollForward) 1f
+                else {
+                    val fraction = (listState.firstVisibleItemIndex.toFloat() / (total - 1).coerceAtLeast(1))
+                    fraction.coerceIn(0f, 1f)
+                }
+            }
+        }
+    }
+    val animatedReadProgress by animateFloatAsState(
+        targetValue = rawReadProgress,
+        animationSpec = tween(durationMillis = 180),
+        label = "lesson_read_progress"
+    )
+
+    // Compute dynamic section list and exact LazyColumn jump indices from actual lesson content
+    val resolvedSections = remember(skill.id, skill.lesson) {
+        skill.lesson?.resolvedSections().orEmpty()
+    }
+    val whyItMattersText = remember(skill.id, skill.lesson) {
+        val l = skill.lesson ?: return@remember ""
+        l.whyItMatters.ifBlank { l.summaryOverview }
+    }
+    val hasWorkedExample = remember(skill.id, skill.lesson) {
+        val l = skill.lesson ?: return@remember false
+        l.workedExampleProblem.isNotBlank() || l.workedExampleSteps.isNotEmpty() || l.workedExampleSolution.isNotBlank()
+    }
+    val hasTakeawaysSection = remember(resolvedSections) {
+        resolvedSections.any { it.role == LessonSectionRole.TAKEAWAYS }
+    }
+    val showSeparateTakeaways = remember(skill.id, skill.lesson, hasTakeawaysSection) {
+        val l = skill.lesson ?: return@remember false
+        l.quickTakeaways.isNotEmpty() && !hasTakeawaysSection
+    }
+    val hasQuickCheck = remember(skill.id, skill.lesson) {
+        val l = skill.lesson ?: return@remember false
+        l.quickCheckQuestion.isNotBlank() && l.quickCheckChoices.isNotEmpty()
+    }
+
+    val jumpTargets = remember(
+        skill.id,
+        resolvedSections,
+        whyItMattersText,
+        skill.lesson?.prerequisites,
+        hasWorkedExample,
+        skill.lesson?.exampleLabel,
+        showSeparateTakeaways,
+        hasQuickCheck
+    ) {
+        val lesson = skill.lesson ?: return@remember emptyList<Pair<String, Int>>()
+        buildList {
+            // Item 0: Title, Item 1: Quick-jump chips row
+            var cursor = 2
+            if (whyItMattersText.isNotBlank()) cursor++
+            if (lesson.prerequisites.isNotEmpty()) cursor++
+            resolvedSections.forEach { sec ->
+                add(compactJumpLabel(sec.title) to cursor)
+                cursor++
+            }
+            if (hasWorkedExample) {
+                add(compactJumpLabel(lesson.exampleLabel.ifBlank { "Example" }) to cursor)
+                cursor++
+            }
+            if (showSeparateTakeaways) {
+                add("Takeaways" to cursor)
+                cursor++
+            }
+            if (hasQuickCheck) {
+                add("Check" to cursor)
+            }
+        }
+    }
+
+    val saveFontScale: (Float) -> Unit = { value ->
+        val clamped = value.coerceIn(0.9f, 1.25f)
+        fontScale = clamped
+        prefs.edit().putFloat(KEY_FONT_SCALE, clamped).apply()
+    }
+
+    val bodyLargeStyle = MaterialTheme.typography.bodyLarge.copy(
+        fontSize = (16f * fontScale).sp,
+        lineHeight = (26f * fontScale).sp
+    )
+    val bodyMediumStyle = MaterialTheme.typography.bodyMedium.copy(
+        fontSize = (14.5f * fontScale).sp,
+        lineHeight = (23.5f * fontScale).sp
+    )
 
     Surface(
         modifier = modifier
@@ -141,19 +310,19 @@ fun CourseLessonOverlay(
         color = MaterialTheme.colorScheme.background
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Top Editorial Lesson Header
+            // Top Minimal Editorial Header
             Surface(
                 color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 2.dp,
+                tonalElevation = 1.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         IconButton(
                             onClick = onBack,
@@ -172,8 +341,9 @@ fun CourseLessonOverlay(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            val readTimeSuffix = skill.lesson?.let { " · ${it.estimatedReadMinutes} min" }.orEmpty()
                             Text(
-                                text = "Lesson ${(flatIdx + 1).coerceAtLeast(1)} of ${flattened.size.coerceAtLeast(1)} · ${course.courseTitle}",
+                                text = "Lesson ${(flatIdx + 1).coerceAtLeast(1)} of ${flattened.size.coerceAtLeast(1)}$readTimeSuffix",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -181,27 +351,49 @@ fun CourseLessonOverlay(
                             )
                         }
                         if (skill.lesson != null && !state.isLoadingLesson) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
-                                shape = RoundedCornerShape(999.dp)
+                            IconButton(
+                                onClick = { showTutorSheet = true },
+                                modifier = Modifier.testTag("lesson_header_ask_tutor_button")
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                Icon(
+                                    imageVector = Icons.Outlined.ChatBubbleOutline,
+                                    contentDescription = "Ask about this lesson",
+                                    tint = ScholarCobalt
+                                )
+                            }
+                            Box {
+                                IconButton(
+                                    onClick = { showTextSizeMenu = true },
+                                    modifier = Modifier.testTag("lesson_text_size_button")
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Outlined.Schedule,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(13.dp),
-                                        tint = MaterialTheme.colorScheme.onSecondaryContainer
+                                        imageVector = Icons.Outlined.FormatSize,
+                                        contentDescription = "Adjust reading text size"
                                     )
-                                    Text(
-                                        text = "${skill.lesson.estimatedReadMinutes} min",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = showTextSizeMenu,
+                                    onDismissRequest = { showTextSizeMenu = false }
+                                ) {
+                                    listOf(
+                                        0.9f to "Compact",
+                                        1.0f to "Default",
+                                        1.12f to "Comfortable",
+                                        1.25f to "Large"
+                                    ).forEach { (scale, label) ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = if (fontScale == scale) "✓ $label" else label,
+                                                    fontWeight = if (fontScale == scale) FontWeight.Bold else FontWeight.Normal
+                                                )
+                                            },
+                                            onClick = {
+                                                saveFontScale(scale)
+                                                showTextSizeMenu = false
+                                            }
+                                        )
+                                    }
                                 }
                             }
                             IconButton(
@@ -216,21 +408,23 @@ fun CourseLessonOverlay(
                         }
                     }
 
-                    val lessonPosProgress = if (flattened.isNotEmpty()) {
-                        (flatIdx + 1).toFloat() / flattened.size.toFloat()
-                    } else 0f
+                    // Live Reading Scroll Progress Bar
                     LinearProgressIndicator(
-                        progress = { lessonPosProgress },
+                        progress = {
+                            if (skill.lesson != null && !state.isLoadingLesson) animatedReadProgress
+                            else if (flattened.isNotEmpty()) (flatIdx + 1).toFloat() / flattened.size.toFloat()
+                            else 0f
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(3.dp),
-                        color = MaterialTheme.colorScheme.primary,
-                        trackColor = MaterialTheme.colorScheme.surfaceVariant
+                            .height(2.5.dp),
+                        color = ScholarCobalt,
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
                     )
                 }
             }
 
-            // Main Scrollable Reading Body
+            // Main Open Editorial Reading Body
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -241,20 +435,20 @@ fun CourseLessonOverlay(
                     state = listState,
                     modifier = Modifier
                         .fillMaxSize()
-                        .widthIn(max = 720.dp),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 18.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                        .widthIn(max = 700.dp),
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(22.dp)
                 ) {
-                    // Lesson Title + Mastery Toggle
+                    // Item 0: Lesson Title + Mastery Toggle
                     item {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Surface(
-                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
                                     shape = RoundedCornerShape(8.dp)
                                 ) {
                                     Row(
@@ -306,24 +500,23 @@ fun CourseLessonOverlay(
                             MathFormattedText(
                                 text = skill.name,
                                 style = MaterialTheme.typography.headlineSmall.copy(
+                                    fontFamily = StixTwoMathFontFamily,
                                     fontWeight = FontWeight.Bold,
-                                    lineHeight = 30.sp
+                                    fontSize = (24f * fontScale).sp,
+                                    lineHeight = (31f * fontScale).sp
                                 ),
                                 color = MaterialTheme.colorScheme.onBackground
                             )
                         }
                     }
 
-                    // Body states: Loading / Error / Loaded Lesson
+                    // Body states: Loading / Error / Loaded Editorial Lesson
                     when {
                         state.isLoadingLesson -> {
                             item {
-                                Card(
-                                    shape = RoundedCornerShape(18.dp),
-                                    colors = CardDefaults.cardColors(
-                                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
-                                    ),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Column(
@@ -340,7 +533,7 @@ fun CourseLessonOverlay(
                                                 tint = MaterialTheme.colorScheme.primary
                                             )
                                             Text(
-                                                text = "Preparing comprehensive textbook lesson…",
+                                                text = "Preparing textbook lesson…",
                                                 style = MaterialTheme.typography.titleMedium,
                                                 fontWeight = FontWeight.SemiBold,
                                                 color = MaterialTheme.colorScheme.onSurface
@@ -349,18 +542,18 @@ fun CourseLessonOverlay(
                                         LinearProgressIndicator(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .height(6.dp),
+                                                .height(4.dp),
                                             color = MaterialTheme.colorScheme.primary
                                         )
                                         if (skill.description.isNotBlank()) {
                                             MathFormattedText(
                                                 text = skill.description,
-                                                style = MaterialTheme.typography.bodyMedium,
+                                                style = bodyMediumStyle,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
                                         Text(
-                                            text = "Building conceptual intuition, variable & SI unit breakdowns, a full step-by-step worked example, common traps, and a quick check. Once ready, it stays cached offline for instant review.",
+                                            text = "Tailoring lesson sections, applied examples, and a quick check for ${course.discipline.label}. Once ready, it stays cached offline.",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -371,59 +564,36 @@ fun CourseLessonOverlay(
 
                         state.errorMessage != null && skill.lesson == null -> {
                             item {
-                                Card(
-                                    shape = RoundedCornerShape(16.dp),
-                                    colors = CardDefaults.cardColors(
-                                        containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.4f)
-                                    ),
-                                    border = BorderStroke(1.dp, StatusUnavailableCrimson.copy(alpha = 0.4f)),
-                                    modifier = Modifier.fillMaxWidth()
+                                EditorialAccentCallout(
+                                    label = "COULDN'T LOAD LIVE LESSON",
+                                    icon = Icons.Rounded.ErrorOutline,
+                                    accentColor = StatusUnavailableCrimson,
+                                    containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
                                 ) {
-                                    Column(
-                                        modifier = Modifier.padding(18.dp),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    Text(
+                                        text = state.errorMessage,
+                                        style = bodyMediumStyle,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        Button(
+                                            onClick = onRetryLesson,
+                                            modifier = Modifier
+                                                .defaultMinSize(minHeight = 48.dp)
+                                                .testTag("retry_lesson_button")
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.ErrorOutline,
-                                                contentDescription = null,
-                                                tint = StatusUnavailableCrimson
-                                            )
-                                            Text(
-                                                text = "Couldn't load live lesson",
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.Bold,
-                                                color = StatusUnavailableCrimson
-                                            )
+                                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Retry Lesson")
                                         }
-                                        Text(
-                                            text = state.errorMessage,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                        FlowRow(
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        OutlinedButton(
+                                            onClick = { onPracticeSkill(skill.name, course.discipline) },
+                                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                                         ) {
-                                            Button(
-                                                onClick = onRetryLesson,
-                                                modifier = Modifier
-                                                    .defaultMinSize(minHeight = 48.dp)
-                                                    .testTag("retry_lesson_button")
-                                            ) {
-                                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                                                Spacer(Modifier.width(6.dp))
-                                                Text("Retry Lesson")
-                                            }
-                                            OutlinedButton(
-                                                onClick = { onPracticeSkill(skill.name, course.discipline) },
-                                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                                            ) {
-                                                Text("Open Guided Practice")
-                                            }
+                                            Text("Open Guided Practice")
                                         }
                                     }
                                 }
@@ -433,379 +603,375 @@ fun CourseLessonOverlay(
                         skill.lesson != null -> {
                             val lesson: CourseSkillLesson = skill.lesson
 
-                            // 1. Overview Callout
-                            item {
-                                Surface(
-                                    color = ScholarCobalt.copy(alpha = 0.08f),
-                                    shape = RoundedCornerShape(16.dp),
-                                    border = BorderStroke(1.dp, ScholarCobalt.copy(alpha = 0.22f)),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(16.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                            // Item 1: Dynamic Section Quick-Jump Chips
+                            if (jumpTargets.isNotEmpty()) {
+                                item {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
+                                        jumpTargets.forEach { (label, itemIdx) ->
+                                            Surface(
+                                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                                shape = RoundedCornerShape(999.dp),
+                                                modifier = Modifier.clickable {
+                                                    scope.launch {
+                                                        listState.animateScrollToItem(itemIdx)
+                                                    }
+                                                }
+                                            ) {
+                                                Text(
+                                                    text = label,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Why It Matters Callout (Left Accent Bar)
+                            if (whyItMattersText.isNotBlank()) {
+                                item {
+                                    EditorialAccentCallout(
+                                        label = "WHY IT MATTERS",
+                                        icon = Icons.Outlined.Lightbulb,
+                                        accentColor = ScholarCobalt,
+                                        containerColor = ScholarCobalt.copy(alpha = 0.08f)
+                                    ) {
+                                        MathFormattedText(
+                                            text = whyItMattersText,
+                                            style = bodyMediumStyle.copy(fontWeight = FontWeight.Medium),
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Prerequisites strip (only shown when AI returned real prerequisites)
+                            if (lesson.prerequisites.isNotEmpty()) {
+                                item {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = "Needs first:",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.align(Alignment.CenterVertically).padding(end = 2.dp)
+                                        )
+                                        lesson.prerequisites.forEach { prereq ->
+                                            Surface(
+                                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                                shape = RoundedCornerShape(8.dp)
+                                            ) {
+                                                Text(
+                                                    text = prereq,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Dynamically Ordered, Discipline-Adaptive Lesson Sections
+                            resolvedSections.forEachIndexed { idx, section ->
+                                item(key = "section_${skill.id}_${idx}_${section.title}") {
+                                    DynamicSectionBlock(
+                                        section = section,
+                                        discipline = course.discipline,
+                                        bodyLargeStyle = bodyLargeStyle,
+                                        bodyMediumStyle = bodyMediumStyle,
+                                        showTopDivider = idx > 0
+                                    )
+                                }
+                            }
+
+                            // Interactive Applied Example (shown only when present, titled authentically for the discipline)
+                            if (hasWorkedExample) {
+                                val resolvedExampleTitle = lesson.exampleLabel.ifBlank { "Example" }
+                                item {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .animateContentSize(animationSpec = tween(durationMillis = 250, easing = FastOutSlowInEasing)),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                                        Text(
+                                            text = resolvedExampleTitle.uppercase(),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            letterSpacing = 0.9.sp
+                                        )
+                                        if (lesson.workedExampleProblem.isNotBlank()) {
+                                            MathFormattedText(
+                                                text = lesson.workedExampleProblem,
+                                                style = bodyMediumStyle.copy(fontWeight = FontWeight.Medium),
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+
+                                        if (lesson.workedExampleSteps.isNotEmpty() || lesson.workedExampleSolution.isNotBlank()) {
+                                            FilledTonalButton(
+                                                onClick = { isSolutionRevealed = !isSolutionRevealed },
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .defaultMinSize(minHeight = 48.dp)
+                                                    .testTag("toggle_worked_solution_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (isSolutionRevealed) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(
+                                                    if (isSolutionRevealed) "Hide Walkthrough"
+                                                    else "Try Yourself First · Reveal Walkthrough"
+                                                )
+                                            }
+
+                                            AnimatedVisibility(
+                                                visible = isSolutionRevealed,
+                                                enter = fadeIn(tween(220)) + expandVertically(tween(260, easing = FastOutSlowInEasing)),
+                                                exit = fadeOut(tween(180)) + shrinkVertically(tween(220, easing = FastOutSlowInEasing))
+                                            ) {
+                                                Column(
+                                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                                    modifier = Modifier.padding(top = 4.dp)
+                                                ) {
+                                                    Text(
+                                                        text = resolvedExampleTitle,
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = StatusVerifiedGreen
+                                                    )
+                                                    val parsedSolution = remember(skill.id, lesson) {
+                                                        if (lesson.workedExampleSteps.isNotEmpty()) {
+                                                            SolutionStepParser.fromStructured(
+                                                                steps = lesson.workedExampleSteps,
+                                                                finalAnswer = lesson.workedExampleFinalAnswer,
+                                                                conclusion = lesson.workedExampleConclusion
+                                                            )
+                                                        } else {
+                                                            SolutionStepParser.parseRaw(lesson.workedExampleSolution)
+                                                        }
+                                                    }
+                                                    if (parsedSolution.isStructured) {
+                                                        StructuredSolutionView(
+                                                            solution = parsedSolution,
+                                                            style = bodyMediumStyle,
+                                                            color = MaterialTheme.colorScheme.onSurface,
+                                                            enableProgressiveReveal = true,
+                                                            resetKey = skill.id,
+                                                            onPracticeExample = { onPracticeSkill(skill.name, course.discipline) }
+                                                        )
+                                                    } else {
+                                                        SmartMathContent(
+                                                            text = lesson.workedExampleSolution,
+                                                            style = bodyMediumStyle,
+                                                            color = MaterialTheme.colorScheme.onSurface
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Crisp Quick Takeaways Callout (only when not already included as a TAKEAWAYS section)
+                            if (showSeparateTakeaways) {
+                                item {
+                                    EditorialAccentCallout(
+                                        label = "KEY TAKEAWAYS",
+                                        icon = Icons.Outlined.Lightbulb,
+                                        accentColor = ScholarCobalt,
+                                        containerColor = ScholarCobalt.copy(alpha = 0.08f)
+                                    ) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            lesson.quickTakeaways.forEach { bullet ->
+                                                Row(
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    verticalAlignment = Alignment.Top
+                                                ) {
+                                                    Text(
+                                                        text = "•",
+                                                        style = bodyMediumStyle.copy(fontWeight = FontWeight.Bold),
+                                                        color = ScholarCobalt
+                                                    )
+                                                    MathFormattedText(
+                                                        text = bullet,
+                                                        style = bodyMediumStyle,
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Interactive Quick Understanding Check (with Retry button)
+                            if (lesson.quickCheckQuestion.isNotBlank() && lesson.quickCheckChoices.isNotEmpty()) {
+                                item {
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Outlined.Lightbulb,
+                                                imageVector = Icons.Outlined.Quiz,
                                                 contentDescription = null,
-                                                tint = ScholarCobalt,
+                                                tint = MaterialTheme.colorScheme.primary,
                                                 modifier = Modifier.size(18.dp)
                                             )
                                             Text(
-                                                text = "BIG PICTURE",
+                                                text = "QUICK UNDERSTANDING CHECK",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 fontWeight = FontWeight.Bold,
-                                                color = ScholarCobalt,
-                                                letterSpacing = 0.8.sp
-                                            )
-                                        }
-                                        MathFormattedText(
-                                            text = lesson.summaryOverview,
-                                            style = MaterialTheme.typography.bodyMedium.copy(
-                                                fontWeight = FontWeight.Medium,
-                                                lineHeight = 22.sp
-                                            ),
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                    }
-                                }
-                            }
-
-                            // 2. Core Conceptual Explanation
-                            item {
-                                LessonSectionCard(
-                                    title = "Concept & Intuition",
-                                    icon = Icons.Outlined.School,
-                                    accentColor = MaterialTheme.colorScheme.primary
-                                ) {
-                                    SmartMathContent(
-                                        text = lesson.coreExplanation,
-                                        style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 25.sp),
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                            }
-
-                            // 3. Key Equations, Symbols & SI Units
-                            if (lesson.keyFormulasAndUnits.isNotBlank()) {
-                                item {
-                                    LessonSectionCard(
-                                        title = "Formulas, Symbols & Units",
-                                        icon = Icons.Outlined.Functions,
-                                        accentColor = ScholarCobalt,
-                                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-                                    ) {
-                                        SmartMathContent(
-                                            text = lesson.keyFormulasAndUnits,
-                                            style = MaterialTheme.typography.bodyMedium.copy(
-                                                fontFamily = StixTwoMathFontFamily,
-                                                lineHeight = 23.sp
-                                            ),
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                    }
-                                }
-                            }
-
-                            // 4. Conditions & Assumptions
-                            if (lesson.applicableConditions.isNotBlank()) {
-                                item {
-                                    LessonSectionCard(
-                                        title = "When It Applies & Key Assumptions",
-                                        icon = Icons.Outlined.Rule,
-                                        accentColor = MaterialTheme.colorScheme.secondary
-                                    ) {
-                                        SmartMathContent(
-                                            text = lesson.applicableConditions,
-                                            style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                    }
-                                }
-                            }
-
-                            // 5. Interactive Worked Example (Reveal-Solution Pattern)
-                            item {
-                                Card(
-                                    shape = RoundedCornerShape(16.dp),
-                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .animateContentSize(animationSpec = tween(durationMillis = 250, easing = FastOutSlowInEasing))
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(16.dp),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        Text(
-                                            text = "WORKED EXAMPLE",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            letterSpacing = 0.8.sp
-                                        )
-                                        MathFormattedText(
-                                            text = lesson.workedExampleProblem,
-                                            style = MaterialTheme.typography.bodyMedium.copy(
-                                                fontWeight = FontWeight.Medium,
-                                                lineHeight = 23.sp
-                                            ),
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-
-                                        FilledTonalButton(
-                                            onClick = { isSolutionRevealed = !isSolutionRevealed },
-                                            shape = RoundedCornerShape(10.dp),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .defaultMinSize(minHeight = 48.dp)
-                                                .testTag("toggle_worked_solution_button")
-                                        ) {
-                                            Icon(
-                                                imageVector = if (isSolutionRevealed) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(
-                                                if (isSolutionRevealed) "Hide Step-by-Step Solution"
-                                                else "Try Yourself First · Reveal Solution"
+                                                color = MaterialTheme.colorScheme.primary,
+                                                letterSpacing = 0.9.sp
                                             )
                                         }
 
-                                        AnimatedVisibility(
-                                            visible = isSolutionRevealed,
-                                            enter = fadeIn(tween(220)) + expandVertically(tween(260, easing = FastOutSlowInEasing)),
-                                            exit = fadeOut(tween(180)) + shrinkVertically(tween(220, easing = FastOutSlowInEasing))
-                                        ) {
-                                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                                                Text(
-                                                    text = "Step-by-Step Solution",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = StatusVerifiedGreen
-                                                )
-                                                val parsedSolution = remember(skill.id, lesson) {
-                                                    if (lesson.workedExampleSteps.isNotEmpty()) {
-                                                        SolutionStepParser.fromStructured(
-                                                            steps = lesson.workedExampleSteps,
-                                                            finalAnswer = lesson.workedExampleFinalAnswer,
-                                                            conclusion = lesson.workedExampleConclusion
-                                                        )
-                                                    } else {
-                                                        SolutionStepParser.parseRaw(lesson.workedExampleSolution)
+                                        MathFormattedText(
+                                            text = lesson.quickCheckQuestion,
+                                            style = bodyMediumStyle.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+
+                                        lesson.quickCheckChoices.forEachIndexed { idx, choice ->
+                                            val isSelected = selectedChoiceIndex == idx
+                                            val isCorrectChoice = idx == lesson.correctChoiceIndex
+                                            val borderCol = when {
+                                                isCheckSubmitted && isCorrectChoice -> StatusVerifiedGreen
+                                                isCheckSubmitted && isSelected && !isCorrectChoice -> StatusUnavailableCrimson
+                                                isSelected -> MaterialTheme.colorScheme.primary
+                                                else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                                            }
+                                            val bgCol = when {
+                                                isCheckSubmitted && isCorrectChoice -> StatusVerifiedContainer.copy(alpha = 0.55f)
+                                                isCheckSubmitted && isSelected && !isCorrectChoice -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
+                                                isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                                else -> MaterialTheme.colorScheme.surface
+                                            }
+                                            Surface(
+                                                color = bgCol,
+                                                shape = RoundedCornerShape(12.dp),
+                                                border = BorderStroke(
+                                                    if (isSelected || (isCheckSubmitted && isCorrectChoice)) 1.5.dp else 1.dp,
+                                                    borderCol
+                                                ),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .defaultMinSize(minHeight = 48.dp)
+                                                    .clickable(enabled = !isCheckSubmitted) {
+                                                        selectedChoiceIndex = idx
                                                     }
-                                                }
-                                                if (parsedSolution.isStructured) {
-                                                    StructuredSolutionView(
-                                                        solution = parsedSolution,
-                                                        style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 23.sp),
-                                                        color = MaterialTheme.colorScheme.onSurface,
-                                                        enableProgressiveReveal = true,
-                                                        resetKey = skill.id,
-                                                        onPracticeExample = { onPracticeSkill(skill.name, course.discipline) }
-                                                    )
-                                                } else {
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                ) {
+                                                    Surface(
+                                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                                                        shape = RoundedCornerShape(999.dp),
+                                                        modifier = Modifier.size(24.dp)
+                                                    ) {
+                                                        Box(contentAlignment = Alignment.Center) {
+                                                            Text(
+                                                                text = ('A' + idx).toString(),
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                                                            )
+                                                        }
+                                                    }
                                                     MathFormattedText(
-                                                        text = lesson.workedExampleSolution,
-                                                        style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 23.sp),
+                                                        text = choice,
+                                                        style = bodyMediumStyle,
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        if (!isCheckSubmitted) {
+                                            Button(
+                                                onClick = { isCheckSubmitted = true },
+                                                enabled = selectedChoiceIndex != null,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .defaultMinSize(minHeight = 48.dp)
+                                                    .testTag("submit_lesson_quick_check")
+                                            ) {
+                                                Text("Check Answer")
+                                            }
+                                        } else {
+                                            val gotItRight = selectedChoiceIndex == lesson.correctChoiceIndex
+                                            EditorialAccentCallout(
+                                                label = if (gotItRight) "SPOT ON" else "NOT QUITE — REVIEW",
+                                                icon = if (gotItRight) Icons.Default.CheckCircle else Icons.Rounded.WarningAmber,
+                                                accentColor = if (gotItRight) StatusVerifiedGreen else StatusPartialAmber,
+                                                containerColor = if (gotItRight) {
+                                                    StatusVerifiedContainer.copy(alpha = 0.55f)
+                                                } else {
+                                                    StatusPartialContainer.copy(alpha = 0.45f)
+                                                }
+                                            ) {
+                                                if (lesson.quickCheckExplanation.isNotBlank()) {
+                                                    SmartMathContent(
+                                                        text = lesson.quickCheckExplanation,
+                                                        style = MaterialTheme.typography.bodySmall.copy(lineHeight = 20.sp),
                                                         color = MaterialTheme.colorScheme.onSurface
                                                     )
                                                 }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // 6. Common Pitfalls & Exam Traps
-                            if (lesson.commonPitfalls.isNotBlank()) {
-                                item {
-                                    Surface(
-                                        color = StatusPartialContainer.copy(alpha = 0.6f),
-                                        shape = RoundedCornerShape(16.dp),
-                                        border = BorderStroke(1.dp, StatusPartialAmber.copy(alpha = 0.45f)),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Column(
-                                            modifier = Modifier.padding(16.dp),
-                                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.WarningAmber,
-                                                    contentDescription = null,
-                                                    tint = StatusPartialAmber,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                                Text(
-                                                    text = "COMMON MISTAKES & EXAM TRAPS",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = StatusPartialAmber,
-                                                    letterSpacing = 0.8.sp
-                                                )
-                                            }
-                                            SmartMathContent(
-                                                text = lesson.commonPitfalls,
-                                                style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-                            // 7. Interactive Quick Understanding Check
-                            if (lesson.quickCheckQuestion.isNotBlank() && lesson.quickCheckChoices.isNotEmpty()) {
-                                item {
-                                    Card(
-                                        shape = RoundedCornerShape(16.dp),
-                                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Column(
-                                            modifier = Modifier.padding(16.dp),
-                                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Outlined.Quiz,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                                Text(
-                                                    text = "QUICK UNDERSTANDING CHECK",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                    letterSpacing = 0.8.sp
-                                                )
-                                            }
-
-                                            MathFormattedText(
-                                                text = lesson.quickCheckQuestion,
-                                                style = MaterialTheme.typography.bodyMedium.copy(
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    lineHeight = 22.sp
-                                                ),
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-
-                                            lesson.quickCheckChoices.forEachIndexed { idx, choice ->
-                                                val isSelected = selectedChoiceIndex == idx
-                                                val isCorrectChoice = idx == lesson.correctChoiceIndex
-                                                val borderCol = when {
-                                                    isCheckSubmitted && isCorrectChoice -> StatusVerifiedGreen
-                                                    isCheckSubmitted && isSelected && !isCorrectChoice -> StatusUnavailableCrimson
-                                                    isSelected -> MaterialTheme.colorScheme.primary
-                                                    else -> MaterialTheme.colorScheme.outlineVariant
-                                                }
-                                                val bgCol = when {
-                                                    isCheckSubmitted && isCorrectChoice -> StatusVerifiedContainer.copy(alpha = 0.55f)
-                                                    isCheckSubmitted && isSelected && !isCorrectChoice -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
-                                                    isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                                                    else -> MaterialTheme.colorScheme.surface
-                                                }
-                                                Surface(
-                                                    color = bgCol,
-                                                    shape = RoundedCornerShape(12.dp),
-                                                    border = BorderStroke(if (isSelected || (isCheckSubmitted && isCorrectChoice)) 1.5.dp else 1.dp, borderCol),
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .defaultMinSize(minHeight = 48.dp)
-                                                        .clickable(enabled = !isCheckSubmitted) {
-                                                            selectedChoiceIndex = idx
-                                                        }
+                                                FlowRow(
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                                 ) {
-                                                    Row(
-                                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                                    ) {
-                                                        Surface(
-                                                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                                                            shape = RoundedCornerShape(999.dp),
-                                                            modifier = Modifier.size(24.dp)
+                                                    if (gotItRight && !isMastered) {
+                                                        FilledTonalButton(
+                                                            onClick = { onToggleMastery(course.id, skill.id) },
+                                                            modifier = Modifier.defaultMinSize(minHeight = 44.dp)
                                                         ) {
-                                                            Box(contentAlignment = Alignment.Center) {
-                                                                Text(
-                                                                    text = ('A' + idx).toString(),
-                                                                    style = MaterialTheme.typography.labelSmall,
-                                                                    fontWeight = FontWeight.Bold,
-                                                                    color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                                                                )
-                                                            }
+                                                            Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                            Spacer(Modifier.width(6.dp))
+                                                            Text("Mark Mastered")
                                                         }
-                                                        MathFormattedText(
-                                                            text = choice,
-                                                            style = MaterialTheme.typography.bodyMedium,
-                                                            color = MaterialTheme.colorScheme.onSurface,
-                                                            modifier = Modifier.weight(1f)
-                                                        )
                                                     }
-                                                }
-                                            }
-
-                                            if (!isCheckSubmitted) {
-                                                Button(
-                                                    onClick = { isCheckSubmitted = true },
-                                                    enabled = selectedChoiceIndex != null,
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .defaultMinSize(minHeight = 48.dp)
-                                                        .testTag("submit_lesson_quick_check")
-                                                ) {
-                                                    Text("Check Answer")
-                                                }
-                                            } else {
-                                                val gotItRight = selectedChoiceIndex == lesson.correctChoiceIndex
-                                                Surface(
-                                                    color = if (gotItRight) StatusVerifiedContainer.copy(alpha = 0.7f) else StatusPartialContainer.copy(alpha = 0.6f),
-                                                    shape = RoundedCornerShape(12.dp),
-                                                    modifier = Modifier.fillMaxWidth()
-                                                ) {
-                                                    Column(
-                                                        modifier = Modifier.padding(12.dp),
-                                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                    TextButton(
+                                                        onClick = {
+                                                            selectedChoiceIndex = null
+                                                            isCheckSubmitted = false
+                                                        },
+                                                        modifier = Modifier.testTag("retry_lesson_quick_check")
                                                     ) {
-                                                        Text(
-                                                            text = if (gotItRight) "Spot on!" else "Not quite — review the key reasoning:",
-                                                            style = MaterialTheme.typography.labelLarge,
-                                                            fontWeight = FontWeight.Bold,
-                                                            color = if (gotItRight) StatusVerifiedGreen else StatusPartialAmber
-                                                        )
-                                                        if (lesson.quickCheckExplanation.isNotBlank()) {
-                                                            MathFormattedText(
-                                                                text = lesson.quickCheckExplanation,
-                                                                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 20.sp),
-                                                                color = MaterialTheme.colorScheme.onSurface
-                                                            )
-                                                        }
-                                                        if (gotItRight && !isMastered) {
-                                                            FilledTonalButton(
-                                                                onClick = { onToggleMastery(course.id, skill.id) },
-                                                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                                                            ) {
-                                                                Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                                Spacer(Modifier.width(6.dp))
-                                                                Text("Mark Skill as Mastered")
-                                                            }
-                                                        }
+                                                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                        Spacer(Modifier.width(4.dp))
+                                                        Text("Try Again")
                                                     }
                                                 }
                                             }
@@ -814,49 +980,64 @@ fun CourseLessonOverlay(
                                 }
                             }
 
-                            // 8. Next Step Bridge: Read -> Practice -> Drill
+                            // Next Step Bridge: Ask Tutor (chat sheet) · Practice (solver) · Recall Drill
                             item {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                                    shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.fillMaxWidth()
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(bottom = 10.dp)
                                 ) {
-                                    Column(
-                                        modifier = Modifier.padding(16.dp),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                                    Text(
+                                        text = "Questions or ready to apply this?",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    FilledTonalButton(
+                                        onClick = { showTutorSheet = true },
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .defaultMinSize(minHeight = 48.dp)
+                                            .testTag("lesson_ask_tutor_button")
                                     ) {
+                                        Icon(Icons.Outlined.ChatBubbleOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(8.dp))
                                         Text(
-                                            text = "Ready to apply what you just read?",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onSurface
+                                            text = if (lessonChatMessages.isNotEmpty()) {
+                                                "Continue Lesson Chat (${lessonChatMessages.count { it.role == "user" }})"
+                                            } else {
+                                                "Ask About This Lesson"
+                                            }
                                         )
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Button(
+                                            onClick = { onPracticeSkill(skill.name, course.discipline) },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .defaultMinSize(minHeight = 48.dp)
+                                                .testTag("lesson_practice_skill_button")
                                         ) {
-                                            Button(
-                                                onClick = { onPracticeSkill(skill.name, course.discipline) },
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .defaultMinSize(minHeight = 48.dp)
-                                                    .testTag("lesson_practice_skill_button")
-                                            ) {
-                                                Icon(Icons.Outlined.Psychology, contentDescription = null, modifier = Modifier.size(18.dp))
-                                                Spacer(Modifier.width(6.dp))
-                                                Text("Practice", maxLines = 1)
-                                            }
-                                            OutlinedButton(
-                                                onClick = { onDrillSkill(skill.name, course.discipline) },
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .defaultMinSize(minHeight = 48.dp)
-                                                    .testTag("lesson_drill_skill_button")
-                                            ) {
-                                                Icon(Icons.Outlined.Quiz, contentDescription = null, modifier = Modifier.size(18.dp))
-                                                Spacer(Modifier.width(6.dp))
-                                                Text("Recall Drill", maxLines = 1)
-                                            }
+                                            Icon(Icons.Outlined.Psychology, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Practice", maxLines = 1)
+                                        }
+                                        OutlinedButton(
+                                            onClick = { onDrillSkill(skill.name, course.discipline) },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .defaultMinSize(minHeight = 48.dp)
+                                                .testTag("lesson_drill_skill_button")
+                                        ) {
+                                            Icon(Icons.Outlined.Quiz, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Recall Drill", maxLines = 1)
                                         }
                                     }
                                 }
@@ -869,7 +1050,7 @@ fun CourseLessonOverlay(
             // Bottom Prev / Next Skill Bar
             Surface(
                 color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 3.dp,
+                tonalElevation = 2.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -906,41 +1087,224 @@ fun CourseLessonOverlay(
             }
         }
     }
+
+    if (showTutorSheet && skill.lesson != null) {
+        LessonTutorSheet(
+            skillName = skill.name,
+            courseTitle = course.courseTitle,
+            sectionTitles = resolvedSections.map { it.title },
+            exampleLabel = if (hasWorkedExample) skill.lesson.exampleLabel.ifBlank { "Example" } else "",
+            hasTakeaways = skill.lesson.quickTakeaways.isNotEmpty() || hasTakeawaysSection,
+            messages = lessonChatMessages,
+            isStreaming = isLessonChatStreaming,
+            errorMessage = lessonChatError,
+            onSendMessage = onSendLessonChat,
+            onStopStreaming = onStopLessonChat,
+            onClearChat = onClearLessonChat,
+            onRetryLast = onRetryLessonChat,
+            onDismiss = { showTutorSheet = false }
+        )
+    }
 }
 
 @Composable
-private fun LessonSectionCard(
+private fun DynamicSectionBlock(
+    section: DynamicLessonSection,
+    discipline: Discipline,
+    bodyLargeStyle: androidx.compose.ui.text.TextStyle,
+    bodyMediumStyle: androidx.compose.ui.text.TextStyle,
+    showTopDivider: Boolean
+) {
+    val icon = iconForSectionRole(section.role, discipline)
+    when (section.role) {
+        LessonSectionRole.TRAPS -> {
+            EditorialAccentCallout(
+                label = section.title.uppercase(),
+                icon = icon,
+                accentColor = StatusPartialAmber,
+                containerColor = StatusPartialContainer.copy(alpha = 0.45f)
+            ) {
+                SmartMathContent(
+                    text = section.body,
+                    style = bodyMediumStyle,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+        }
+        LessonSectionRole.TAKEAWAYS -> {
+            EditorialAccentCallout(
+                label = section.title.uppercase(),
+                icon = icon,
+                accentColor = ScholarCobalt,
+                containerColor = ScholarCobalt.copy(alpha = 0.08f)
+            ) {
+                SmartMathContent(
+                    text = section.body,
+                    style = bodyMediumStyle,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+        }
+        LessonSectionRole.REFERENCE -> {
+            val useMathFont = remember(section.body) { containsLatexNotation(section.body) }
+            OpenLessonSection(
+                title = section.title,
+                icon = icon,
+                accentColor = ScholarCobalt,
+                showTopDivider = showTopDivider
+            ) {
+                SmartMathContent(
+                    text = section.body,
+                    style = if (useMathFont) bodyMediumStyle.copy(fontFamily = StixTwoMathFontFamily) else bodyMediumStyle,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+        }
+        LessonSectionRole.CONDITIONS -> {
+            OpenLessonSection(
+                title = section.title,
+                icon = icon,
+                accentColor = MaterialTheme.colorScheme.secondary,
+                showTopDivider = showTopDivider
+            ) {
+                SmartMathContent(
+                    text = section.body,
+                    style = bodyMediumStyle,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+        }
+        LessonSectionRole.COMPARISON -> {
+            OpenLessonSection(
+                title = section.title,
+                icon = icon,
+                accentColor = ScholarCobalt,
+                showTopDivider = showTopDivider
+            ) {
+                SmartMathContent(
+                    text = section.body,
+                    style = bodyMediumStyle,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+        }
+        LessonSectionRole.PROCESS -> {
+            OpenLessonSection(
+                title = section.title,
+                icon = icon,
+                accentColor = MaterialTheme.colorScheme.primary,
+                showTopDivider = showTopDivider
+            ) {
+                SmartMathContent(
+                    text = section.body,
+                    style = bodyMediumStyle,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+        }
+        LessonSectionRole.CONCEPT -> {
+            OpenLessonSection(
+                title = section.title,
+                icon = icon,
+                accentColor = MaterialTheme.colorScheme.primary,
+                showTopDivider = showTopDivider
+            ) {
+                SmartMathContent(
+                    text = section.body,
+                    style = bodyLargeStyle,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Open, borderless editorial section that lets textbook prose and equations breathe across the screen
+ * without confining text inside heavy bordered cards.
+ */
+@Composable
+private fun OpenLessonSection(
     title: String,
     icon: ImageVector,
     accentColor: Color,
-    containerColor: Color = MaterialTheme.colorScheme.surface,
+    showTopDivider: Boolean,
     content: @Composable () -> Unit
 ) {
-    Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = containerColor),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth()
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        if (showTopDivider) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = accentColor,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = accentColor
+            )
+        }
+        content()
+    }
+}
+
+/**
+ * Soft, borderless editorial callout distinguished by a clean left accent stripe and subtle tint.
+ */
+@Composable
+private fun EditorialAccentCallout(
+    label: String,
+    icon: ImageVector,
+    accentColor: Color,
+    containerColor: Color,
+    content: @Composable () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min)
+            .clip(RoundedCornerShape(topEnd = 12.dp, bottomEnd = 12.dp))
+            .background(containerColor)
+    ) {
+        Box(
+            modifier = Modifier
+                .width(3.5.dp)
+                .fillMaxHeight()
+                .background(accentColor)
+        )
         Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
                     tint = accentColor,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(16.dp)
                 )
                 Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall,
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
-                    color = accentColor
+                    color = accentColor,
+                    letterSpacing = 0.8.sp
                 )
             }
             content()

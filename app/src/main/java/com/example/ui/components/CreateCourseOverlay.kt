@@ -7,6 +7,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -48,12 +50,16 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.Audiotrack
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.MenuBook
-import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -70,14 +76,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TriStateCheckbox
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -85,31 +91,37 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.domain.ai.CourseOutlinePlan
+import com.example.domain.ai.CurriculumCoverageMode
+import com.example.domain.ai.CurriculumDepth
 import com.example.domain.engine.DocumentAttachmentProcessor
 import com.example.domain.model.AttachmentInfo
 import com.example.ui.theme.StixTwoMathFontFamily
 import com.example.ui.viewmodel.CourseGenerationFlowState
-import kotlin.math.roundToInt
 
 @Composable
 fun CreateCourseOverlay(
     state: CourseGenerationFlowState,
     onClose: () -> Unit,
-    onSubmitPrompt: (context: Context, prompt: String, attachment: AttachmentInfo?, sizeLevel: Int) -> Unit,
-    onChangeCourseSize: (context: Context, newSizeLevel: Int) -> Unit,
+    onSubmitPrompt: (context: Context, prompt: String, attachment: AttachmentInfo?, depth: CurriculumDepth) -> Unit,
+    onChangeCourseDepth: (context: Context, newDepth: CurriculumDepth) -> Unit,
     onToggleSkill: (unitIndex: Int, skillIndex: Int) -> Unit,
+    onToggleUnit: (unitIndex: Int) -> Unit,
+    onRenameUnit: (unitIndex: Int, newTitle: String) -> Unit,
+    onRenameCourseTitle: (newTitle: String) -> Unit,
+    onMoveUnit: (unitIndex: Int, direction: Int) -> Unit,
     onRefineOutline: (context: Context, instruction: String) -> Unit,
     onFinalizeCourse: () -> Unit,
     modifier: Modifier = Modifier
@@ -147,8 +159,12 @@ fun CreateCourseOverlay(
                 CourseOutlineReviewStage(
                     state = state,
                     onBack = onClose,
-                    onChangeCourseSize = onChangeCourseSize,
+                    onChangeCourseDepth = onChangeCourseDepth,
                     onToggleSkill = onToggleSkill,
+                    onToggleUnit = onToggleUnit,
+                    onRenameUnit = onRenameUnit,
+                    onRenameCourseTitle = onRenameCourseTitle,
+                    onMoveUnit = onMoveUnit,
                     onRefineOutline = onRefineOutline,
                     onFinalizeCourse = onFinalizeCourse
                 )
@@ -161,25 +177,41 @@ fun CreateCourseOverlay(
     }
 }
 
+private fun looksLikeExplicitOutline(input: String): Boolean {
+    val lines = input.lines().map { it.trim() }.filter { it.isNotEmpty() }
+    if (lines.size >= 3) return true
+    val listItemPattern = Regex("""^(?:[ivxIVX]+\)|\d+[.)]|[-•*])\s+""")
+    return lines.count { listItemPattern.containsMatchIn(it) } >= 2
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CoursePromptInputStage(
     state: CourseGenerationFlowState.PromptInput,
     onClose: () -> Unit,
-    onSubmit: (context: Context, prompt: String, attachment: AttachmentInfo?, sizeLevel: Int) -> Unit
+    onSubmit: (context: Context, prompt: String, attachment: AttachmentInfo?, depth: CurriculumDepth) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var inputText by remember { mutableStateOf(state.initialInput) }
     var selectedAttachment by remember { mutableStateOf(state.attachment) }
-    var chosenSizeLevel by remember { mutableIntStateOf(state.targetSizeLevel) }
+    var chosenDepth by remember { mutableStateOf(state.depth) }
+    var attachmentError by remember { mutableStateOf<String?>(null) }
+
+    val hasOutlineSource = selectedAttachment != null || looksLikeExplicitOutline(inputText)
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri: Uri? ->
         if (uri != null) {
             scope.launch {
-                selectedAttachment = DocumentAttachmentProcessor.inspectAttachment(context, uri).getOrNull()
+                val res = DocumentAttachmentProcessor.inspectAttachment(context, uri)
+                if (res.isSuccess) {
+                    selectedAttachment = res.getOrNull()
+                    attachmentError = null
+                } else {
+                    attachmentError = res.exceptionOrNull()?.localizedMessage ?: "Could not inspect the selected image."
+                }
             }
         }
     }
@@ -189,7 +221,13 @@ private fun CoursePromptInputStage(
     ) { uri: Uri? ->
         if (uri != null) {
             scope.launch {
-                selectedAttachment = DocumentAttachmentProcessor.inspectAttachment(context, uri).getOrNull()
+                val res = DocumentAttachmentProcessor.inspectAttachment(context, uri)
+                if (res.isSuccess) {
+                    selectedAttachment = res.getOrNull()
+                    attachmentError = null
+                } else {
+                    attachmentError = res.exceptionOrNull()?.localizedMessage ?: "Could not inspect the selected document."
+                }
             }
         }
     }
@@ -368,7 +406,7 @@ private fun CoursePromptInputStage(
                 icon = Icons.Outlined.Description,
                 label = "Document",
                 onClick = {
-                    documentPickerLauncher.launch(arrayOf("application/pdf", "text/plain"))
+                    documentPickerLauncher.launch(arrayOf("application/pdf", "text/plain", "text/markdown"))
                 },
                 modifier = Modifier.weight(1f)
             )
@@ -424,10 +462,10 @@ private fun CoursePromptInputStage(
             )
         }
 
-        // Initial Course Size selection
+        // Adaptive Study Depth selection (controls detail per topic — never truncates outlines)
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                text = "INITIAL COURSE SIZE",
+                text = "STUDY DEPTH",
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary
@@ -436,29 +474,32 @@ private fun CoursePromptInputStage(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                CourseSizeChip(
-                    label = "Compact (3u/9s)",
-                    selected = chosenSizeLevel == 1,
-                    onClick = { chosenSizeLevel = 1 },
-                    modifier = Modifier.weight(1f)
-                )
-                CourseSizeChip(
-                    label = "Medium (4u/16s)",
-                    selected = chosenSizeLevel == 2,
-                    onClick = { chosenSizeLevel = 2 },
-                    modifier = Modifier.weight(1f)
-                )
-                CourseSizeChip(
-                    label = "Standard (5u/25s)",
-                    selected = chosenSizeLevel == 3,
-                    onClick = { chosenSizeLevel = 3 },
-                    modifier = Modifier.weight(1f)
-                )
+                CurriculumDepth.entries.forEach { depthOption ->
+                    StudyDepthChip(
+                        label = depthOption.label,
+                        hint = depthOption.shortHint,
+                        selected = chosenDepth == depthOption,
+                        onClick = { chosenDepth = depthOption },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("study_depth_${depthOption.name.lowercase()}")
+                    )
+                }
             }
+            Text(
+                text = if (hasOutlineSource) {
+                    "Outline detected — every topic will be preserved intact."
+                } else {
+                    "Units adapt naturally to your topic or syllabus — never capped."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (hasOutlineSource) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.animateContentSize()
+            )
         }
 
-        // Error message if any
-        state.errorMessage?.let { msg ->
+        // Error message if any (attachment inspection or generation error)
+        (attachmentError ?: state.errorMessage)?.let { msg ->
             Card(
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f)
@@ -491,7 +532,7 @@ private fun CoursePromptInputStage(
         // Submit button
         Button(
             onClick = {
-                onSubmit(context, inputText, selectedAttachment, chosenSizeLevel)
+                onSubmit(context, inputText, selectedAttachment, chosenDepth)
             },
             enabled = inputText.isNotBlank() || selectedAttachment != null,
             modifier = Modifier
@@ -561,29 +602,60 @@ private fun IngestionSourceTile(
 }
 
 @Composable
-private fun CourseSizeChip(
+private fun StudyDepthChip(
     label: String,
+    hint: String?,
     selected: Boolean,
+    enabled: Boolean = true,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val bgColor by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+        label = "depth_chip_bg"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+        label = "depth_chip_border"
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+        label = "depth_chip_fg"
+    )
     Surface(
-        modifier = modifier.clickable(onClick = onClick),
-        shape = RoundedCornerShape(10.dp),
-        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
-        border = BorderStroke(
-            1.dp,
-            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-        )
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .alpha(if (enabled) 1f else 0.55f)
+            .clickable(enabled = enabled, onClick = onClick),
+        shape = RoundedCornerShape(12.dp),
+        color = bgColor,
+        border = BorderStroke(1.dp, borderColor)
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp)
-        )
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                color = contentColor,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!hint.isNullOrBlank()) {
+                Text(
+                    text = hint,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = contentColor.copy(alpha = if (selected) 0.85f else 0.7f),
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
     }
 }
 
@@ -654,7 +726,11 @@ private fun CourseGeneratingStage(
         Spacer(modifier = Modifier.height(12.dp))
 
         Text(
-            text = "Decomposing learning objectives into hierarchical units and bite-sized actionable skills using live Gemini AI.",
+            text = if (state.hasAttachment) {
+                "Reading your attached outline and preserving every topic at ${state.depth.label} depth using live Gemini AI."
+            } else {
+                "Preserving all outline topics and building actionable skills at ${state.depth.label} depth using live Gemini AI."
+            },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center
@@ -682,17 +758,90 @@ private fun CourseGeneratingStage(
 private fun CourseOutlineReviewStage(
     state: CourseGenerationFlowState.ReviewOutline,
     onBack: () -> Unit,
-    onChangeCourseSize: (context: Context, newSizeLevel: Int) -> Unit,
+    onChangeCourseDepth: (context: Context, newDepth: CurriculumDepth) -> Unit,
     onToggleSkill: (unitIndex: Int, skillIndex: Int) -> Unit,
+    onToggleUnit: (unitIndex: Int) -> Unit,
+    onRenameUnit: (unitIndex: Int, newTitle: String) -> Unit,
+    onRenameCourseTitle: (newTitle: String) -> Unit,
+    onMoveUnit: (unitIndex: Int, direction: Int) -> Unit,
     onRefineOutline: (context: Context, instruction: String) -> Unit,
     onFinalizeCourse: () -> Unit
 ) {
     val context = LocalContext.current
     val plan = state.plan
     var refinementText by remember { mutableStateOf("") }
+    var editingCourseTitle by remember { mutableStateOf(false) }
+    var courseTitleDraft by remember(plan.courseTitle) { mutableStateOf(plan.courseTitle) }
+    var editingUnitIndex by remember { mutableStateOf<Int?>(null) }
+    var unitTitleDraft by remember { mutableStateOf("") }
+    val expandedUnits = remember(plan.units.map { it.id }) {
+        mutableStateMapOf<String, Boolean>().apply {
+            plan.units.forEach { put(it.id, true) }
+        }
+    }
 
     val totalSkillsCount = plan.units.sumOf { it.skills.size }
     val selectedSkillsCount = plan.units.sumOf { u -> u.skills.count { it.isSelected } }
+    val selectedUnitsCount = plan.units.count { u -> u.skills.any { it.isSelected } }
+
+    if (editingCourseTitle) {
+        AlertDialog(
+            onDismissRequest = { editingCourseTitle = false },
+            title = { Text("Edit Course Title") },
+            text = {
+                OutlinedTextField(
+                    value = courseTitleDraft,
+                    onValueChange = { courseTitleDraft = it },
+                    singleLine = true,
+                    label = { Text("Course title") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (courseTitleDraft.isNotBlank()) {
+                            onRenameCourseTitle(courseTitleDraft)
+                        }
+                        editingCourseTitle = false
+                    }
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingCourseTitle = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    editingUnitIndex?.let { uIdx ->
+        AlertDialog(
+            onDismissRequest = { editingUnitIndex = null },
+            title = { Text("Edit Topic Title") },
+            text = {
+                OutlinedTextField(
+                    value = unitTitleDraft,
+                    onValueChange = { unitTitleDraft = it },
+                    singleLine = false,
+                    maxLines = 3,
+                    label = { Text("Unit ${uIdx + 1} title") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (unitTitleDraft.isNotBlank()) {
+                            onRenameUnit(uIdx, unitTitleDraft)
+                        }
+                        editingUnitIndex = null
+                    }
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingUnitIndex = null }) { Text("Cancel") }
+            }
+        )
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         // Top App Bar
@@ -710,7 +859,7 @@ private fun CourseOutlineReviewStage(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     IconButton(
@@ -722,16 +871,36 @@ private fun CourseOutlineReviewStage(
                             contentDescription = "Back"
                         )
                     }
-                    Column {
-                        Text(
-                            text = plan.courseTitle,
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontFamily = StixTwoMathFontFamily,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = plan.courseTitle,
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontFamily = StixTwoMathFontFamily,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            IconButton(
+                                onClick = {
+                                    courseTitleDraft = plan.courseTitle
+                                    editingCourseTitle = true
+                                },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Edit,
+                                    contentDescription = "Edit course title",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -749,9 +918,11 @@ private fun CourseOutlineReviewStage(
                                 )
                             }
                             Text(
-                                text = "${plan.units.size} units · $selectedSkillsCount of $totalSkillsCount skills",
+                                text = "$selectedUnitsCount/${plan.units.size} units · $selectedSkillsCount/$totalSkillsCount skills",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -788,23 +959,129 @@ private fun CourseOutlineReviewStage(
             modifier = Modifier
                 .weight(1f)
                 .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 16.dp)
         ) {
             item {
-                Text(
-                    text = "COURSE OUTLINE",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
-                    letterSpacing = 1.sp
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "COURSE OUTLINE",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            letterSpacing = 1.sp
+                        )
+                        Text(
+                            text = "Tap topics to edit or trim",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    // Dynamic Coverage Status Banner
+                    Surface(
+                        color = if (plan.coverageMode == CurriculumCoverageMode.PRESERVED_OUTLINE) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                        } else {
+                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (plan.coverageMode == CurriculumCoverageMode.PRESERVED_OUTLINE) {
+                                    Icons.Rounded.CheckCircle
+                                } else {
+                                    Icons.Default.AutoAwesome
+                                },
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = if (plan.coverageMode == CurriculumCoverageMode.PRESERVED_OUTLINE) {
+                                    "Detected ${plan.detectedTopicCount} topics — full outline preserved (${state.currentDepth.label} depth)"
+                                } else {
+                                    "Auto-scoped into ${plan.units.size} units from your topic (${state.currentDepth.label} depth)"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+
+                    // Honest Source / OCR Notes Card (ZeroMock)
+                    AnimatedVisibility(visible = plan.sourceNotes.isNotEmpty()) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.5f),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Info,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Source & Handwriting Notes",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer
+                                    )
+                                }
+                                plan.sourceNotes.forEach { note ->
+                                    Text(
+                                        text = "• $note",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
-            itemsIndexed(plan.units) { uIdx, unit ->
+            itemsIndexed(
+                items = plan.units,
+                key = { _, unit -> unit.id }
+            ) { uIdx, unit ->
+                val selectedInUnit = unit.skills.count { it.isSelected }
+                val toggleState = when (selectedInUnit) {
+                    0 -> ToggleableState.Off
+                    unit.skills.size -> ToggleableState.On
+                    else -> ToggleableState.Indeterminate
+                }
+                val isExpanded = expandedUnits[unit.id] ?: true
+                val isDimmed = selectedInUnit == 0
+
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .animateItem()
+                        .animateContentSize()
+                        .alpha(if (isDimmed) 0.65f else 1f)
                         .testTag("outline_unit_card_$uIdx"),
                     shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(
@@ -813,100 +1090,151 @@ private fun CourseOutlineReviewStage(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                 ) {
                     Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        // Unit header
+                        // Unit header with tri-state checkbox, edit, reorder, and expand/collapse
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { expandedUnits[unit.id] = !isExpanded },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            MathFormattedText(
-                                text = "Unit ${unit.unitNumber}: ${unit.title}",
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontWeight = FontWeight.Bold
+                            TriStateCheckbox(
+                                state = toggleState,
+                                onClick = { onToggleUnit(uIdx) },
+                                colors = CheckboxDefaults.colors(
+                                    checkedColor = MaterialTheme.colorScheme.primary
                                 ),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.testTag("unit_checkbox_$uIdx")
                             )
-                            Surface(
-                                color = MaterialTheme.colorScheme.surface,
-                                shape = RoundedCornerShape(8.dp),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                            ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                MathFormattedText(
+                                    text = "Unit ${unit.unitNumber}: ${unit.title}",
+                                    style = MaterialTheme.typography.titleSmall.copy(
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
                                 Text(
-                                    text = "${unit.skills.count { it.isSelected }}/${unit.skills.size} skills",
+                                    text = "$selectedInUnit/${unit.skills.size} skills selected",
                                     style = MaterialTheme.typography.labelSmall,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
+                            IconButton(
+                                onClick = {
+                                    unitTitleDraft = unit.title
+                                    editingUnitIndex = uIdx
+                                },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("edit_unit_title_$uIdx")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Edit,
+                                    contentDescription = "Edit unit title",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Icon(
+                                imageVector = if (isExpanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = if (isExpanded) "Collapse unit" else "Expand unit",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(22.dp)
+                            )
                         }
 
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-
-                        // Skills checkboxes
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            unit.skills.forEachIndexed { sIdx, skill ->
+                        if (isExpanded) {
+                            // Subtle reorder strip
+                            if (plan.units.size > 1) {
                                 Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { onToggleSkill(uIdx, sIdx) }
-                                        .testTag("skill_checkbox_${uIdx}_${sIdx}"),
-                                    verticalAlignment = Alignment.Top,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Checkbox(
-                                        checked = skill.isSelected,
-                                        onCheckedChange = { onToggleSkill(uIdx, sIdx) },
-                                        colors = CheckboxDefaults.colors(
-                                            checkedColor = MaterialTheme.colorScheme.primary
-                                        ),
-                                        modifier = Modifier.size(24.dp)
-                                    )
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    TextButton(
+                                        onClick = { onMoveUnit(uIdx, -1) },
+                                        enabled = uIdx > 0 && !state.isRefiningInProgress
                                     ) {
-                                        MathFormattedText(
-                                            text = skill.name,
-                                            style = MaterialTheme.typography.bodyMedium.copy(
-                                                fontWeight = FontWeight.SemiBold
+                                        Text("Move Up", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    TextButton(
+                                        onClick = { onMoveUnit(uIdx, 1) },
+                                        enabled = uIdx < plan.units.lastIndex && !state.isRefiningInProgress
+                                    ) {
+                                        Text("Move Down", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+                            // Skills checkboxes
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                unit.skills.forEachIndexed { sIdx, skill ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { onToggleSkill(uIdx, sIdx) }
+                                            .testTag("skill_checkbox_${uIdx}_${sIdx}"),
+                                        verticalAlignment = Alignment.Top,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Checkbox(
+                                            checked = skill.isSelected,
+                                            onCheckedChange = { onToggleSkill(uIdx, sIdx) },
+                                            colors = CheckboxDefaults.colors(
+                                                checkedColor = MaterialTheme.colorScheme.primary
                                             ),
-                                            color = if (skill.isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
+                                            modifier = Modifier.size(24.dp)
                                         )
-                                        if (skill.description.isNotBlank()) {
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
                                             MathFormattedText(
-                                                text = skill.description,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                text = skill.name,
+                                                style = MaterialTheme.typography.bodyMedium.copy(
+                                                    fontWeight = FontWeight.SemiBold
+                                                ),
+                                                color = if (skill.isSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
                                             )
-                                        }
-                                        skill.formulaSnippet?.let { formula ->
-                                            val normalizedFormula = if (
-                                                formula.contains("\\") &&
-                                                !formula.contains("$") &&
-                                                !formula.contains("\\(") &&
-                                                !formula.contains("\\[")
-                                            ) {
-                                                "\$$formula\$"
-                                            } else {
-                                                formula
-                                            }
-                                            Surface(
-                                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
-                                                shape = RoundedCornerShape(8.dp),
-                                                modifier = Modifier.fillMaxWidth()
-                                            ) {
+                                            if (skill.description.isNotBlank()) {
                                                 MathFormattedText(
-                                                    text = normalizedFormula,
-                                                    style = MaterialTheme.typography.bodySmall.copy(
-                                                        fontFamily = StixTwoMathFontFamily,
-                                                        lineHeight = 18.sp
-                                                    ),
-                                                    color = MaterialTheme.colorScheme.onSurface,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                                                    text = skill.description,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
+                                            }
+                                            skill.formulaSnippet?.let { formula ->
+                                                val normalizedFormula = if (
+                                                    formula.contains("\\") &&
+                                                    !formula.contains("$") &&
+                                                    !formula.contains("\\(") &&
+                                                    !formula.contains("\\[")
+                                                ) {
+                                                    "\$$formula\$"
+                                                } else {
+                                                    formula
+                                                }
+                                                Surface(
+                                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.7f),
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    MathFormattedText(
+                                                        text = normalizedFormula,
+                                                        style = MaterialTheme.typography.bodySmall.copy(
+                                                            fontFamily = StixTwoMathFontFamily,
+                                                            lineHeight = 18.sp
+                                                        ),
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -918,7 +1246,7 @@ private fun CourseOutlineReviewStage(
             }
         }
 
-        // Sticky Bottom Control Bar: Course Size Slider + Refine Course Input
+        // Sticky Bottom Control Bar: Adaptive Study Depth + Refine Course Input
         Surface(
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 4.dp,
@@ -930,56 +1258,47 @@ private fun CourseOutlineReviewStage(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Course Size Slider matching CampusLearn
-                val sizeLabel = when (state.currentSizeLevel) {
-                    1 -> "Compact · 3 units / 9 skills"
-                    2 -> "Medium · 4 units / 16 skills"
-                    3 -> "Standard · 5 units / 25 skills"
-                    4 -> "Comprehensive · 7 units / 35 skills"
-                    else -> "Custom Size"
-                }
-
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Course Size:",
+                        text = "Study Depth",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = sizeLabel,
+                        text = "Detail per topic · keeps all units",
                         style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
-                Slider(
-                    value = state.currentSizeLevel.toFloat(),
-                    onValueChange = { newFloat ->
-                        val newLevel = newFloat.roundToInt().coerceIn(1, 4)
-                        if (newLevel != state.currentSizeLevel) {
-                            onChangeCourseSize(context, newLevel)
-                        }
-                    },
-                    valueRange = 1f..4f,
-                    steps = 2,
-                    enabled = !state.isRefiningInProgress,
-                    colors = SliderDefaults.colors(
-                        thumbColor = MaterialTheme.colorScheme.primary,
-                        activeTrackColor = MaterialTheme.colorScheme.primary
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(24.dp)
-                        .testTag("course_size_slider")
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CurriculumDepth.entries.forEach { depthOption ->
+                        StudyDepthChip(
+                            label = depthOption.label,
+                            hint = null,
+                            selected = state.currentDepth == depthOption,
+                            enabled = !state.isRefiningInProgress,
+                            onClick = {
+                                if (depthOption != state.currentDepth) {
+                                    onChangeCourseDepth(context, depthOption)
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("review_depth_${depthOption.name.lowercase()}")
+                        )
+                    }
+                }
 
                 // Refine this Course Input Field
                 Row(
@@ -992,7 +1311,7 @@ private fun CourseOutlineReviewStage(
                         onValueChange = { refinementText = it },
                         placeholder = {
                             Text(
-                                text = "Refine this Course (e.g. emphasize Navier-Stokes)...",
+                                text = "Refine (e.g. expand Vector Calculus, merge Unit 1 & 2)...",
                                 style = MaterialTheme.typography.bodySmall,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -1026,7 +1345,7 @@ private fun CourseOutlineReviewStage(
                         },
                         enabled = refinementText.isNotBlank() && !state.isRefiningInProgress,
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(48.dp)
                             .background(
                                 color = if (refinementText.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
                                 shape = RoundedCornerShape(12.dp)

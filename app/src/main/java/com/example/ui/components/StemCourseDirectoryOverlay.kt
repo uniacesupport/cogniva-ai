@@ -1,9 +1,18 @@
 package com.example.ui.components
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,7 +32,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -282,11 +291,16 @@ fun StemCourseDirectoryOverlay(
                 }
 
                 // Transparent Firestore Error Banner
-                if (!catalogError.isNullOrBlank()) {
-                    item {
+                item {
+                    AnimatedVisibility(
+                        visible = !catalogError.isNullOrBlank(),
+                        enter = fadeIn(tween(AcademicMotion.ENTER_DURATION_MS)) + expandVertically(),
+                        exit = fadeOut(tween(AcademicMotion.EXIT_DURATION_MS)) + shrinkVertically()
+                    ) {
                         Surface(
                             color = MaterialTheme.colorScheme.errorContainer,
                             shape = RoundedCornerShape(14.dp),
+                            tonalElevation = 1.dp,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -300,7 +314,7 @@ fun StemCourseDirectoryOverlay(
                                     tint = MaterialTheme.colorScheme.onErrorContainer
                                 )
                                 Text(
-                                    text = "Unable to load live catalog: $catalogError",
+                                    text = "Unable to load live catalog: ${catalogError.orEmpty()}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onErrorContainer
                                 )
@@ -410,27 +424,53 @@ fun StemCourseDirectoryOverlay(
                                 visibleDepartments.forEach { dept ->
                                     val selected = selectedDepartmentId == dept.id
                                     val liveCount = publishedCountByDept[dept.id] ?: 0
-                                    Surface(
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = if (selected) {
+                                    val deptInteraction = remember { MutableInteractionSource() }
+                                    val deptMotion = rememberInteractiveCardMotion(
+                                        interactionSource = deptInteraction,
+                                        isSelected = selected,
+                                        restElevation = 0.dp,
+                                        selectedElevation = 3.dp,
+                                        pressedElevation = 6.dp,
+                                        pressedScale = 0.975f
+                                    )
+                                    val containerColor by animateColorAsState(
+                                        targetValue = if (selected) {
                                             MaterialTheme.colorScheme.primaryContainer
                                         } else {
                                             MaterialTheme.colorScheme.surface
                                         },
+                                        animationSpec = tween(AcademicMotion.FAST_DURATION_MS),
+                                        label = "dept_card_bg"
+                                    )
+                                    val borderColor by animateColorAsState(
+                                        targetValue = if (selected) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.outlineVariant
+                                        },
+                                        animationSpec = tween(AcademicMotion.FAST_DURATION_MS),
+                                        label = "dept_card_border"
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = containerColor,
+                                        tonalElevation = if (selected) 2.dp else 0.dp,
+                                        shadowElevation = deptMotion.elevation,
                                         border = BorderStroke(
                                             width = if (selected) 1.5.dp else 1.dp,
-                                            color = if (selected) {
-                                                MaterialTheme.colorScheme.primary
-                                            } else {
-                                                MaterialTheme.colorScheme.outlineVariant
-                                            }
+                                            color = borderColor
                                         ),
                                         modifier = Modifier
+                                            .subtlePressScale(deptMotion.scale)
                                             .widthIn(min = 160.dp, max = 230.dp)
                                             .defaultMinSize(minHeight = 76.dp)
-                                            .clickable {
-                                                selectedDepartmentId = if (selected) null else dept.id
-                                            }
+                                            .clickable(
+                                                interactionSource = deptInteraction,
+                                                indication = androidx.compose.material3.ripple(),
+                                                onClick = {
+                                                    selectedDepartmentId = if (selected) null else dept.id
+                                                }
+                                            )
                                             .testTag("directory_dept_card_${dept.id}")
                                     ) {
                                         Column(
@@ -500,23 +540,28 @@ fun StemCourseDirectoryOverlay(
                             }
                         }
                     } else {
-                        items(filteredCourses, key = { it.id }) { course ->
+                        itemsIndexed(filteredCourses, key = { _, item -> item.id }) { index, course ->
                             val enrolledCourse = enrolledByCatalogId[course.id]
                             val hasUpdate = CatalogSearchEngine.hasNewerPublishedVersion(
                                 catalogCourse = course,
                                 enrolledVersionId = enrolledCourse?.enrolledCurriculumVersionId
                             )
-                            DirectoryCourseCard(
-                                course = course,
-                                facultyName = facultyNamesById[course.facultyId].orEmpty(),
-                                departmentName = deptNamesById[course.departmentId].orEmpty(),
-                                isEnrolled = enrolledCourse != null,
-                                hasUpdateAvailable = hasUpdate,
-                                onClick = {
-                                    previewError = null
-                                    previewCourse = course
-                                }
-                            )
+                            StaggeredCardEntrance(
+                                index = index,
+                                modifier = Modifier.animateItem()
+                            ) {
+                                DirectoryCourseCard(
+                                    course = course,
+                                    facultyName = facultyNamesById[course.facultyId].orEmpty(),
+                                    departmentName = deptNamesById[course.departmentId].orEmpty(),
+                                    isEnrolled = enrolledCourse != null,
+                                    hasUpdateAvailable = hasUpdate,
+                                    onClick = {
+                                        previewError = null
+                                        previewCourse = course
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -863,13 +908,25 @@ private fun DirectoryCourseCard(
     hasUpdateAvailable: Boolean,
     onClick: () -> Unit
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val cardMotion = rememberInteractiveCardMotion(
+        interactionSource = interactionSource,
+        restElevation = 1.dp,
+        hoveredElevation = 4.dp,
+        pressedElevation = 6.dp,
+        pressedScale = 0.985f
+    )
     Card(
         onClick = onClick,
+        interactionSource = interactionSource,
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = cardMotion.elevation),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
+            .subtlePressScale(cardMotion.scale)
+            .animateContentSize(animationSpec = tween(AcademicMotion.FAST_DURATION_MS))
             .testTag("directory_course_card_${course.id}")
     ) {
         Column(

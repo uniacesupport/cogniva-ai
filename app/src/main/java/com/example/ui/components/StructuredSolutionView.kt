@@ -72,6 +72,13 @@ fun SmartMathContent(
             enableProgressiveReveal = false,
             modifier = modifier
         )
+    } else if (hasMarkdownBlockSyntax(text)) {
+        AcademicMarkdownMathText(
+            text = text,
+            modifier = modifier,
+            style = style,
+            color = color
+        )
     } else {
         MathFormattedText(
             text = text,

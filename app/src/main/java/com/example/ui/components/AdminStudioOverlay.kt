@@ -1,6 +1,14 @@
 package com.example.ui.components
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -242,13 +250,18 @@ fun AdminStudioOverlay(
             }
 
             // Inline feedback banner
-            if (!bannerMessage.isNullOrBlank()) {
+            AnimatedVisibility(
+                visible = !bannerMessage.isNullOrBlank(),
+                enter = fadeIn(tween(AcademicMotion.ENTER_DURATION_MS)) + expandVertically(),
+                exit = fadeOut(tween(AcademicMotion.EXIT_DURATION_MS)) + shrinkVertically()
+            ) {
                 Surface(
                     color = if (bannerIsError) {
                         MaterialTheme.colorScheme.errorContainer
                     } else {
                         StatusVerifiedContainer
                     },
+                    tonalElevation = 2.dp,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -265,7 +278,7 @@ fun AdminStudioOverlay(
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = bannerMessage!!,
+                            text = bannerMessage.orEmpty(),
                             style = MaterialTheme.typography.bodySmall,
                             color = if (bannerIsError) MaterialTheme.colorScheme.onErrorContainer else StatusVerifiedGreen,
                             modifier = Modifier.weight(1f)
@@ -284,12 +297,17 @@ fun AdminStudioOverlay(
                 }
             }
 
-            Box(
+            AnimatedContent(
+                targetState = selectedTabIndex,
+                transitionSpec = {
+                    AcademicMotion.adminTabContentTransform(forward = targetState >= initialState)
+                },
+                label = "admin_tab_transition",
                 modifier = Modifier
                     .widthIn(max = 760.dp)
                     .fillMaxSize()
-            ) {
-                when (selectedTabIndex) {
+            ) { tabIdx ->
+                when (tabIdx) {
                     0 -> AdminCoursesTab(
                         faculties = faculties,
                         departments = departments,
@@ -571,8 +589,12 @@ private fun AdminCoursesTab(
                 Card(
                     shape = RoundedCornerShape(14.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .animateItem()
+                        .animateContentSize(animationSpec = tween(AcademicMotion.FAST_DURATION_MS))
                 ) {
                     Column(
                         modifier = Modifier.padding(14.dp),
@@ -1902,8 +1924,10 @@ private fun MetricTile(label: String, value: String, modifier: Modifier = Modifi
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 1.dp,
+        shadowElevation = 1.dp,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = modifier
+        modifier = modifier.animateContentSize(animationSpec = tween(AcademicMotion.FAST_DURATION_MS))
     ) {
         Column(
             modifier = Modifier.padding(12.dp),

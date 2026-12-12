@@ -7,6 +7,8 @@ import com.example.domain.ai.CourseCurriculumSkill
 import com.example.domain.ai.CourseCurriculumUnit
 import com.example.domain.ai.CourseFlashcard
 import com.example.domain.ai.CourseSkillLesson
+import com.example.domain.ai.DynamicLessonSection
+import com.example.domain.ai.LessonSectionRole
 import com.example.domain.ai.FlashcardRecallStatus
 import com.example.domain.ai.WorkedSolutionStep
 import com.example.domain.model.Discipline
@@ -434,15 +436,64 @@ class CourseRepository(
         }
         lObj.put("workedExampleFinalAnswer", lesson.workedExampleFinalAnswer ?: JSONObject.NULL)
         lObj.put("workedExampleConclusion", lesson.workedExampleConclusion ?: JSONObject.NULL)
+        lObj.put("whyItMatters", lesson.whyItMatters)
+        lObj.put("exampleLabel", lesson.exampleLabel)
+        val prereqArr = JSONArray()
+        lesson.prerequisites.forEach { prereqArr.put(it) }
+        lObj.put("prerequisites", prereqArr)
+        val takeawaysArr = JSONArray()
+        lesson.quickTakeaways.forEach { takeawaysArr.put(it) }
+        lObj.put("quickTakeaways", takeawaysArr)
+        if (lesson.sections.isNotEmpty()) {
+            val secArr = JSONArray()
+            for (sec in lesson.sections) {
+                val secObj = JSONObject()
+                secObj.put("title", sec.title)
+                secObj.put("role", sec.role.name)
+                secObj.put("body", sec.body)
+                secArr.put(secObj)
+            }
+            lObj.put("sections", secArr)
+        }
         return lObj
     }
 
     private fun parseLesson(lObj: JSONObject): CourseSkillLesson? {
+        val parsedSections = mutableListOf<DynamicLessonSection>()
+        val secArr = lObj.optJSONArray("sections")
+        if (secArr != null) {
+            for (idx in 0 until secArr.length()) {
+                val secObj = secArr.optJSONObject(idx) ?: continue
+                val secTitle = secObj.optString("title", "").trim()
+                val secBody = secObj.optString("body", "").trim()
+                if (secTitle.isNotEmpty() && secBody.isNotEmpty()) {
+                    parsedSections.add(
+                        DynamicLessonSection(
+                            title = secTitle,
+                            role = LessonSectionRole.fromRaw(secObj.optString("role", "CONCEPT")),
+                            body = secBody
+                        )
+                    )
+                }
+            }
+        }
+
         val core = lObj.optString("coreExplanation", "")
-        if (core.isBlank()) return null
+        if (core.isBlank() && parsedSections.isEmpty()) return null
+
         val choicesArr = lObj.optJSONArray("quickCheckChoices") ?: JSONArray()
         val choices = (0 until choicesArr.length())
             .map { idx -> choicesArr.optString(idx, "").trim() }
+            .filter { it.isNotEmpty() }
+
+        val prereqArr = lObj.optJSONArray("prerequisites") ?: JSONArray()
+        val prereqs = (0 until prereqArr.length())
+            .map { idx -> prereqArr.optString(idx, "").trim() }
+            .filter { it.isNotEmpty() }
+
+        val takeawaysArr = lObj.optJSONArray("quickTakeaways") ?: JSONArray()
+        val takeaways = (0 until takeawaysArr.length())
+            .map { idx -> takeawaysArr.optString(idx, "").trim() }
             .filter { it.isNotEmpty() }
 
         val workedSteps = mutableListOf<WorkedSolutionStep>()
@@ -492,7 +543,12 @@ class CourseRepository(
             generatedAt = lObj.optLong("generatedAt", System.currentTimeMillis()),
             workedExampleSteps = workedSteps,
             workedExampleFinalAnswer = finalAns,
-            workedExampleConclusion = conclusion
+            workedExampleConclusion = conclusion,
+            whyItMatters = lObj.optString("whyItMatters", ""),
+            prerequisites = prereqs,
+            sections = parsedSections,
+            exampleLabel = lObj.optString("exampleLabel", ""),
+            quickTakeaways = takeaways
         )
     }
 

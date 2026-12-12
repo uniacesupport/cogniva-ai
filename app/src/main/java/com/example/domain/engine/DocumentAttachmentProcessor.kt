@@ -89,4 +89,72 @@ object DocumentAttachmentProcessor {
                 null
             }
         }
+
+    data class PdfPagesResult(
+        val bitmaps: List<Bitmap>,
+        val totalPages: Int,
+        val renderedPages: Int
+    )
+
+    suspend fun renderPdfPages(
+        context: Context,
+        uri: Uri,
+        maxPages: Int = 6,
+        maxWidthPx: Int = 1280
+    ): PdfPagesResult? = withContext(Dispatchers.IO) {
+        try {
+            context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                PdfRenderer(pfd).use { renderer ->
+                    val total = renderer.pageCount
+                    if (total <= 0) return@withContext null
+                    val count = minOf(total, maxPages.coerceAtLeast(1))
+                    val pages = ArrayList<Bitmap>(count)
+                    for (i in 0 until count) {
+                        renderer.openPage(i).use { page ->
+                            val scale = maxWidthPx.toFloat() / page.width.coerceAtLeast(1)
+                            val targetW = (page.width * scale).toInt().coerceAtLeast(1)
+                            val targetH = (page.height * scale).toInt().coerceAtLeast(1)
+                            val bitmap = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+                            bitmap.eraseColor(android.graphics.Color.WHITE)
+                            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            pages.add(bitmap)
+                        }
+                    }
+                    PdfPagesResult(
+                        bitmaps = pages,
+                        totalPages = total,
+                        renderedPages = pages.size
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    data class TextReadResult(
+        val content: String,
+        val truncated: Boolean,
+        val totalLength: Int
+    )
+
+    suspend fun readTextAttachment(
+        context: Context,
+        uri: Uri,
+        maxChars: Int = 24_000
+    ): TextReadResult? = withContext(Dispatchers.IO) {
+        try {
+            context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { reader ->
+                val full = reader.readText()
+                val truncated = full.length > maxChars
+                TextReadResult(
+                    content = if (truncated) full.take(maxChars) else full,
+                    truncated = truncated,
+                    totalLength = full.length
+                )
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
 }
