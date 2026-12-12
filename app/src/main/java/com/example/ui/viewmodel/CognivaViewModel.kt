@@ -18,6 +18,7 @@ import com.example.data.local.entity.KnowledgeComponentEntity
 import com.example.data.local.entity.LearningAttemptEntity
 import com.example.data.local.entity.ProblemStepEntity
 import com.example.data.local.entity.TutoringSessionEntity
+import com.example.data.preferences.AppPreferences
 import com.example.data.remote.FirestoreSyncRepository
 import com.example.data.repository.CognivaRepository
 import com.example.data.repository.CourseCatalogRepository
@@ -46,6 +47,8 @@ import com.example.domain.model.ConceptMasterySummary
 import com.example.domain.model.CourseAnalyticsOverview
 import com.example.domain.model.CurriculumVersion
 import com.example.domain.model.Discipline
+import com.example.domain.model.OnboardingResolver
+import com.example.domain.model.OnboardingStartAction
 import com.example.domain.model.VerificationStatus
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.CancellationException
@@ -120,6 +123,10 @@ data class UserProfileState(
     val faculty: String = "",
     val isAdmin: Boolean = false,
     val isSyncing: Boolean = false,
+    val isProfileLoaded: Boolean = false,
+    val onboardingCompleted: Boolean? = null,
+    val preferredFacultyIds: List<String> = emptyList(),
+    val preferredStartAction: OnboardingStartAction = OnboardingStartAction.SOLVE_PROBLEM,
     val lastSyncedAt: Long? = null,
     val syncError: String? = null
 )
@@ -215,6 +222,7 @@ class CognivaViewModel(
     private val repository: CognivaRepository,
     private val courseRepository: CourseRepository,
     private val catalogRepository: CourseCatalogRepository,
+    private val appPreferences: AppPreferences? = null,
     private val clearLocalUserCacheOnStart: Boolean = false
 ) : ViewModel() {
 
@@ -237,6 +245,18 @@ class CognivaViewModel(
 
     private val _courseFlowState = MutableStateFlow<CourseGenerationFlowState>(CourseGenerationFlowState.Idle)
     val courseFlowState: StateFlow<CourseGenerationFlowState> = _courseFlowState.asStateFlow()
+
+    private val _directoryInitialFacultyId = MutableStateFlow<String?>(null)
+    val directoryInitialFacultyId: StateFlow<String?> = _directoryInitialFacultyId.asStateFlow()
+
+    private val _showOnboarding = MutableStateFlow(false)
+    val showOnboarding: StateFlow<Boolean> = _showOnboarding.asStateFlow()
+
+    private val _isCustomizingInterests = MutableStateFlow(false)
+    val isCustomizingInterests: StateFlow<Boolean> = _isCustomizingInterests.asStateFlow()
+
+    private val _isSavingOnboarding = MutableStateFlow(false)
+    val isSavingOnboarding: StateFlow<Boolean> = _isSavingOnboarding.asStateFlow()
 
     val knowledgeComponents: StateFlow<List<KnowledgeComponentEntity>> =
         repository.observeKnowledgeComponents()
@@ -339,20 +359,38 @@ class CognivaViewModel(
             if (clearLocalUserCacheOnStart) {
                 repository.clearUserScopedLocalCache()
             }
+            val localDone = appPreferences?.isOnboardingCompletedLocally(currentUserId) ?: false
             repository.syncRemoteStateOnSignIn(userDisplayName).onSuccess { remote ->
                 val resolvedAdmin = remote?.isAdmin ?: false
                 if (remote != null) {
+                    val shouldShow = OnboardingResolver.shouldShowOnboarding(
+                        isNewlyCreated = remote.isNewlyCreated,
+                        remoteOnboardingCompleted = remote.onboardingCompleted,
+                        localOnboardingCompleted = localDone
+                    )
+                    if (remote.onboardingCompleted == true && !localDone) {
+                        appPreferences?.setOnboardingCompletedLocally(currentUserId, true)
+                    }
                     _userProfile.value = _userProfile.value.copy(
                         displayName = remote.displayName.ifBlank { _userProfile.value.displayName },
                         university = remote.university.orEmpty(),
                         faculty = remote.faculty.orEmpty(),
                         isAdmin = resolvedAdmin,
                         isSyncing = false,
+                        isProfileLoaded = true,
+                        onboardingCompleted = remote.onboardingCompleted,
+                        preferredFacultyIds = remote.preferredFacultyIds,
+                        preferredStartAction = OnboardingStartAction.fromRaw(remote.preferredStartAction),
                         lastSyncedAt = System.currentTimeMillis(),
                         syncError = null
                     )
+                    _showOnboarding.value = shouldShow
                 } else {
-                    _userProfile.value = _userProfile.value.copy(isAdmin = false, isSyncing = false)
+                    _userProfile.value = _userProfile.value.copy(
+                        isAdmin = false,
+                        isSyncing = false,
+                        isProfileLoaded = true
+                    )
                 }
                 catalogRepository.startObserving(currentUserId, isAdmin = resolvedAdmin)
             }.onFailure { err ->
@@ -360,6 +398,7 @@ class CognivaViewModel(
                 _userProfile.value = _userProfile.value.copy(
                     isAdmin = false,
                     isSyncing = false,
+                    isProfileLoaded = true,
                     syncError = msg
                 )
                 catalogRepository.startObserving(currentUserId, isAdmin = false)
@@ -416,11 +455,19 @@ class CognivaViewModel(
                             faculty = remote.faculty.orEmpty(),
                             isAdmin = resolvedAdmin,
                             isSyncing = false,
+                            isProfileLoaded = true,
+                            onboardingCompleted = remote.onboardingCompleted,
+                            preferredFacultyIds = remote.preferredFacultyIds,
+                            preferredStartAction = OnboardingStartAction.fromRaw(remote.preferredStartAction),
                             lastSyncedAt = System.currentTimeMillis(),
                             syncError = null
                         )
                     } else {
-                        _userProfile.value = _userProfile.value.copy(isAdmin = false, isSyncing = false)
+                        _userProfile.value = _userProfile.value.copy(
+                            isAdmin = false,
+                            isSyncing = false,
+                            isProfileLoaded = true
+                        )
                     }
                     catalogRepository.startObserving(currentUserId, isAdmin = resolvedAdmin)
                     _statusMessage.value = "Cloud profile synced."
@@ -1136,7 +1183,69 @@ class CognivaViewModel(
         _drillState.value = DrillFlowState.Idle
     }
 
-    fun openCourseDirectory() {
+    fun openOnboardingCustomizer() {
+        _isCustomizingInterests.value = true
+        _showOnboarding.value = true
+    }
+
+    fun skipOnboarding(onDone: () -> Unit = {}) {
+        val wasCustomizing = _isCustomizingInterests.value
+        _showOnboarding.value = false
+        _isCustomizingInterests.value = false
+        if (!wasCustomizing) {
+            viewModelScope.launch(Dispatchers.IO) {
+                appPreferences?.setOnboardingCompletedLocally(currentUserId, true)
+                repository.saveOnboardingPreferences(
+                    displayName = _userProfile.value.displayName.ifBlank { userDisplayName.orEmpty() },
+                    preferredFacultyIds = _userProfile.value.preferredFacultyIds,
+                    preferredStartAction = OnboardingStartAction.SOLVE_PROBLEM.name
+                )
+            }
+            _userProfile.value = _userProfile.value.copy(onboardingCompleted = true)
+            onDone()
+        }
+    }
+
+    fun completeOnboarding(
+        selectedFacultyIds: List<String>,
+        startAction: OnboardingStartAction,
+        onRouted: (OnboardingStartAction, List<String>, Boolean) -> Unit
+    ) {
+        val wasCustomizing = _isCustomizingInterests.value
+        val cleanIds = selectedFacultyIds.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(20)
+        viewModelScope.launch {
+            _isSavingOnboarding.value = true
+            appPreferences?.setOnboardingCompletedLocally(currentUserId, true)
+            val result = repository.saveOnboardingPreferences(
+                displayName = _userProfile.value.displayName.ifBlank { userDisplayName.orEmpty() },
+                preferredFacultyIds = cleanIds,
+                preferredStartAction = startAction.name
+            )
+            result.onSuccess {
+                _userProfile.value = _userProfile.value.copy(
+                    onboardingCompleted = true,
+                    preferredFacultyIds = cleanIds,
+                    preferredStartAction = startAction,
+                    lastSyncedAt = System.currentTimeMillis(),
+                    syncError = null
+                )
+            }.onFailure { err ->
+                _userProfile.value = _userProfile.value.copy(
+                    onboardingCompleted = true,
+                    preferredFacultyIds = cleanIds,
+                    preferredStartAction = startAction
+                )
+                _statusMessage.value = "Saved on this device; cloud sync will retry later (${err.localizedMessage ?: "offline"})."
+            }
+            _isSavingOnboarding.value = false
+            _showOnboarding.value = false
+            _isCustomizingInterests.value = false
+            onRouted(startAction, cleanIds, wasCustomizing)
+        }
+    }
+
+    fun openCourseDirectory(initialFacultyId: String? = null) {
+        _directoryInitialFacultyId.value = initialFacultyId
         _courseFlowState.value = CourseGenerationFlowState.DirectoryBrowser
     }
 
@@ -1233,12 +1342,11 @@ class CognivaViewModel(
 
     suspend fun adminGenerateDraftCurriculum(course: CatalogCourse): CourseOutlinePlan {
         val facultyName = catalogFaculties.value.firstOrNull { it.id == course.facultyId }?.name.orEmpty()
-        val deptName = catalogDepartments.value.firstOrNull { it.id == course.departmentId }?.name.orEmpty()
         val prompt = buildString {
             append("Course: ${course.title}")
             if (!course.courseCode.isNullOrBlank()) append(" (${course.courseCode})")
             append("\nLevel: ${course.academicLevel}")
-            if (deptName.isNotBlank()) append("\nDepartment: $deptName")
+            if (facultyName.isNotBlank()) append("\nCategory: $facultyName")
             if (course.description.isNotBlank()) append("\nDescription: ${course.description}")
             if (course.prerequisites.isNotEmpty()) append("\nPrerequisites: ${course.prerequisites.joinToString(", ")}")
             if (course.learningObjectives.isNotEmpty()) append("\nObjectives:\n- ${course.learningObjectives.joinToString("\n- ")}")
@@ -2027,6 +2135,7 @@ class CognivaViewModel(
                         repository = repository,
                         courseRepository = courseRepo,
                         catalogRepository = catalogRepo,
+                        appPreferences = AppPreferences(appContext),
                         clearLocalUserCacheOnStart = switchedAccount
                     )
                 }

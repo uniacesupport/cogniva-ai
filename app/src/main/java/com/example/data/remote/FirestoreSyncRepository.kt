@@ -107,7 +107,11 @@ data class RemoteUserProfile(
     val displayName: String = "",
     val university: String? = null,
     val faculty: String? = null,
-    val isAdmin: Boolean = false
+    val isAdmin: Boolean = false,
+    val onboardingCompleted: Boolean? = null,
+    val preferredFacultyIds: List<String> = emptyList(),
+    val preferredStartAction: String? = null,
+    val isNewlyCreated: Boolean = false
 )
 
 class FirestoreSyncRepository(
@@ -152,6 +156,8 @@ class FirestoreSyncRepository(
                     mapOf(
                         "userId" to uid,
                         "displayName" to safeName,
+                        "onboardingCompleted" to false,
+                        "preferredFacultyIds" to emptyList<String>(),
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -162,13 +168,23 @@ class FirestoreSyncRepository(
                         displayName = safeName,
                         university = null,
                         faculty = null,
-                        isAdmin = isAdmin
+                        isAdmin = isAdmin,
+                        onboardingCompleted = false,
+                        preferredFacultyIds = emptyList(),
+                        preferredStartAction = null,
+                        isNewlyCreated = true
                     )
                 )
             } else {
                 val existingName = snap.getString("displayName")?.takeIf { it.isNotBlank() } ?: safeName
                 val existingUni = snap.getString("university")?.takeIf { it.isNotBlank() }
                 val existingFac = snap.getString("faculty")?.takeIf { it.isNotBlank() }
+                val onboardingCompleted = snap.getBoolean("onboardingCompleted")
+                val preferredFacultyIds = (snap.get("preferredFacultyIds") as? List<*>)
+                    ?.mapNotNull { it as? String }
+                    ?.filter { it.isNotBlank() }
+                    ?: emptyList()
+                val preferredStartAction = snap.getString("preferredStartAction")?.takeIf { it.isNotBlank() }
                 docRef.update(
                     mapOf(
                         "displayName" to existingName.take(120),
@@ -181,7 +197,11 @@ class FirestoreSyncRepository(
                         displayName = existingName,
                         university = existingUni,
                         faculty = existingFac,
-                        isAdmin = isAdmin
+                        isAdmin = isAdmin,
+                        onboardingCompleted = onboardingCompleted,
+                        preferredFacultyIds = preferredFacultyIds,
+                        preferredStartAction = preferredStartAction,
+                        isNewlyCreated = false
                     )
                 )
             }
@@ -237,6 +257,69 @@ class FirestoreSyncRepository(
                     university = cleanUni,
                     faculty = cleanFac,
                     isAdmin = isAdmin
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveOnboardingPreferences(
+        displayName: String,
+        preferredFacultyIds: List<String>,
+        preferredStartAction: String
+    ): Result<RemoteUserProfile> {
+        var path = "users"
+        return try {
+            val uid = requireUserId()
+            val docRef = db.collection("users").document(uid)
+            path = docRef.path
+            val cleanFacultyIds = preferredFacultyIds
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .take(20)
+            val safeName = displayName.trim().takeIf { it.isNotBlank() }?.take(120)
+                ?: auth.currentUser?.displayName?.takeIf { it.isNotBlank() }?.take(120)
+                ?: "Cogniva Scholar"
+            val snap = docRef.get().await()
+            if (!snap.exists()) {
+                docRef.set(
+                    mapOf(
+                        "userId" to uid,
+                        "displayName" to safeName,
+                        "onboardingCompleted" to true,
+                        "preferredFacultyIds" to cleanFacultyIds,
+                        "preferredStartAction" to preferredStartAction,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                docRef.update(
+                    mapOf(
+                        "onboardingCompleted" to true,
+                        "preferredFacultyIds" to cleanFacultyIds,
+                        "preferredStartAction" to preferredStartAction,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            val isAdmin = refreshAdminClaim(forceRefresh = false)
+            Result.success(
+                RemoteUserProfile(
+                    userId = uid,
+                    displayName = snap.getString("displayName")?.takeIf { it.isNotBlank() } ?: safeName,
+                    university = snap.getString("university")?.takeIf { it.isNotBlank() },
+                    faculty = snap.getString("faculty")?.takeIf { it.isNotBlank() },
+                    isAdmin = isAdmin,
+                    onboardingCompleted = true,
+                    preferredFacultyIds = cleanFacultyIds,
+                    preferredStartAction = preferredStartAction,
+                    isNewlyCreated = false
                 )
             )
         } catch (e: CancellationException) {

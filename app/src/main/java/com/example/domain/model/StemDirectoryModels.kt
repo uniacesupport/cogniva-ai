@@ -23,7 +23,7 @@ data class CatalogDepartment(
 data class CatalogCourse(
     val id: String,
     val facultyId: String,
-    val departmentId: String,
+    val departmentId: String = "",
     val title: String,
     val courseCode: String? = null,
     val academicLevel: String = "Undergraduate",
@@ -71,13 +71,15 @@ object CatalogSearchEngine {
 
     fun filterPublishedCoursesForStudents(
         courses: List<CatalogCourse>,
-        departments: List<CatalogDepartment>,
+        departments: List<CatalogDepartment> = emptyList(),
         query: String,
         selectedFacultyId: String? = null,
-        selectedDepartmentId: String? = null
+        selectedDepartmentId: String? = null,
+        faculties: List<CatalogFaculty> = emptyList()
     ): List<CatalogCourse> {
         val tokens = query.trim().lowercase().split(Regex("""\s+""")).filter { it.isNotEmpty() }
         val deptNamesById = departments.associateBy({ it.id }, { it.name.lowercase() })
+        val facultyNamesById = faculties.associateBy({ it.id }, { it.name.lowercase() })
 
         return courses.filter { course ->
             if (!course.isPublished || course.isArchived || course.publishedVersionId.isNullOrBlank()) {
@@ -95,7 +97,10 @@ object CatalogSearchEngine {
                 append(course.title.lowercase()).append(' ')
                 course.courseCode?.let { append(it.lowercase()).append(' ') }
                 append(course.description.lowercase()).append(' ')
-                deptNamesById[course.departmentId]?.let { append(it).append(' ') }
+                facultyNamesById[course.facultyId]?.let { append(it).append(' ') }
+                if (course.departmentId.isNotBlank()) {
+                    deptNamesById[course.departmentId]?.let { append(it).append(' ') }
+                }
                 course.coreTopics.forEach { append(it.lowercase()).append(' ') }
                 course.learningObjectives.forEach { append(it.lowercase()).append(' ') }
             }

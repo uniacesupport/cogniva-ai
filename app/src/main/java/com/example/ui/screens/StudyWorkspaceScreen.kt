@@ -45,6 +45,7 @@ import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.FactCheck
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.School
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.AlertDialog
@@ -92,8 +93,12 @@ import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.local.entity.TutoringSessionEntity
+import com.example.domain.ai.CognivaCourse
 import com.example.domain.model.AttachmentInfo
+import com.example.domain.model.CatalogCourse
+import com.example.domain.model.CatalogFaculty
 import com.example.domain.model.Discipline
+import com.example.domain.model.OnboardingResolver
 import com.example.domain.model.SessionState
 import com.example.domain.model.VerificationStatus
 import com.example.ui.components.AiCapabilityBanner
@@ -168,6 +173,13 @@ fun StudyWorkspaceScreen(
     onResumeSession: (String) -> Unit,
     onDeleteSession: (String) -> Unit,
     onCreateCourseClick: () -> Unit = {},
+    catalogCourses: List<CatalogCourse> = emptyList(),
+    catalogFaculties: List<CatalogFaculty> = emptyList(),
+    enrolledCourses: List<CognivaCourse> = emptyList(),
+    preferredFacultyIds: List<String> = emptyList(),
+    onOpenDirectoryWithFaculty: (String?) -> Unit = {},
+    onOpenEnrolledCourse: (CognivaCourse) -> Unit = {},
+    onCustomizeInterests: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -191,6 +203,15 @@ fun StudyWorkspaceScreen(
         if (faculty.isBlank() && defaultFaculty.isNotBlank()) {
             faculty = defaultFaculty
         }
+    }
+
+    val suggestedResult = remember(catalogCourses, preferredFacultyIds, catalogFaculties) {
+        OnboardingResolver.resolveSuggestedCourses(
+            allCourses = catalogCourses,
+            preferredFacultyIds = preferredFacultyIds,
+            faculties = catalogFaculties,
+            maxCount = 8
+        )
     }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -636,14 +657,14 @@ fun StudyWorkspaceScreen(
                             }
                         }
 
-                        // Optional University / Faculty / Course Context
+                        // Optional Course Context
                         TextButton(
                             onClick = { showAcademicContext = !showAcademicContext },
                             modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                         ) {
                             Icon(Icons.Outlined.School, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Optional Institution & Course Context")
+                            Text("Optional Course Context")
                             Spacer(Modifier.width(4.dp))
                             Icon(
                                 imageVector = if (showAcademicContext) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
@@ -653,20 +674,6 @@ fun StudyWorkspaceScreen(
 
                         AnimatedVisibility(visible = showAcademicContext) {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedTextField(
-                                    value = university,
-                                    onValueChange = { university = it },
-                                    label = { Text("University (optional)") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                OutlinedTextField(
-                                    value = faculty,
-                                    onValueChange = { faculty = it },
-                                    label = { Text("Faculty / Department (optional)") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
                                 OutlinedTextField(
                                     value = course,
                                     onValueChange = { course = it },
@@ -683,8 +690,8 @@ fun StudyWorkspaceScreen(
                                 onStartSession(
                                     problemText,
                                     selectedDiscipline,
-                                    university,
-                                    faculty,
+                                    "",
+                                    "",
                                     course,
                                     submittedAttempt,
                                     isCheckMyWork
@@ -747,6 +754,92 @@ fun StudyWorkspaceScreen(
                                 label = { Text(sample.label) },
                                 modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                             )
+                        }
+                    }
+                }
+            }
+
+            if (suggestedResult.courses.isNotEmpty()) {
+                item {
+                    val facultyNamesById = remember(catalogFaculties) {
+                        catalogFaculties.associateBy({ it.id }, { it.name })
+                    }
+                    val enrolledByCatalogId = remember(enrolledCourses) {
+                        enrolledCourses
+                            .mapNotNull { enrolled -> enrolled.catalogCourseId?.let { id -> id to enrolled } }
+                            .toMap()
+                    }
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (suggestedResult.matchedPreferences) "Suggested for You" else "Published Courses",
+                                style = MaterialTheme.typography.titleLarge,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                TextButton(
+                                    onClick = onCustomizeInterests,
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .testTag("home_customize_interests_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Tune,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Focus")
+                                }
+                                TextButton(
+                                    onClick = {
+                                        onOpenDirectoryWithFaculty(
+                                            if (suggestedResult.matchedPreferences) preferredFacultyIds.firstOrNull() else null
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .testTag("home_browse_directory_button")
+                                ) {
+                                    Text("See all")
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            suggestedResult.courses.forEach { course ->
+                                val enrolled = enrolledByCatalogId[course.id]
+                                val categoryName = facultyNamesById[course.facultyId].orEmpty()
+                                SuggestedCourseCard(
+                                    course = course,
+                                    categoryName = categoryName,
+                                    isEnrolled = enrolled != null,
+                                    onClick = {
+                                        if (enrolled != null) {
+                                            onOpenEnrolledCourse(enrolled)
+                                        } else {
+                                            onOpenDirectoryWithFaculty(course.facultyId)
+                                        }
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -920,6 +1013,97 @@ private fun SessionHistoryCard(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SuggestedCourseCard(
+    course: CatalogCourse,
+    categoryName: String,
+    isEnrolled: Boolean,
+    onClick: () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val cardMotion = rememberInteractiveCardMotion(
+        interactionSource = interactionSource,
+        restElevation = 1.dp,
+        hoveredElevation = 3.dp,
+        pressedElevation = 5.dp,
+        pressedScale = 0.985f
+    )
+    Card(
+        onClick = onClick,
+        interactionSource = interactionSource,
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = cardMotion.elevation),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+            .width(248.dp)
+            .subtlePressScale(cardMotion.scale)
+            .testTag("suggested_course_${course.id}")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (categoryName.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer
+                    ) {
+                        Text(
+                            text = categoryName,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+                if (isEnrolled) {
+                    Text(
+                        text = "Enrolled",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                } else if (!course.courseCode.isNullOrBlank()) {
+                    Text(
+                        text = course.courseCode,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            Text(
+                text = course.title,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            Text(
+                text = listOfNotNull(
+                    course.academicLevel.takeIf { it.isNotBlank() },
+                    "${course.creditUnits} units".takeIf { course.creditUnits > 0 }
+                ).joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

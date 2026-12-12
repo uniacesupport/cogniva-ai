@@ -131,6 +131,35 @@ class CognivaRepository(
         return result.map { it }
     }
 
+    suspend fun saveOnboardingPreferences(
+        displayName: String,
+        preferredFacultyIds: List<String>,
+        preferredStartAction: String
+    ): Result<RemoteUserProfile?> {
+        val cleanIds = preferredFacultyIds.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(20)
+        val sync = firestoreSync ?: return Result.success(
+            RemoteUserProfile(
+                userId = "local",
+                displayName = displayName,
+                onboardingCompleted = true,
+                preferredFacultyIds = cleanIds,
+                preferredStartAction = preferredStartAction
+            )
+        )
+        val result = sync.saveOnboardingPreferences(displayName, cleanIds, preferredStartAction)
+        result.onFailure { err ->
+            dao.insertAuditLog(
+                AuditLogEntity(
+                    category = "CLOUD_SYNC",
+                    eventName = "Onboarding Save Failed",
+                    verificationStatus = VerificationStatus.FAILED.name,
+                    detail = err.localizedMessage ?: "Could not save onboarding preferences"
+                )
+            )
+        }
+        return result.map { it }
+    }
+
     private fun syncSessionRemote(session: TutoringSessionEntity, isNew: Boolean = false) {
         val sync = firestoreSync ?: return
         enqueueSync {

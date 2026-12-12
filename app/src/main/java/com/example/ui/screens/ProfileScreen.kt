@@ -304,18 +304,6 @@ fun ProfileScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            val academicLine = listOf(profileState.university, profileState.faculty)
-                                .filter { it.isNotBlank() }
-                                .joinToString(" · ")
-                            if (academicLine.isNotBlank()) {
-                                Text(
-                                    text = academicLine,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
                         }
                     }
                 }
@@ -389,14 +377,12 @@ fun ProfileScreen(
             }
 
             item {
-                val academicSubtitle = listOf(profileState.university, profileState.faculty)
-                    .filter { it.isNotBlank() }
-                    .joinToString(" · ")
-                    .ifBlank { "Set default university & faculty for new sessions" }
+                val displayNameSubtitle = profileState.displayName
+                    .ifBlank { "Update how your name appears in the app" }
                 ProfileNavigationCard(
                     icon = Icons.Outlined.School,
-                    title = "Academic Profile",
-                    subtitle = academicSubtitle,
+                    title = "Display Name",
+                    subtitle = displayNameSubtitle,
                     onClick = { activeSheet = ProfileSheetDestination.ACADEMIC },
                     testTag = "profile_academic_row"
                 )
@@ -764,16 +750,14 @@ private fun EditAcademicProfileDialog(
     onSave: (displayName: String, university: String, faculty: String) -> Unit
 ) {
     var name by remember(initialName) { mutableStateOf(initialName) }
-    var university by remember(initialUniversity) { mutableStateOf(initialUniversity) }
-    var faculty by remember(initialFaculty) { mutableStateOf(initialFaculty) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Academic Profile") },
+        title = { Text("Display Name") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Saved to your account and automatically pre-filled when submitting new problems or extracting study notes.",
+                    text = "Saved to your Google-synced profile.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -784,25 +768,11 @@ private fun EditAcademicProfileDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
-                    value = university,
-                    onValueChange = { university = it },
-                    label = { Text("University / Institution (optional)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = faculty,
-                    onValueChange = { faculty = it },
-                    label = { Text("Faculty / Department (optional)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
             }
         },
         confirmButton = {
             Button(
-                onClick = { onSave(name, university, faculty) },
+                onClick = { onSave(name, "", "") },
                 enabled = !isSaving && name.isNotBlank(),
                 modifier = Modifier.defaultMinSize(minHeight = 48.dp)
             ) {

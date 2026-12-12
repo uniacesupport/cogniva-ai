@@ -64,11 +64,13 @@ import com.example.data.preferences.AppThemeMode
 import com.example.domain.ai.DrillType
 import com.example.domain.model.Discipline
 import com.example.domain.model.SessionState
+import com.example.domain.model.OnboardingStartAction
 import com.example.firebase.AuthScreen
 import com.example.firebase.configureAppCheck
 import com.example.firebase.signOutUser
 import com.example.ui.screens.ActiveRecallDrillOverlay
 import com.example.ui.screens.KnowledgeBaseScreen
+import com.example.ui.screens.OnboardingScreen
 import com.example.ui.screens.ProblemCaptureOverlay
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.ProgressDashboardScreen
@@ -267,12 +269,16 @@ fun CognivaAppRoot(
     val courses by viewModel.courses.collectAsStateWithLifecycle()
     val courseFlowState by viewModel.courseFlowState.collectAsStateWithLifecycle()
     val catalogFaculties by viewModel.catalogFaculties.collectAsStateWithLifecycle()
-    val catalogDepartments by viewModel.catalogDepartments.collectAsStateWithLifecycle()
+
     val catalogCourses by viewModel.catalogCourses.collectAsStateWithLifecycle()
     val catalogAnalytics by viewModel.catalogAnalytics.collectAsStateWithLifecycle()
     val isCatalogLoading by viewModel.isCatalogLoading.collectAsStateWithLifecycle()
     val catalogError by viewModel.catalogError.collectAsStateWithLifecycle()
     val isEnrollingInCourse by viewModel.isEnrollingInCourse.collectAsStateWithLifecycle()
+    val showOnboarding by viewModel.showOnboarding.collectAsStateWithLifecycle()
+    val isCustomizingInterests by viewModel.isCustomizingInterests.collectAsStateWithLifecycle()
+    val isSavingOnboarding by viewModel.isSavingOnboarding.collectAsStateWithLifecycle()
+    val directoryInitialFacultyId by viewModel.directoryInitialFacultyId.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -301,7 +307,7 @@ fun CognivaAppRoot(
 
     val isFullScreenTutor = currentRoute == CognivaRoutes.TUTOR && activeSession != null
     val isProfileRoute = currentRoute == CognivaRoutes.PROFILE
-    val hideChromeBars = isFullScreenTutor || isProfileRoute
+    val hideChromeBars = isFullScreenTutor || isProfileRoute || showOnboarding
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 600.dp && !hideChromeBars
@@ -408,7 +414,20 @@ fun CognivaAppRoot(
                                 onDeleteSession = { sessionId ->
                                     viewModel.deleteSession(sessionId)
                                 },
-                                onCreateCourseClick = { viewModel.openCreateCourse() }
+                                onCreateCourseClick = { viewModel.openCreateCourse() },
+                                catalogCourses = catalogCourses,
+                                catalogFaculties = catalogFaculties,
+                                enrolledCourses = courses,
+                                preferredFacultyIds = userProfile.preferredFacultyIds,
+                                onOpenDirectoryWithFaculty = { facultyId ->
+                                    viewModel.openCourseDirectory(facultyId)
+                                },
+                                onOpenEnrolledCourse = { enrolled ->
+                                    viewModel.openCourseDetail(enrolled)
+                                },
+                                onCustomizeInterests = {
+                                    viewModel.openOnboardingCustomizer()
+                                }
                             )
                         }
 
@@ -880,7 +899,6 @@ fun CognivaAppRoot(
                 is CourseGenerationFlowState.DirectoryBrowser -> {
                     StemCourseDirectoryOverlay(
                         faculties = catalogFaculties,
-                        departments = catalogDepartments,
                         courses = catalogCourses,
                         enrolledCourses = courses,
                         isLoading = isCatalogLoading,
@@ -901,22 +919,20 @@ fun CognivaAppRoot(
                         onCreateCustomCourseClick = {
                             viewModel.openCreateCourse()
                         },
-                        onBack = { viewModel.closeCourseFlow() }
+                        onBack = { viewModel.closeCourseFlow() },
+                        initialFacultyId = directoryInitialFacultyId
                     )
                 }
                 is CourseGenerationFlowState.AdminStudio -> {
                     if (userProfile.isAdmin) {
                         AdminStudioOverlay(
                             faculties = catalogFaculties,
-                            departments = catalogDepartments,
                             courses = catalogCourses,
                             analyticsByCourse = catalogAnalytics,
                             isAiAvailable = viewModel.aiAvailable,
                             onBack = { viewModel.closeCourseFlow() },
                             onSaveFaculty = { faculty, isNew -> viewModel.adminSaveFaculty(faculty, isNew) },
                             onArchiveFaculty = { id, archived -> viewModel.adminArchiveFaculty(id, archived) },
-                            onSaveDepartment = { dept, isNew -> viewModel.adminSaveDepartment(dept, isNew) },
-                            onArchiveDepartment = { id, archived -> viewModel.adminArchiveDepartment(id, archived) },
                             onSaveCourse = { course, isNew -> viewModel.adminSaveCourse(course, isNew) },
                             onArchiveCourse = { id, archived -> viewModel.adminArchiveCourse(id, archived) },
                             onSetCoursePublished = { course, publish -> viewModel.adminSetCoursePublished(course, publish) },
@@ -934,6 +950,44 @@ fun CognivaAppRoot(
                 }
                 else -> Unit
             }
+        }
+
+        if (showOnboarding) {
+            OnboardingScreen(
+                displayName = userProfile.displayName,
+                faculties = catalogFaculties,
+                courses = catalogCourses,
+                isCatalogLoading = isCatalogLoading,
+                catalogError = catalogError,
+                initialSelectedFacultyIds = userProfile.preferredFacultyIds,
+                initialStartAction = userProfile.preferredStartAction,
+                isSaving = isSavingOnboarding,
+                isCustomizingExisting = isCustomizingInterests,
+                onSkip = {
+                    viewModel.skipOnboarding {
+                        navigateToTab(CognivaRoutes.STUDY)
+                    }
+                },
+                onComplete = { selectedIds, startAction ->
+                    viewModel.completeOnboarding(selectedIds, startAction) { action, ids, wasCustomizing ->
+                        if (!wasCustomizing) {
+                            when (action) {
+                                OnboardingStartAction.SOLVE_PROBLEM -> {
+                                    navigateToTab(CognivaRoutes.STUDY)
+                                }
+                                OnboardingStartAction.BROWSE_COURSES -> {
+                                    navigateToTab(CognivaRoutes.KNOWLEDGE)
+                                    viewModel.openCourseDirectory(ids.firstOrNull())
+                                }
+                                OnboardingStartAction.CREATE_COURSE -> {
+                                    navigateToTab(CognivaRoutes.KNOWLEDGE)
+                                    viewModel.openCreateCourse()
+                                }
+                            }
+                        }
+                    }
+                }
+            )
         }
     }
 }

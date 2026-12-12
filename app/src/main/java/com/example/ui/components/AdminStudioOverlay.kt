@@ -90,7 +90,6 @@ import com.example.domain.ai.CourseCurriculumSkill
 import com.example.domain.ai.CourseCurriculumUnit
 import com.example.domain.ai.CourseOutlinePlan
 import com.example.domain.model.CatalogCourse
-import com.example.domain.model.CatalogDepartment
 import com.example.domain.model.CatalogFaculty
 import com.example.domain.model.CatalogSearchEngine
 import com.example.domain.model.CourseAnalyticsOverview
@@ -115,15 +114,12 @@ private val FACULTY_ICON_KEYS = listOf("engineering", "mathematics", "physics", 
 @Composable
 fun AdminStudioOverlay(
     faculties: List<CatalogFaculty>,
-    departments: List<CatalogDepartment>,
     courses: List<CatalogCourse>,
     analyticsByCourse: Map<String, CourseAnalyticsOverview>,
     isAiAvailable: Boolean,
     onBack: () -> Unit,
     onSaveFaculty: suspend (CatalogFaculty, isNew: Boolean) -> Result<Unit>,
     onArchiveFaculty: suspend (facultyId: String, archived: Boolean) -> Result<Unit>,
-    onSaveDepartment: suspend (CatalogDepartment, isNew: Boolean) -> Result<Unit>,
-    onArchiveDepartment: suspend (departmentId: String, archived: Boolean) -> Result<Unit>,
     onSaveCourse: suspend (CatalogCourse, isNew: Boolean) -> Result<Unit>,
     onArchiveCourse: suspend (courseId: String, archived: Boolean) -> Result<Unit>,
     onSetCoursePublished: suspend (CatalogCourse, publish: Boolean) -> Result<Unit>,
@@ -310,7 +306,6 @@ fun AdminStudioOverlay(
                 when (tabIdx) {
                     0 -> AdminCoursesTab(
                         faculties = faculties,
-                        departments = departments,
                         courses = courses,
                         onSaveCourse = { course, isNew, onDone ->
                             scope.launch {
@@ -355,13 +350,12 @@ fun AdminStudioOverlay(
 
                     1 -> AdminCategoriesTab(
                         faculties = faculties,
-                        departments = departments,
                         courses = courses,
                         onSaveFaculty = { faculty, isNew, onDone ->
                             scope.launch {
                                 onSaveFaculty(faculty, isNew)
                                     .onSuccess {
-                                        showFeedback(if (isNew) "STEM category added." else "STEM category updated.", false)
+                                        showFeedback(if (isNew) "Category added." else "Category updated.", false)
                                         onDone(true)
                                     }
                                     .onFailure {
@@ -380,30 +374,6 @@ fun AdminStudioOverlay(
                                         showFeedback(it.localizedMessage ?: "Failed to update category.", true)
                                     }
                             }
-                        },
-                        onSaveDepartment = { dept, isNew, onDone ->
-                            scope.launch {
-                                onSaveDepartment(dept, isNew)
-                                    .onSuccess {
-                                        showFeedback(if (isNew) "Department added." else "Department updated.", false)
-                                        onDone(true)
-                                    }
-                                    .onFailure {
-                                        showFeedback(it.localizedMessage ?: "Failed to save department.", true)
-                                        onDone(false)
-                                    }
-                            }
-                        },
-                        onArchiveDepartment = { id, archive ->
-                            scope.launch {
-                                onArchiveDepartment(id, archive)
-                                    .onSuccess {
-                                        showFeedback(if (archive) "Department archived." else "Department restored.", false)
-                                    }
-                                    .onFailure {
-                                        showFeedback(it.localizedMessage ?: "Failed to update department.", true)
-                                    }
-                            }
                         }
                     )
 
@@ -420,7 +390,6 @@ fun AdminStudioOverlay(
 
                     3 -> AdminAnalyticsTab(
                         faculties = faculties,
-                        departments = departments,
                         courses = courses,
                         analyticsByCourse = analyticsByCourse,
                         onRefreshAnalytics = { courseId ->
@@ -448,7 +417,6 @@ fun AdminStudioOverlay(
 @Composable
 private fun AdminCoursesTab(
     faculties: List<CatalogFaculty>,
-    departments: List<CatalogDepartment>,
     courses: List<CatalogCourse>,
     onSaveCourse: (CatalogCourse, isNew: Boolean, onDone: (Boolean) -> Unit) -> Unit,
     onArchiveCourse: (String, Boolean) -> Unit,
@@ -461,9 +429,8 @@ private fun AdminCoursesTab(
     var showAddDialog by remember { mutableStateOf(false) }
 
     val facultyMap = remember(faculties) { faculties.associateBy({ it.id }, { it.name }) }
-    val deptMap = remember(departments) { departments.associateBy({ it.id }, { it.name }) }
 
-    val filtered = remember(courses, searchQuery, statusFilter) {
+    val filtered = remember(courses, searchQuery, statusFilter, facultyMap) {
         val q = searchQuery.trim().lowercase()
         courses.filter { c ->
             val statusMatches = when (statusFilter) {
@@ -475,7 +442,7 @@ private fun AdminCoursesTab(
             val queryMatches = q.isEmpty() ||
                 c.title.lowercase().contains(q) ||
                 (c.courseCode?.lowercase()?.contains(q) == true) ||
-                (deptMap[c.departmentId]?.lowercase()?.contains(q) == true)
+                (facultyMap[c.facultyId]?.lowercase()?.contains(q) == true)
             statusMatches && queryMatches
         }
     }
@@ -484,7 +451,6 @@ private fun AdminCoursesTab(
         AdminCourseFormDialog(
             existing = editingCourse,
             faculties = faculties.filter { !it.isArchived || it.id == editingCourse?.facultyId },
-            departments = departments.filter { !it.isArchived || it.id == editingCourse?.departmentId },
             onDismiss = {
                 showAddDialog = false
                 editingCourse = null
@@ -517,7 +483,7 @@ private fun AdminCoursesTab(
                 )
                 Button(
                     onClick = { showAddDialog = true },
-                    enabled = faculties.any { !it.isArchived } && departments.any { !it.isArchived },
+                    enabled = faculties.any { !it.isArchived },
                     modifier = Modifier
                         .defaultMinSize(minHeight = 48.dp)
                         .testTag("admin_add_course_button")
@@ -529,7 +495,7 @@ private fun AdminCoursesTab(
             }
         }
 
-        if (faculties.none { !it.isArchived } || departments.none { !it.isArchived }) {
+        if (faculties.none { !it.isArchived }) {
             item {
                 Surface(
                     color = StatusPartialContainer,
@@ -537,7 +503,7 @@ private fun AdminCoursesTab(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "Add at least one STEM category and department in the Categories tab before creating a course.",
+                        text = "Add at least one category in the Categories tab before creating a course.",
                         style = MaterialTheme.typography.bodySmall,
                         color = StatusPartialAmber,
                         modifier = Modifier.padding(12.dp)
@@ -551,7 +517,7 @@ private fun AdminCoursesTab(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
                 leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
-                label = { Text("Filter courses by title, code, or department") },
+                label = { Text("Filter courses by title, code, or category") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -644,7 +610,7 @@ private fun AdminCoursesTab(
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                         )
                         Text(
-                            text = "${facultyMap[course.facultyId] ?: course.facultyId} · ${deptMap[course.departmentId] ?: course.departmentId} · ${course.academicLevel}",
+                            text = "${facultyMap[course.facultyId] ?: course.facultyId} · ${course.academicLevel}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -704,7 +670,6 @@ private fun AdminCoursesTab(
 private fun AdminCourseFormDialog(
     existing: CatalogCourse?,
     faculties: List<CatalogFaculty>,
-    departments: List<CatalogDepartment>,
     onDismiss: () -> Unit,
     onSave: (CatalogCourse, isNew: Boolean) -> Unit
 ) {
@@ -714,13 +679,6 @@ private fun AdminCourseFormDialog(
     var selectedFacultyId by remember(existing, faculties) {
         mutableStateOf(existing?.facultyId ?: faculties.firstOrNull()?.id.orEmpty())
     }
-    val filteredDepts = remember(departments, selectedFacultyId) {
-        departments.filter { it.facultyId == selectedFacultyId }
-    }
-    var selectedDepartmentId by remember(existing, filteredDepts) {
-        val existingMatches = existing?.departmentId?.takeIf { id -> filteredDepts.any { it.id == id } }
-        mutableStateOf(existingMatches ?: filteredDepts.firstOrNull()?.id.orEmpty())
-    }
     var academicLevel by remember(existing) { mutableStateOf(existing?.academicLevel ?: "Undergraduate") }
     var creditUnitsText by remember(existing) { mutableStateOf((existing?.creditUnits ?: 3).toString()) }
     var description by remember(existing) { mutableStateOf(existing?.description.orEmpty()) }
@@ -729,14 +687,7 @@ private fun AdminCourseFormDialog(
     var coreTopicsText by remember(existing) { mutableStateOf(existing?.coreTopics?.joinToString(", ").orEmpty()) }
 
     var facultyExpanded by remember { mutableStateOf(false) }
-    var deptExpanded by remember { mutableStateOf(false) }
     var levelExpanded by remember { mutableStateOf(false) }
-
-    LaunchedEffect(selectedFacultyId, filteredDepts) {
-        if (filteredDepts.none { it.id == selectedDepartmentId }) {
-            selectedDepartmentId = filteredDepts.firstOrNull()?.id.orEmpty()
-        }
-    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -773,7 +724,7 @@ private fun AdminCourseFormDialog(
                         value = facName,
                         onValueChange = {},
                         readOnly = true,
-                        label = { Text("STEM Category *") },
+                        label = { Text("Category *") },
                         trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = facultyExpanded) },
                         modifier = Modifier
                             .fillMaxWidth()
@@ -789,39 +740,6 @@ private fun AdminCourseFormDialog(
                                 onClick = {
                                     selectedFacultyId = fac.id
                                     facultyExpanded = false
-                                }
-                            )
-                        }
-                    }
-                }
-
-                // Dynamic Department Dropdown filtered by selected Faculty
-                ExposedDropdownMenuBox(
-                    expanded = deptExpanded,
-                    onExpandedChange = { if (filteredDepts.isNotEmpty()) deptExpanded = !deptExpanded }
-                ) {
-                    val deptName = filteredDepts.firstOrNull { it.id == selectedDepartmentId }?.name
-                        ?: "No departments in this category"
-                    OutlinedTextField(
-                        value = deptName,
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text("Department *") },
-                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = deptExpanded) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .menuAnchor(MenuAnchorType.PrimaryNotEditable)
-                    )
-                    ExposedDropdownMenu(
-                        expanded = deptExpanded,
-                        onDismissRequest = { deptExpanded = false }
-                    ) {
-                        filteredDepts.forEach { dept ->
-                            DropdownMenuItem(
-                                text = { Text(dept.name) },
-                                onClick = {
-                                    selectedDepartmentId = dept.id
-                                    deptExpanded = false
                                 }
                             )
                         }
@@ -910,7 +828,7 @@ private fun AdminCourseFormDialog(
                         CatalogCourse(
                             id = id,
                             facultyId = selectedFacultyId,
-                            departmentId = selectedDepartmentId,
+                            departmentId = "",
                             title = cleanTitle,
                             courseCode = courseCode.trim().takeIf { it.isNotEmpty() },
                             academicLevel = academicLevel,
@@ -926,7 +844,7 @@ private fun AdminCourseFormDialog(
                         isNew
                     )
                 },
-                enabled = title.isNotBlank() && selectedFacultyId.isNotBlank() && selectedDepartmentId.isNotBlank(),
+                enabled = title.isNotBlank() && selectedFacultyId.isNotBlank(),
                 modifier = Modifier.defaultMinSize(minHeight = 48.dp)
             ) {
                 Text(if (isNew) "Create Draft" else "Save Changes")
@@ -941,21 +859,15 @@ private fun AdminCourseFormDialog(
 @Composable
 private fun AdminCategoriesTab(
     faculties: List<CatalogFaculty>,
-    departments: List<CatalogDepartment>,
     courses: List<CatalogCourse>,
     onSaveFaculty: (CatalogFaculty, isNew: Boolean, onDone: (Boolean) -> Unit) -> Unit,
-    onArchiveFaculty: (String, Boolean) -> Unit,
-    onSaveDepartment: (CatalogDepartment, isNew: Boolean, onDone: (Boolean) -> Unit) -> Unit,
-    onArchiveDepartment: (String, Boolean) -> Unit
+    onArchiveFaculty: (String, Boolean) -> Unit
 ) {
     var editingFaculty by remember { mutableStateOf<CatalogFaculty?>(null) }
     var showAddFaculty by remember { mutableStateOf(false) }
-    var editingDepartment by remember { mutableStateOf<CatalogDepartment?>(null) }
-    var showAddDepartment by remember { mutableStateOf(false) }
 
-    val facultyMap = remember(faculties) { faculties.associateBy({ it.id }, { it.name }) }
-    val livePublishedCountByDept = remember(courses) {
-        courses.filter { it.isPublished && !it.isArchived }.groupingBy { it.departmentId }.eachCount()
+    val publishedCountByFaculty = remember(courses) {
+        courses.filter { it.isPublished && !it.isArchived }.groupingBy { it.facultyId }.eachCount()
     }
 
     if (showAddFaculty || editingFaculty != null) {
@@ -977,26 +889,6 @@ private fun AdminCategoriesTab(
         )
     }
 
-    if (showAddDepartment || editingDepartment != null) {
-        AdminDepartmentDialog(
-            existing = editingDepartment,
-            faculties = faculties.filter { !it.isArchived || it.id == editingDepartment?.facultyId },
-            nextOrder = departments.size,
-            onDismiss = {
-                showAddDepartment = false
-                editingDepartment = null
-            },
-            onSave = { dept, isNew ->
-                onSaveDepartment(dept, isNew) { ok ->
-                    if (ok) {
-                        showAddDepartment = false
-                        editingDepartment = null
-                    }
-                }
-            }
-        )
-    }
-
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -1009,7 +901,7 @@ private fun AdminCategoriesTab(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "STEM Categories (${faculties.size})",
+                    text = "Categories (${faculties.size})",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                 )
                 Button(
@@ -1026,6 +918,7 @@ private fun AdminCategoriesTab(
         }
 
         items(faculties, key = { "fac_${it.id}" }) { faculty ->
+            val livePublished = publishedCountByFaculty[faculty.id] ?: 0
             Card(
                 shape = RoundedCornerShape(12.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -1045,7 +938,7 @@ private fun AdminCategoriesTab(
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
                         )
                         Text(
-                            text = "ID: ${faculty.id} · order ${faculty.displayOrder} · ${faculty.iconKey}",
+                            text = "$livePublished published · order ${faculty.displayOrder} · ${faculty.iconKey}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1063,85 +956,6 @@ private fun AdminCategoriesTab(
                         Icon(
                             imageVector = if (faculty.isArchived) Icons.Outlined.Unarchive else Icons.Outlined.Archive,
                             contentDescription = if (faculty.isArchived) "Restore category" else "Archive category"
-                        )
-                    }
-                }
-            }
-        }
-
-        item {
-            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Departments (${departments.size})",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                )
-                Button(
-                    onClick = { showAddDepartment = true },
-                    enabled = faculties.any { !it.isArchived },
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 48.dp)
-                        .testTag("admin_add_department_button")
-                ) {
-                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Add Dept")
-                }
-            }
-        }
-
-        items(departments, key = { "dept_${it.id}" }) { dept ->
-            val livePublished = livePublishedCountByDept[dept.id] ?: 0
-            Card(
-                shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = dept.name + if (dept.isArchived) " (Archived)" else "",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
-                        )
-                        Text(
-                            text = "${facultyMap[dept.facultyId] ?: dept.facultyId} · $livePublished published · order ${dept.displayOrder}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        if (dept.description.isNotBlank()) {
-                            Text(
-                                text = dept.description,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    IconButton(
-                        onClick = { editingDepartment = dept },
-                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                    ) {
-                        Icon(Icons.Outlined.Edit, contentDescription = "Edit department")
-                    }
-                    IconButton(
-                        onClick = { onArchiveDepartment(dept.id, !dept.isArchived) },
-                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (dept.isArchived) Icons.Outlined.Unarchive else Icons.Outlined.Archive,
-                            contentDescription = if (dept.isArchived) "Restore department" else "Archive department"
                         )
                     }
                 }
@@ -1249,111 +1063,7 @@ private fun AdminFacultyDialog(
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun AdminDepartmentDialog(
-    existing: CatalogDepartment?,
-    faculties: List<CatalogFaculty>,
-    nextOrder: Int,
-    onDismiss: () -> Unit,
-    onSave: (CatalogDepartment, isNew: Boolean) -> Unit
-) {
-    val isNew = existing == null
-    var selectedFacultyId by remember(existing, faculties) {
-        mutableStateOf(existing?.facultyId ?: faculties.firstOrNull()?.id.orEmpty())
-    }
-    var name by remember(existing) { mutableStateOf(existing?.name.orEmpty()) }
-    var description by remember(existing) { mutableStateOf(existing?.description.orEmpty()) }
-    var orderText by remember(existing) { mutableStateOf((existing?.displayOrder ?: nextOrder).toString()) }
-    var facExpanded by remember { mutableStateOf(false) }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (isNew) "Add Department" else "Edit Department") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                ExposedDropdownMenuBox(
-                    expanded = facExpanded,
-                    onExpandedChange = { facExpanded = !facExpanded }
-                ) {
-                    val facName = faculties.firstOrNull { it.id == selectedFacultyId }?.name ?: "Select category"
-                    OutlinedTextField(
-                        value = facName,
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text("STEM Category *") },
-                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = facExpanded) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .menuAnchor(MenuAnchorType.PrimaryNotEditable)
-                    )
-                    ExposedDropdownMenu(
-                        expanded = facExpanded,
-                        onDismissRequest = { facExpanded = false }
-                    ) {
-                        faculties.forEach { fac ->
-                            DropdownMenuItem(
-                                text = { Text(fac.name) },
-                                onClick = {
-                                    selectedFacultyId = fac.id
-                                    facExpanded = false
-                                }
-                            )
-                        }
-                    }
-                }
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("Department Name *") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = description,
-                    onValueChange = { description = it },
-                    label = { Text("Description") },
-                    minLines = 2,
-                    maxLines = 4,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = orderText,
-                    onValueChange = { orderText = it.filter { ch -> ch.isDigit() }.take(4) },
-                    label = { Text("Display Order") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    val cleanName = name.trim()
-                    onSave(
-                        CatalogDepartment(
-                            id = existing?.id ?: CatalogSearchEngine.slugifyId(cleanName, "dept"),
-                            facultyId = selectedFacultyId,
-                            name = cleanName,
-                            description = description.trim(),
-                            displayOrder = orderText.toIntOrNull()?.coerceIn(0, 1000) ?: 0,
-                            isArchived = existing?.isArchived ?: false
-                        ),
-                        isNew
-                    )
-                },
-                enabled = name.isNotBlank() && selectedFacultyId.isNotBlank(),
-                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-            ) {
-                Text("Save")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-        }
-    )
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -1781,13 +1491,11 @@ private fun AdminCurriculumInspectorTab(
 @Composable
 private fun AdminAnalyticsTab(
     faculties: List<CatalogFaculty>,
-    departments: List<CatalogDepartment>,
     courses: List<CatalogCourse>,
     analyticsByCourse: Map<String, CourseAnalyticsOverview>,
     onRefreshAnalytics: (String) -> Unit
 ) {
     val activeFaculties = faculties.count { !it.isArchived }
-    val activeDepts = departments.count { !it.isArchived }
     val publishedCount = courses.count { it.isPublished && !it.isArchived }
     val draftCount = courses.count { !it.isPublished && !it.isArchived }
     val archivedCount = courses.count { it.isArchived }
@@ -1808,15 +1516,14 @@ private fun AdminAnalyticsTab(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 MetricTile(label = "Categories", value = "$activeFaculties", modifier = Modifier.weight(1f))
-                MetricTile(label = "Departments", value = "$activeDepts", modifier = Modifier.weight(1f))
                 MetricTile(label = "Published", value = "$publishedCount", modifier = Modifier.weight(1f))
+                MetricTile(label = "Drafts", value = "$draftCount", modifier = Modifier.weight(1f))
             }
             Spacer(Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                MetricTile(label = "Drafts", value = "$draftCount", modifier = Modifier.weight(1f))
                 MetricTile(label = "Archived", value = "$archivedCount", modifier = Modifier.weight(1f))
                 MetricTile(label = "Server Reports", value = "${analyticsByCourse.size}", modifier = Modifier.weight(1f))
             }

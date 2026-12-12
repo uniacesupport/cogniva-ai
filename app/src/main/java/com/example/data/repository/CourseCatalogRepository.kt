@@ -303,14 +303,12 @@ class CourseCatalogRepository(
             }
 
             val facultyName = _faculties.value.firstOrNull { it.id == catalogCourse.facultyId }?.name.orEmpty()
-            val departmentName = _departments.value.firstOrNull { it.id == catalogCourse.departmentId }?.name.orEmpty()
             val discipline = CatalogSearchEngine.mapFacultyToDiscipline(catalogCourse.facultyId, facultyName)
             val sourceHeader = buildString {
                 if (!catalogCourse.courseCode.isNullOrBlank()) {
                     append(catalogCourse.courseCode).append(" — ")
                 }
                 append(catalogCourse.title)
-                if (departmentName.isNotBlank()) append(" ($departmentName)")
                 append("\nPublished curriculum v${version.versionNumber}")
             }
 
@@ -389,13 +387,11 @@ class CourseCatalogRepository(
             val retainedSkillIds = version.modules.flatMap { it.skills }.map { it.id }.toSet()
             val preservedMastered = enrolledCourse.masteredSkillIds.intersect(retainedSkillIds)
             val facultyName = _faculties.value.firstOrNull { it.id == catalogCourse.facultyId }?.name.orEmpty()
-            val departmentName = _departments.value.firstOrNull { it.id == catalogCourse.departmentId }?.name.orEmpty()
             val sourceHeader = buildString {
                 if (!catalogCourse.courseCode.isNullOrBlank()) {
                     append(catalogCourse.courseCode).append(" — ")
                 }
                 append(catalogCourse.title)
-                if (departmentName.isNotBlank()) append(" ($departmentName)")
                 append("\nPublished curriculum v${version.versionNumber}")
             }
 
@@ -556,44 +552,40 @@ class CourseCatalogRepository(
             val cleanPublishedVersionId = course.publishedVersionId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
             val docRef = db.collection("courses").document(course.id)
             if (isNew) {
-                docRef.set(
-                    mapOf(
-                        "facultyId" to course.facultyId.trim().take(128),
-                        "departmentId" to course.departmentId.trim().take(128),
-                        "title" to course.title.trim().take(200),
-                        "courseCode" to cleanCode,
-                        "academicLevel" to course.academicLevel.trim().ifBlank { "Undergraduate" }.take(60),
-                        "description" to course.description.trim().take(4000),
-                        "creditUnits" to course.creditUnits.coerceIn(0, 30),
-                        "prerequisites" to course.prerequisites.map { it.trim() }.filter { it.isNotEmpty() }.take(30),
-                        "learningObjectives" to course.learningObjectives.map { it.trim() }.filter { it.isNotEmpty() }.take(40),
-                        "coreTopics" to course.coreTopics.map { it.trim() }.filter { it.isNotEmpty() }.take(50),
-                        "publishedVersionId" to cleanPublishedVersionId,
-                        "isPublished" to course.isPublished,
-                        "isArchived" to course.isArchived,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+                val payload = mutableMapOf<String, Any?>(
+                    "facultyId" to course.facultyId.trim().take(128),
+                    "title" to course.title.trim().take(200),
+                    "courseCode" to cleanCode,
+                    "academicLevel" to course.academicLevel.trim().ifBlank { "Undergraduate" }.take(60),
+                    "description" to course.description.trim().take(4000),
+                    "creditUnits" to course.creditUnits.coerceIn(0, 30),
+                    "prerequisites" to course.prerequisites.map { it.trim() }.filter { it.isNotEmpty() }.take(30),
+                    "learningObjectives" to course.learningObjectives.map { it.trim() }.filter { it.isNotEmpty() }.take(40),
+                    "coreTopics" to course.coreTopics.map { it.trim() }.filter { it.isNotEmpty() }.take(50),
+                    "publishedVersionId" to cleanPublishedVersionId,
+                    "isPublished" to course.isPublished,
+                    "isArchived" to course.isArchived,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                docRef.set(payload).await()
             } else {
-                docRef.update(
-                    mapOf(
-                        "facultyId" to course.facultyId.trim().take(128),
-                        "departmentId" to course.departmentId.trim().take(128),
-                        "title" to course.title.trim().take(200),
-                        "courseCode" to cleanCode,
-                        "academicLevel" to course.academicLevel.trim().ifBlank { "Undergraduate" }.take(60),
-                        "description" to course.description.trim().take(4000),
-                        "creditUnits" to course.creditUnits.coerceIn(0, 30),
-                        "prerequisites" to course.prerequisites.map { it.trim() }.filter { it.isNotEmpty() }.take(30),
-                        "learningObjectives" to course.learningObjectives.map { it.trim() }.filter { it.isNotEmpty() }.take(40),
-                        "coreTopics" to course.coreTopics.map { it.trim() }.filter { it.isNotEmpty() }.take(50),
-                        "publishedVersionId" to cleanPublishedVersionId,
-                        "isPublished" to course.isPublished,
-                        "isArchived" to course.isArchived,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+                val updates = mutableMapOf<String, Any?>(
+                    "facultyId" to course.facultyId.trim().take(128),
+                    "title" to course.title.trim().take(200),
+                    "courseCode" to cleanCode,
+                    "academicLevel" to course.academicLevel.trim().ifBlank { "Undergraduate" }.take(60),
+                    "description" to course.description.trim().take(4000),
+                    "creditUnits" to course.creditUnits.coerceIn(0, 30),
+                    "prerequisites" to course.prerequisites.map { it.trim() }.filter { it.isNotEmpty() }.take(30),
+                    "learningObjectives" to course.learningObjectives.map { it.trim() }.filter { it.isNotEmpty() }.take(40),
+                    "coreTopics" to course.coreTopics.map { it.trim() }.filter { it.isNotEmpty() }.take(50),
+                    "publishedVersionId" to cleanPublishedVersionId,
+                    "isPublished" to course.isPublished,
+                    "isArchived" to course.isArchived,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                docRef.update(updates).await()
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -821,7 +813,7 @@ class CourseCatalogRepository(
     private fun parseCourse(doc: DocumentSnapshot): CatalogCourse? {
         val title = doc.getString("title")?.takeIf { it.isNotBlank() } ?: return null
         val facultyId = doc.getString("facultyId")?.takeIf { it.isNotBlank() } ?: return null
-        val departmentId = doc.getString("departmentId")?.takeIf { it.isNotBlank() } ?: return null
+        val departmentId = doc.getString("departmentId").orEmpty()
         return CatalogCourse(
             id = doc.id,
             facultyId = facultyId,

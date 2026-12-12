@@ -78,7 +78,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.domain.ai.CognivaCourse
 import com.example.domain.model.CatalogCourse
-import com.example.domain.model.CatalogDepartment
 import com.example.domain.model.CatalogFaculty
 import com.example.domain.model.CatalogSearchEngine
 import com.example.domain.model.CurriculumVersion
@@ -92,7 +91,6 @@ import kotlinx.coroutines.delay
 @Composable
 fun StemCourseDirectoryOverlay(
     faculties: List<CatalogFaculty>,
-    departments: List<CatalogDepartment>,
     courses: List<CatalogCourse>,
     enrolledCourses: List<CognivaCourse>,
     isLoading: Boolean,
@@ -104,14 +102,14 @@ fun StemCourseDirectoryOverlay(
     onOpenEnrolledCourse: (CognivaCourse) -> Unit,
     onCreateCustomCourseClick: () -> Unit,
     onBack: () -> Unit,
+    initialFacultyId: String? = null,
     modifier: Modifier = Modifier
 ) {
     BackHandler(enabled = true) { onBack() }
 
     var searchInput by rememberSaveable { mutableStateOf("") }
     var debouncedQuery by remember { mutableStateOf("") }
-    var selectedFacultyId by rememberSaveable { mutableStateOf<String?>(null) }
-    var selectedDepartmentId by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedFacultyId by rememberSaveable(initialFacultyId) { mutableStateOf(initialFacultyId) }
     var previewCourse by remember { mutableStateOf<CatalogCourse?>(null) }
     var previewError by remember { mutableStateOf<String?>(null) }
 
@@ -126,36 +124,21 @@ fun StemCourseDirectoryOverlay(
     val facultyNamesById = remember(faculties) {
         faculties.associateBy({ it.id }, { it.name })
     }
-    val deptNamesById = remember(departments) {
-        departments.associateBy({ it.id }, { it.name })
-    }
-    val visibleDepartments = remember(departments, selectedFacultyId) {
-        CatalogSearchEngine.filterDepartments(
-            departments = departments,
-            selectedFacultyId = selectedFacultyId,
-            includeArchived = false
-        )
-    }
-    val allPublishedCourses = remember(courses, departments) {
+    val allPublishedCourses = remember(courses, faculties) {
         CatalogSearchEngine.filterPublishedCoursesForStudents(
             courses = courses,
-            departments = departments,
             query = "",
             selectedFacultyId = null,
-            selectedDepartmentId = null
+            faculties = faculties
         )
     }
-    val filteredCourses = remember(courses, departments, debouncedQuery, selectedFacultyId, selectedDepartmentId) {
+    val filteredCourses = remember(courses, faculties, debouncedQuery, selectedFacultyId) {
         CatalogSearchEngine.filterPublishedCoursesForStudents(
             courses = courses,
-            departments = departments,
             query = debouncedQuery,
             selectedFacultyId = selectedFacultyId,
-            selectedDepartmentId = selectedDepartmentId
+            faculties = faculties
         )
-    }
-    val publishedCountByDept = remember(allPublishedCourses) {
-        allPublishedCourses.groupingBy { it.departmentId }.eachCount()
     }
     val enrolledByCatalogId = remember(enrolledCourses) {
         enrolledCourses
@@ -200,12 +183,12 @@ fun StemCourseDirectoryOverlay(
                         Spacer(Modifier.width(4.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "STEM Course Directory",
+                                text = "Course Directory",
                                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "Global department-first catalog · live published curricula",
+                                text = "Global catalog · live published curricula",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -240,7 +223,7 @@ fun StemCourseDirectoryOverlay(
                                 }
                             }
                         },
-                        label = { Text("Search courses, topics, or departments") },
+                        label = { Text("Search courses, codes, or topics") },
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -248,7 +231,7 @@ fun StemCourseDirectoryOverlay(
                     )
                 }
 
-                // Dynamic Faculty / Category Filter Chips
+                // Dynamic Category Filter Chips
                 if (activeFaculties.isNotEmpty()) {
                     item {
                         Row(
@@ -259,10 +242,7 @@ fun StemCourseDirectoryOverlay(
                         ) {
                             FilterChip(
                                 selected = selectedFacultyId == null,
-                                onClick = {
-                                    selectedFacultyId = null
-                                    selectedDepartmentId = null
-                                },
+                                onClick = { selectedFacultyId = null },
                                 label = { Text("All Categories") },
                                 modifier = Modifier
                                     .defaultMinSize(minHeight = 48.dp)
@@ -272,13 +252,7 @@ fun StemCourseDirectoryOverlay(
                                 FilterChip(
                                     selected = selectedFacultyId == faculty.id,
                                     onClick = {
-                                        if (selectedFacultyId == faculty.id) {
-                                            selectedFacultyId = null
-                                            selectedDepartmentId = null
-                                        } else {
-                                            selectedFacultyId = faculty.id
-                                            selectedDepartmentId = null
-                                        }
+                                        selectedFacultyId = if (selectedFacultyId == faculty.id) null else faculty.id
                                     },
                                     label = { Text(faculty.name) },
                                     modifier = Modifier
@@ -324,7 +298,7 @@ fun StemCourseDirectoryOverlay(
                 }
 
                 // Loading Indicator
-                if (isLoading && courses.isEmpty() && departments.isEmpty()) {
+                if (isLoading && courses.isEmpty() && faculties.isEmpty()) {
                     item {
                         Box(
                             modifier = Modifier
@@ -390,120 +364,10 @@ fun StemCourseDirectoryOverlay(
                         }
                     }
                 } else {
-                    // Department-First Discovery Section
-                    if (visibleDepartments.isNotEmpty() && debouncedQuery.isBlank()) {
-                        item {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "BROWSE BY DEPARTMENT",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                if (selectedDepartmentId != null) {
-                                    TextButton(
-                                        onClick = { selectedDepartmentId = null },
-                                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                                    ) {
-                                        Text("Show All")
-                                    }
-                                }
-                            }
-                        }
-                        item {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                visibleDepartments.forEach { dept ->
-                                    val selected = selectedDepartmentId == dept.id
-                                    val liveCount = publishedCountByDept[dept.id] ?: 0
-                                    val deptInteraction = remember { MutableInteractionSource() }
-                                    val deptMotion = rememberInteractiveCardMotion(
-                                        interactionSource = deptInteraction,
-                                        isSelected = selected,
-                                        restElevation = 0.dp,
-                                        selectedElevation = 3.dp,
-                                        pressedElevation = 6.dp,
-                                        pressedScale = 0.975f
-                                    )
-                                    val containerColor by animateColorAsState(
-                                        targetValue = if (selected) {
-                                            MaterialTheme.colorScheme.primaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.surface
-                                        },
-                                        animationSpec = tween(AcademicMotion.FAST_DURATION_MS),
-                                        label = "dept_card_bg"
-                                    )
-                                    val borderColor by animateColorAsState(
-                                        targetValue = if (selected) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.outlineVariant
-                                        },
-                                        animationSpec = tween(AcademicMotion.FAST_DURATION_MS),
-                                        label = "dept_card_border"
-                                    )
-                                    Surface(
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = containerColor,
-                                        tonalElevation = if (selected) 2.dp else 0.dp,
-                                        shadowElevation = deptMotion.elevation,
-                                        border = BorderStroke(
-                                            width = if (selected) 1.5.dp else 1.dp,
-                                            color = borderColor
-                                        ),
-                                        modifier = Modifier
-                                            .subtlePressScale(deptMotion.scale)
-                                            .widthIn(min = 160.dp, max = 230.dp)
-                                            .defaultMinSize(minHeight = 76.dp)
-                                            .clickable(
-                                                interactionSource = deptInteraction,
-                                                indication = androidx.compose.material3.ripple(),
-                                                onClick = {
-                                                    selectedDepartmentId = if (selected) null else dept.id
-                                                }
-                                            )
-                                            .testTag("directory_dept_card_${dept.id}")
-                                    ) {
-                                        Column(
-                                            modifier = Modifier.padding(12.dp),
-                                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            Text(
-                                                text = dept.name,
-                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                                color = if (selected) {
-                                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurface
-                                                },
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = "$liveCount published ${if (liveCount == 1) "course" else "courses"}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
                     // Courses Section Header
                     item {
-                        val sectionTitle = selectedDepartmentId?.let { deptId ->
-                            "${deptNamesById[deptId] ?: "Department"} Courses (${filteredCourses.size})"
+                        val sectionTitle = selectedFacultyId?.let { facId ->
+                            "${facultyNamesById[facId] ?: "Category"} Courses (${filteredCourses.size})"
                         } ?: "Published Courses (${filteredCourses.size})"
                         Text(
                             text = sectionTitle,
@@ -553,7 +417,6 @@ fun StemCourseDirectoryOverlay(
                                 DirectoryCourseCard(
                                     course = course,
                                     facultyName = facultyNamesById[course.facultyId].orEmpty(),
-                                    departmentName = deptNamesById[course.departmentId].orEmpty(),
                                     isEnrolled = enrolledCourse != null,
                                     hasUpdateAvailable = hasUpdate,
                                     onClick = {
@@ -655,10 +518,7 @@ fun StemCourseDirectoryOverlay(
                     color = MaterialTheme.colorScheme.onSurface
                 )
 
-                val breadcrumb = listOf(
-                    facultyNamesById[course.facultyId].orEmpty(),
-                    deptNamesById[course.departmentId].orEmpty()
-                ).filter { it.isNotBlank() }.joinToString(" · ")
+                val breadcrumb = facultyNamesById[course.facultyId].orEmpty()
                 if (breadcrumb.isNotBlank()) {
                     Text(
                         text = breadcrumb,
@@ -903,7 +763,6 @@ fun StemCourseDirectoryOverlay(
 private fun DirectoryCourseCard(
     course: CatalogCourse,
     facultyName: String,
-    departmentName: String,
     isEnrolled: Boolean,
     hasUpdateAvailable: Boolean,
     onClick: () -> Unit
@@ -957,7 +816,7 @@ private fun DirectoryCourseCard(
                         }
                     }
                     Text(
-                        text = departmentName.ifBlank { facultyName },
+                        text = facultyName,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.secondary,
                         maxLines = 1,

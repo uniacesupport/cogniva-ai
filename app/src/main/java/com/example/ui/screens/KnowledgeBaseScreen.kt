@@ -954,11 +954,9 @@ private fun KnowledgeDetailDialog(
                 )
                 Text(
                     text = listOfNotNull(
-                        kc.university,
-                        kc.faculty,
                         kc.course,
                         kc.topic
-                    ).joinToString(" → "),
+                    ).filter { it.isNotBlank() }.joinToString(" → "),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1200,8 +1198,6 @@ private fun AddKnowledgeDialog(
                     OutlinedTextField(value = conditions, onValueChange = { conditions = it }, label = { Text("Applicable Conditions") })
                     OutlinedTextField(value = course, onValueChange = { course = it }, label = { Text("Course (e.g., MATH 201)") })
                     OutlinedTextField(value = topic, onValueChange = { topic = it }, label = { Text("Topic") })
-                    OutlinedTextField(value = university, onValueChange = { university = it }, label = { Text("University (optional)") })
-                    OutlinedTextField(value = faculty, onValueChange = { faculty = it }, label = { Text("Faculty (optional)") })
                     OutlinedTextField(value = source, onValueChange = { source = it }, label = { Text("Lecture / Textbook Reference") })
                 }
             }
@@ -1215,8 +1211,8 @@ private fun AddKnowledgeDialog(
                             noteText,
                             selectedImageUri?.toString(),
                             discipline,
-                            university,
-                            faculty,
+                            "",
+                            "",
                             course,
                             source
                         )
@@ -1241,7 +1237,7 @@ private fun AddKnowledgeDialog(
             } else {
                 Button(
                     onClick = {
-                        onSaveManual(university, faculty, course, discipline, topic, conceptName, definition, formula, conditions, source)
+                        onSaveManual("", "", course, discipline, topic, conceptName, definition, formula, conditions, source)
                     },
                     enabled = conceptName.isNotBlank() && definition.isNotBlank(),
                     modifier = Modifier.defaultMinSize(minHeight = 48.dp)
