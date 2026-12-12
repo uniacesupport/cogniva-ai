@@ -1475,7 +1475,7 @@ class FirebaseAiGateway : CognivaAiGateway {
                 $stepsSummary
                 Knowledge Concept: ${matchedKnowledge?.conceptName ?: "General reasoning"}
 
-                Write ONE concise, problem-specific independent verification question (Stage 6) asking the student to explain in their own words why this method worked for their exact problem or what would change if a key quantity/assumption shifted. Do NOT give generic boilerplate. Format any math cleanly with standard LaTeX ($...$ inline and $$...$$ for display equations).
+                Write ONE concise, problem-specific final verification question asking the student to explain in their own words why this method worked for their exact problem or what would change if a key quantity/assumption shifted. Do NOT give generic boilerplate or mention internal stage numbers. Format any math cleanly with standard LaTeX ($...$ inline and $$...$$ for display equations).
                 """.trimIndent()
             )
         }
@@ -1513,7 +1513,7 @@ class FirebaseAiGateway : CognivaAiGateway {
         val prompt = content {
             text(
                 """
-                Evaluate this student's Stage 6 independent explanation for mastery verification.
+                Evaluate this student's final check explanation for mastery verification.
                 Problem: $problemText
                 Key Principles Covered: $principles
                 Knowledge Concept: ${matchedKnowledge?.conceptName ?: "General"}
@@ -1523,7 +1523,7 @@ class FirebaseAiGateway : CognivaAiGateway {
                 $studentExplanation
 
                 RULES:
-                - If the student is asking a question or asking you to clarify/explain what Stage 6 means (e.g., "Explain clearly", "What do you mean?", "I don't understand"): set passed = false, give a warm, crystal-clear 2-3 sentence explanation tailored to this exact problem, and gently re-ask the check question.
+                - If the student is asking a question or asking you to clarify/explain what the final check means (e.g., "Explain clearly", "What do you mean?", "I don't understand"): set passed = false, give a warm, crystal-clear 2-3 sentence explanation tailored to this exact problem, and gently re-ask the check question.
                 - Set passed = true only if the student accurately explained the reasoning behind the solution in their own words (grounded in this problem).
                 - If passed = false on an explanation attempt, pinpoint what is missing or imprecise and ask a specific follow-up question tailored to their answer and problem.
                 - If passed = true, acknowledge the exact insight they explained well without robotic boilerplate.

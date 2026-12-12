@@ -13,6 +13,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -46,6 +47,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.Analytics
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.Psychology
@@ -90,6 +92,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -118,6 +121,7 @@ import com.example.ui.theme.ScholarCobaltDark
 import com.example.ui.theme.StatusUnavailableContainer
 import com.example.ui.theme.StatusUnavailableCrimson
 import com.example.ui.theme.StatusVerifiedGreen
+import com.example.ui.viewmodel.PendingTutorSessionState
 import kotlinx.coroutines.delay
 
 @Composable
@@ -129,6 +133,8 @@ fun TutoringWorkspaceScreen(
     stepChoices: StepChoicesResult?,
     isGeneratingChoices: Boolean,
     isGeneratingSimilar: Boolean = false,
+    pendingLaunch: PendingTutorSessionState? = null,
+    onCancelPendingLaunch: () -> Unit = {},
     onConfirmProblem: (sessionId: String, text: String, discipline: Discipline) -> Unit,
     onSubmitResponse: (sessionId: String, text: String) -> Unit,
     onRetryResponse: (sessionId: String, text: String) -> Unit = onSubmitResponse,
@@ -144,6 +150,19 @@ fun TutoringWorkspaceScreen(
     onNavigateToProgress: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val activeLaunchState = pendingLaunch
+    if (activeLaunchState != null) {
+        BackHandler(enabled = true) {
+            onCancelPendingLaunch()
+        }
+        PendingTutorLaunchView(
+            pendingLaunch = activeLaunchState,
+            onCancel = onCancelPendingLaunch,
+            modifier = modifier
+        )
+        return
+    }
+
     if (session == null) {
         Box(
             modifier = modifier
@@ -1203,3 +1222,190 @@ private fun ProblemConfirmationPane(
         }
     }
 }
+
+@Composable
+private fun PendingTutorLaunchView(
+    pendingLaunch: PendingTutorSessionState,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val accentBlue = if (MaterialTheme.colorScheme.background == NightScholarBg) {
+        ScholarCobaltDark
+    } else {
+        ScholarCobalt
+    }
+    val hasError = !pendingLaunch.errorMessage.isNullOrBlank()
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            IconButton(
+                onClick = onCancel,
+                modifier = Modifier
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                    .testTag("cancel_pending_tutor_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Go back",
+                    tint = MaterialTheme.colorScheme.onSurface
+                )
+            }
+            Text(
+                text = if (hasError) "Practice Unavailable" else "Practice Session",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 16.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            AnimatedContent(
+                targetState = hasError,
+                transitionSpec = {
+                    fadeIn(tween(220)) togetherWith fadeOut(tween(180))
+                },
+                label = "pending_tutor_launch_state"
+            ) { isError ->
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 460.dp)
+                        .fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    if (isError) {
+                        Box(
+                            modifier = Modifier
+                                .size(64.dp)
+                                .clip(CircleShape)
+                                .background(StatusUnavailableContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ErrorOutline,
+                                contentDescription = null,
+                                tint = StatusUnavailableCrimson,
+                                modifier = Modifier.size(32.dp)
+                            )
+                        }
+                        Text(
+                            text = "Couldn't start practice",
+                            style = MaterialTheme.typography.headlineSmall,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = pendingLaunch.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = pendingLaunch.errorMessage.orEmpty(),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Button(
+                            onClick = onCancel,
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 160.dp, minHeight = 48.dp)
+                                .testTag("pending_tutor_back_button")
+                        ) {
+                            Text("Go Back")
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(72.dp)
+                                .clip(CircleShape)
+                                .background(accentBlue.copy(alpha = 0.12f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(34.dp),
+                                color = accentBlue,
+                                strokeWidth = 3.dp
+                            )
+                        }
+                        Text(
+                            text = "Preparing your practice session…",
+                            style = MaterialTheme.typography.headlineSmall,
+                            textAlign = TextAlign.Center
+                        )
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = MaterialTheme.shapes.large,
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                            ),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = pendingLaunch.title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                pendingLaunch.subtitle?.let { subtitle ->
+                                    Text(
+                                        text = subtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Center,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = "Building your step-by-step Socratic plan",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                        TextButton(
+                            onClick = onCancel,
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("pending_tutor_cancel_text_button")
+                        ) {
+                            Text("Cancel")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

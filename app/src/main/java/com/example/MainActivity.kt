@@ -279,6 +279,7 @@ fun CognivaAppRoot(
     val isCustomizingInterests by viewModel.isCustomizingInterests.collectAsStateWithLifecycle()
     val isSavingOnboarding by viewModel.isSavingOnboarding.collectAsStateWithLifecycle()
     val directoryInitialFacultyId by viewModel.directoryInitialFacultyId.collectAsStateWithLifecycle()
+    val pendingTutorSession by viewModel.pendingTutorSession.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -305,7 +306,36 @@ fun CognivaAppRoot(
         }
     }
 
-    val isFullScreenTutor = currentRoute == CognivaRoutes.TUTOR && activeSession != null
+    fun launchPracticeFromCourse(
+        sourceOverlay: CourseGenerationFlowState,
+        skillTitle: String,
+        courseTitle: String,
+        discipline: Discipline
+    ) {
+        val originRoute = currentRoute.takeIf {
+            it == CognivaRoutes.STUDY ||
+                it == CognivaRoutes.TUTOR ||
+                it == CognivaRoutes.KNOWLEDGE ||
+                it == CognivaRoutes.PROGRESS
+        } ?: CognivaRoutes.KNOWLEDGE
+        viewModel.closeCourseFlow()
+        viewModel.startNewSession(
+            context = context,
+            problemText = "Guide me through understanding and applying: $skillTitle ($courseTitle)",
+            selectedDiscipline = discipline,
+            university = userProfile.university.takeIf { it.isNotBlank() },
+            faculty = userProfile.faculty.takeIf { it.isNotBlank() },
+            course = courseTitle,
+            launchLabel = skillTitle,
+            launchSubtitle = courseTitle,
+            returnRoute = originRoute,
+            returnToOverlayOnFailure = sourceOverlay,
+            onStarted = { navigateToTab(CognivaRoutes.TUTOR) },
+            onCreated = { navigateToTab(CognivaRoutes.TUTOR) }
+        )
+    }
+
+    val isFullScreenTutor = currentRoute == CognivaRoutes.TUTOR && (activeSession != null || pendingTutorSession != null)
     val isProfileRoute = currentRoute == CognivaRoutes.PROFILE
     val hideChromeBars = isFullScreenTutor || isProfileRoute || showOnboarding
 
@@ -404,6 +434,9 @@ fun CognivaAppRoot(
                                         course = crs,
                                         studentAttemptText = attempt,
                                         isCheckMyWork = checkWork,
+                                        launchSubtitle = crs?.takeIf { it.isNotBlank() } ?: disc?.label,
+                                        returnRoute = CognivaRoutes.STUDY,
+                                        onStarted = { navigateToTab(CognivaRoutes.TUTOR) },
                                         onCreated = { navigateToTab(CognivaRoutes.TUTOR) }
                                     )
                                 },
@@ -440,6 +473,16 @@ fun CognivaAppRoot(
                                 stepChoices = activeStepChoices,
                                 isGeneratingChoices = isGeneratingChoices,
                                 isGeneratingSimilar = isGeneratingSimilar,
+                                pendingLaunch = pendingTutorSession,
+                                onCancelPendingLaunch = {
+                                    val previous = viewModel.dismissPendingTutorSession(restoreOverlay = true)
+                                    val returnRoute = previous?.returnRoute
+                                    if (returnRoute != null && returnRoute != CognivaRoutes.TUTOR) {
+                                        navigateToTab(returnRoute)
+                                    } else if (previous?.restoresOverlay == false && activeSession == null) {
+                                        navigateToTab(CognivaRoutes.STUDY)
+                                    }
+                                },
                                 onConfirmProblem = { sid, text, disc ->
                                     viewModel.confirmProblemStatement(sid, text, disc)
                                 },
@@ -477,6 +520,10 @@ fun CognivaAppRoot(
                                         increaseChallenge = challenge,
                                         university = userProfile.university.takeIf { it.isNotBlank() },
                                         faculty = userProfile.faculty.takeIf { it.isNotBlank() },
+                                        launchLabel = if (challenge) "Challenge Practice Problem" else "Similar Practice Problem",
+                                        launchSubtitle = activeSession?.discipline,
+                                        returnRoute = CognivaRoutes.TUTOR,
+                                        onStarted = { navigateToTab(CognivaRoutes.TUTOR) },
                                         onCreated = { navigateToTab(CognivaRoutes.TUTOR) }
                                     )
                                 },
@@ -541,6 +588,10 @@ fun CognivaAppRoot(
                                         university = kc.university ?: userProfile.university.takeIf { it.isNotBlank() },
                                         faculty = kc.faculty ?: userProfile.faculty.takeIf { it.isNotBlank() },
                                         course = kc.course,
+                                        launchLabel = kc.conceptName,
+                                        launchSubtitle = kc.course ?: kc.topic,
+                                        returnRoute = CognivaRoutes.KNOWLEDGE,
+                                        onStarted = { navigateToTab(CognivaRoutes.TUTOR) },
                                         onCreated = { navigateToTab(CognivaRoutes.TUTOR) }
                                     )
                                 },
@@ -551,10 +602,14 @@ fun CognivaAppRoot(
                                         increaseChallenge = false,
                                         university = kc.university ?: userProfile.university.takeIf { it.isNotBlank() },
                                         faculty = kc.faculty ?: userProfile.faculty.takeIf { it.isNotBlank() },
-                                        onCreated = {
+                                        launchLabel = kc.conceptName,
+                                        launchSubtitle = kc.course ?: "Transfer Practice",
+                                        returnRoute = CognivaRoutes.KNOWLEDGE,
+                                        onStarted = {
                                             onDone()
                                             navigateToTab(CognivaRoutes.TUTOR)
-                                        }
+                                        },
+                                        onCreated = { navigateToTab(CognivaRoutes.TUTOR) }
                                     )
                                 },
                                 onStartConceptDrill = { kc ->
@@ -589,6 +644,9 @@ fun CognivaAppRoot(
                                         university = userProfile.university.takeIf { it.isNotBlank() },
                                         faculty = userProfile.faculty.takeIf { it.isNotBlank() },
                                         course = null,
+                                        launchSubtitle = "Recommended Practice",
+                                        returnRoute = CognivaRoutes.PROGRESS,
+                                        onStarted = { navigateToTab(CognivaRoutes.TUTOR) },
                                         onCreated = { navigateToTab(CognivaRoutes.TUTOR) }
                                     )
                                 },
@@ -706,6 +764,12 @@ fun CognivaAppRoot(
             onSubmitAnswer = { viewModel.submitDrillAnswer() },
             onNextDrill = { viewModel.nextDrillQuestion() },
             onLaunchFullSession = { prompt ->
+                val originRoute = currentRoute.takeIf {
+                    it == CognivaRoutes.STUDY ||
+                        it == CognivaRoutes.TUTOR ||
+                        it == CognivaRoutes.KNOWLEDGE ||
+                        it == CognivaRoutes.PROGRESS
+                } ?: CognivaRoutes.STUDY
                 viewModel.dismissDrill()
                 viewModel.startNewSession(
                     context = context,
@@ -714,6 +778,9 @@ fun CognivaAppRoot(
                     university = userProfile.university.takeIf { it.isNotBlank() },
                     faculty = userProfile.faculty.takeIf { it.isNotBlank() },
                     course = null,
+                    launchSubtitle = "From Active Recall Drill",
+                    returnRoute = originRoute,
+                    onStarted = { navigateToTab(CognivaRoutes.TUTOR) },
                     onCreated = { navigateToTab(CognivaRoutes.TUTOR) }
                 )
             }
@@ -791,15 +858,11 @@ fun CognivaAppRoot(
                             viewModel.toggleCourseSkillMastery(courseId, skillId)
                         },
                         onPracticeSkill = { skillTitle, discipline ->
-                            viewModel.closeCourseFlow()
-                            viewModel.startNewSession(
-                                context = context,
-                                problemText = "Guide me through understanding and applying: $skillTitle (${detailCourse.courseTitle})",
-                                selectedDiscipline = discipline,
-                                university = userProfile.university.takeIf { it.isNotBlank() },
-                                faculty = userProfile.faculty.takeIf { it.isNotBlank() },
-                                course = detailCourse.courseTitle,
-                                onCreated = { navigateToTab(CognivaRoutes.TUTOR) }
+                            launchPracticeFromCourse(
+                                sourceOverlay = activeOverlay,
+                                skillTitle = skillTitle,
+                                courseTitle = detailCourse.courseTitle,
+                                discipline = discipline
                             )
                         },
                         onDrillSkill = { skillTitle, kcId, discipline ->
@@ -845,15 +908,11 @@ fun CognivaAppRoot(
                             viewModel.toggleCourseSkillMastery(courseId, skillId)
                         },
                         onPracticeSkill = { skillTitle, discipline ->
-                            viewModel.closeCourseFlow()
-                            viewModel.startNewSession(
-                                context = context,
-                                problemText = "Guide me through understanding and applying: $skillTitle (${activeOverlay.course.courseTitle})",
-                                selectedDiscipline = discipline,
-                                university = userProfile.university.takeIf { it.isNotBlank() },
-                                faculty = userProfile.faculty.takeIf { it.isNotBlank() },
-                                course = activeOverlay.course.courseTitle,
-                                onCreated = { navigateToTab(CognivaRoutes.TUTOR) }
+                            launchPracticeFromCourse(
+                                sourceOverlay = activeOverlay,
+                                skillTitle = skillTitle,
+                                courseTitle = activeOverlay.course.courseTitle,
+                                discipline = discipline
                             )
                         },
                         onDrillSkill = { skillTitle, discipline ->
@@ -883,15 +942,11 @@ fun CognivaAppRoot(
                         onRetryDeck = { viewModel.retryOrRegenerateUnitFlashcards(forceRegenerate = false) },
                         onRegenerateDeck = { viewModel.retryOrRegenerateUnitFlashcards(forceRegenerate = true) },
                         onPracticeSkill = { skillTitle, discipline ->
-                            viewModel.closeCourseFlow()
-                            viewModel.startNewSession(
-                                context = context,
-                                problemText = "Guide me through understanding and applying: $skillTitle (${activeOverlay.course.courseTitle})",
-                                selectedDiscipline = discipline,
-                                university = userProfile.university.takeIf { it.isNotBlank() },
-                                faculty = userProfile.faculty.takeIf { it.isNotBlank() },
-                                course = activeOverlay.course.courseTitle,
-                                onCreated = { navigateToTab(CognivaRoutes.TUTOR) }
+                            launchPracticeFromCourse(
+                                sourceOverlay = activeOverlay,
+                                skillTitle = skillTitle,
+                                courseTitle = activeOverlay.course.courseTitle,
+                                discipline = discipline
                             )
                         }
                     )

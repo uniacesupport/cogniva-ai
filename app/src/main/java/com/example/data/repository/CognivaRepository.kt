@@ -827,25 +827,32 @@ class CognivaRepository(
 
         val diagnosticBody = plan.workDiagnosticSummary.orEmpty()
         if (allPreDone) {
+            if (diagnosticBody.isNotBlank()) {
+                insertAndSyncDialogueTurn(
+                    DialogueTurnEntity(
+                        sessionId = session.id,
+                        role = DialogueRole.TUTOR.name,
+                        messageType = DialogueMessageType.EVALUATION_FEEDBACK.name,
+                        content = diagnosticBody,
+                        classification = ResponseClassification.CORRECT.name,
+                        stepIndex = targetStepIndex,
+                        knowledgeComponentId = activeStep?.knowledgeComponentId,
+                        verificationStatus = plan.aiStatus.name,
+                        isSampleGuidance = plan.isIllustrativeGuidance
+                    )
+                )
+            }
             val promptResult = aiGateway.generateIndependentVerificationPrompt(
                 problemText = session.confirmedProblemText.ifBlank { session.rawInputText },
                 completedSteps = steps,
                 matchedKnowledge = matchedKc
             )
-            val combinedContent = buildString {
-                if (diagnosticBody.isNotBlank()) {
-                    append(diagnosticBody)
-                    append("\n\n")
-                }
-                append("Stage 6 · Independent Verification:\n")
-                append(promptResult.promptText)
-            }
             insertAndSyncDialogueTurn(
                 DialogueTurnEntity(
                     sessionId = session.id,
                     role = DialogueRole.TUTOR.name,
                     messageType = DialogueMessageType.INDEPENDENT_VERIFICATION.name,
-                    content = combinedContent,
+                    content = promptResult.promptText,
                     classification = ResponseClassification.CORRECT.name,
                     stepIndex = null,
                     knowledgeComponentId = activeStep?.knowledgeComponentId,
@@ -1033,7 +1040,23 @@ class CognivaRepository(
                     )
                 )
             } else {
-                // Transition to Stage 6: Context-driven Independent Verification
+                // Record the final step's own evaluation inside that step card
+                if (eval.feedbackText.isNotBlank()) {
+                    insertAndSyncDialogueTurn(
+                        DialogueTurnEntity(
+                            sessionId = sessionId,
+                            role = DialogueRole.TUTOR.name,
+                            messageType = DialogueMessageType.EVALUATION_FEEDBACK.name,
+                            content = eval.feedbackText,
+                            classification = eval.classification.name,
+                            stepIndex = currentStep.stepIndex,
+                            knowledgeComponentId = currentStep.knowledgeComponentId,
+                            verificationStatus = eval.verificationStatus.name,
+                            isSampleGuidance = eval.isSampleGuidance
+                        )
+                    )
+                }
+                // Transition to context-driven Final Verification
                 val updated = session.copy(
                     sessionState = SessionState.INDEPENDENT_CHECK.name,
                     updatedAt = System.currentTimeMillis()
@@ -1050,9 +1073,7 @@ class CognivaRepository(
                         sessionId = sessionId,
                         role = DialogueRole.TUTOR.name,
                         messageType = DialogueMessageType.INDEPENDENT_VERIFICATION.name,
-                        content = "${eval.feedbackText}\n\n" +
-                            "Stage 6 · Independent Verification:\n" +
-                            promptResult.promptText,
+                        content = promptResult.promptText,
                         classification = eval.classification.name,
                         stepIndex = null,
                         knowledgeComponentId = currentStep.knowledgeComponentId,
@@ -1582,7 +1603,7 @@ class CognivaRepository(
                     sessionId = sessionId,
                     role = DialogueRole.TUTOR.name,
                     messageType = DialogueMessageType.INDEPENDENT_VERIFICATION.name,
-                    content = "Stage 6 · Independent Verification:\n${promptResult.promptText}",
+                    content = promptResult.promptText,
                     classification = null,
                     stepIndex = null,
                     knowledgeComponentId = currentStep.knowledgeComponentId,

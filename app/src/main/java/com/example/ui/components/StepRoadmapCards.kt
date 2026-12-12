@@ -675,9 +675,11 @@ fun StepDialogueList(
                                     msgType == DialogueMessageType.HINT &&
                                         turn.content.contains("Revealed ·") &&
                                         turn.content.contains("\n") -> turn.content.substringAfter("\n")
-                                    msgType == DialogueMessageType.INDEPENDENT_VERIFICATION &&
-                                        turn.content.startsWith("Stage 6 · Independent Verification:\n") ->
-                                        turn.content.removePrefix("Stage 6 · Independent Verification:\n")
+                                    msgType == DialogueMessageType.INDEPENDENT_VERIFICATION ->
+                                        turn.content
+                                            .replace("Stage 6 · Independent Verification:\n", "")
+                                            .replace("Stage 6 · Independent Verification:", "")
+                                            .trim()
                                     else -> turn.content
                                 }
                                 SmartMathContent(

@@ -60,11 +60,13 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 sealed interface DrillFlowState {
     data object Idle : DrillFlowState
@@ -116,6 +118,14 @@ sealed interface PhotoCaptureFlowState {
         val message: String
     ) : PhotoCaptureFlowState
 }
+
+data class PendingTutorSessionState(
+    val title: String,
+    val subtitle: String? = null,
+    val errorMessage: String? = null,
+    val returnRoute: String? = null,
+    val restoresOverlay: Boolean = false
+)
 
 data class UserProfileState(
     val displayName: String = "",
@@ -352,7 +362,13 @@ class CognivaViewModel(
     )
     val userProfile: StateFlow<UserProfileState> = _userProfile.asStateFlow()
 
+    private val _pendingTutorSession = MutableStateFlow<PendingTutorSessionState?>(null)
+    val pendingTutorSession: StateFlow<PendingTutorSessionState?> = _pendingTutorSession.asStateFlow()
+
     private var photoAnalysisJob: Job? = null
+    private var sessionLaunchJob: Job? = null
+    private var sessionLaunchToken: Long = 0L
+    private var returnOverlayOnPracticeCancel: CourseGenerationFlowState? = null
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
@@ -726,8 +742,40 @@ class CognivaViewModel(
     }
 
     fun openSession(sessionId: String) {
+        dismissPendingTutorSession(restoreOverlay = false)
         _activeStepChoices.value = null
         _activeSessionId.value = sessionId
+    }
+
+    fun dismissPendingTutorSession(restoreOverlay: Boolean = true): PendingTutorSessionState? {
+        val previous = _pendingTutorSession.value
+        val savedOverlay = returnOverlayOnPracticeCancel
+        sessionLaunchToken += 1L
+        sessionLaunchJob?.cancel()
+        sessionLaunchJob = null
+        _pendingTutorSession.value = null
+        returnOverlayOnPracticeCancel = null
+        _isProcessing.value = false
+        _isGeneratingSimilar.value = false
+        if (restoreOverlay && savedOverlay != null) {
+            _courseFlowState.value = savedOverlay
+        }
+        return previous
+    }
+
+    private fun resolveLaunchTitle(
+        launchLabel: String?,
+        fallbackText: String,
+        attachmentName: String? = null
+    ): String {
+        val explicit = launchLabel?.trim()?.takeIf { it.isNotEmpty() }
+        if (explicit != null) return explicit
+        val firstLine = fallbackText.trim().lineSequence().firstOrNull()?.trim().orEmpty()
+        return when {
+            firstLine.isNotEmpty() -> firstLine.take(96)
+            !attachmentName.isNullOrBlank() -> attachmentName
+            else -> "Practice Session"
+        }
     }
 
     fun startNewSession(
@@ -739,6 +787,11 @@ class CognivaViewModel(
         course: String?,
         studentAttemptText: String? = null,
         isCheckMyWork: Boolean = false,
+        launchLabel: String? = null,
+        launchSubtitle: String? = null,
+        returnRoute: String? = null,
+        returnToOverlayOnFailure: CourseGenerationFlowState? = null,
+        onStarted: (() -> Unit)? = null,
         onCreated: (String) -> Unit
     ) {
         val attachment = _pendingAttachment.value
@@ -746,8 +799,22 @@ class CognivaViewModel(
             _statusMessage.value = "Please enter a problem statement or attach a photo / PDF first."
             return
         }
-        viewModelScope.launch {
-            _isProcessing.value = true
+        sessionLaunchJob?.cancel()
+        val token = ++sessionLaunchToken
+        returnOverlayOnPracticeCancel = returnToOverlayOnFailure
+        val resolvedTitle = resolveLaunchTitle(launchLabel, problemText, attachment?.displayName)
+        val resolvedSubtitle = launchSubtitle?.trim()?.takeIf { it.isNotEmpty() }
+            ?: course?.trim()?.takeIf { it.isNotEmpty() }
+        _pendingTutorSession.value = PendingTutorSessionState(
+            title = resolvedTitle,
+            subtitle = resolvedSubtitle,
+            returnRoute = returnRoute,
+            restoresOverlay = returnToOverlayOnFailure != null
+        )
+        _isProcessing.value = true
+        onStarted?.invoke()
+
+        sessionLaunchJob = viewModelScope.launch {
             try {
                 val session = repository.createSessionFromInput(
                     context = context.applicationContext,
@@ -760,16 +827,34 @@ class CognivaViewModel(
                     studentAttemptText = studentAttemptText,
                     isCheckMyWork = isCheckMyWork
                 )
+                if (token != sessionLaunchToken) return@launch
                 _pendingAttachment.value = null
                 _pendingPdfPreview.value = null
+                _activeStepChoices.value = null
+                returnOverlayOnPracticeCancel = null
                 _activeSessionId.value = session.id
+                awaitActiveSessionEmission(session.id)
+                if (token != sessionLaunchToken) return@launch
+                _pendingTutorSession.value = null
                 onCreated(session.id)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _statusMessage.value = "Could not start session: ${e.localizedMessage ?: "Unknown error"}"
+                if (token != sessionLaunchToken) return@launch
+                val message = "Could not start session: ${e.localizedMessage ?: "Unknown error"}"
+                _pendingTutorSession.value = _pendingTutorSession.value?.copy(errorMessage = message)
+                    ?: PendingTutorSessionState(
+                        title = resolvedTitle,
+                        subtitle = resolvedSubtitle,
+                        errorMessage = message,
+                        returnRoute = returnRoute,
+                        restoresOverlay = returnToOverlayOnFailure != null
+                    )
             } finally {
-                _isProcessing.value = false
+                if (token == sessionLaunchToken) {
+                    sessionLaunchJob = null
+                    _isProcessing.value = false
+                }
             }
         }
     }
@@ -780,17 +865,37 @@ class CognivaViewModel(
         increaseChallenge: Boolean,
         university: String?,
         faculty: String?,
+        launchLabel: String? = null,
+        launchSubtitle: String? = null,
+        returnRoute: String? = null,
+        onStarted: (() -> Unit)? = null,
         onCreated: (String) -> Unit
     ) {
-        viewModelScope.launch {
-            _isGeneratingSimilar.value = true
+        sessionLaunchJob?.cancel()
+        val token = ++sessionLaunchToken
+        returnOverlayOnPracticeCancel = null
+        val resolvedTitle = launchLabel?.trim()?.takeIf { it.isNotEmpty() }
+            ?: if (increaseChallenge) "Challenge Practice Problem" else "Similar Practice Problem"
+        val resolvedSubtitle = launchSubtitle?.trim()?.takeIf { it.isNotEmpty() }
+        _pendingTutorSession.value = PendingTutorSessionState(
+            title = resolvedTitle,
+            subtitle = resolvedSubtitle,
+            returnRoute = returnRoute,
+            restoresOverlay = false
+        )
+        _isGeneratingSimilar.value = true
+        onStarted?.invoke()
+
+        sessionLaunchJob = viewModelScope.launch {
             try {
                 val sim = repository.generateSimilarProblemForSession(
                     sessionId = sessionId,
                     increaseChallenge = increaseChallenge
                 )
+                if (token != sessionLaunchToken) return@launch
                 if (!sim.success || sim.problemText.isBlank()) {
-                    _statusMessage.value = sim.errorMessage ?: "Could not generate similar practice problem."
+                    val message = sim.errorMessage ?: "Could not generate similar practice problem."
+                    _pendingTutorSession.value = _pendingTutorSession.value?.copy(errorMessage = message)
                     return@launch
                 }
                 val session = repository.createSessionFromInput(
@@ -802,8 +907,12 @@ class CognivaViewModel(
                     faculty = faculty,
                     course = null
                 )
+                if (token != sessionLaunchToken) return@launch
                 _activeStepChoices.value = null
                 _activeSessionId.value = session.id
+                awaitActiveSessionEmission(session.id)
+                if (token != sessionLaunchToken) return@launch
+                _pendingTutorSession.value = null
                 if (sim.focusNote.isNotBlank()) {
                     _statusMessage.value = sim.focusNote
                 }
@@ -811,9 +920,14 @@ class CognivaViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _statusMessage.value = "Could not create similar problem: ${e.localizedMessage ?: "Unknown error"}"
+                if (token != sessionLaunchToken) return@launch
+                val message = "Could not create similar problem: ${e.localizedMessage ?: "Unknown error"}"
+                _pendingTutorSession.value = _pendingTutorSession.value?.copy(errorMessage = message)
             } finally {
-                _isGeneratingSimilar.value = false
+                if (token == sessionLaunchToken) {
+                    sessionLaunchJob = null
+                    _isGeneratingSimilar.value = false
+                }
             }
         }
     }
@@ -824,17 +938,39 @@ class CognivaViewModel(
         increaseChallenge: Boolean = false,
         university: String?,
         faculty: String?,
+        launchLabel: String? = null,
+        launchSubtitle: String? = null,
+        returnRoute: String? = null,
+        onStarted: (() -> Unit)? = null,
         onCreated: (String) -> Unit
     ) {
-        viewModelScope.launch {
-            _isGeneratingSimilar.value = true
+        sessionLaunchJob?.cancel()
+        val token = ++sessionLaunchToken
+        returnOverlayOnPracticeCancel = null
+        val resolvedTitle = launchLabel?.trim()?.takeIf { it.isNotEmpty() }
+            ?: kc.conceptName
+        val resolvedSubtitle = launchSubtitle?.trim()?.takeIf { it.isNotEmpty() }
+            ?: kc.course?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "Transfer Practice"
+        _pendingTutorSession.value = PendingTutorSessionState(
+            title = resolvedTitle,
+            subtitle = resolvedSubtitle,
+            returnRoute = returnRoute,
+            restoresOverlay = false
+        )
+        _isGeneratingSimilar.value = true
+        onStarted?.invoke()
+
+        sessionLaunchJob = viewModelScope.launch {
             try {
                 val sim = repository.generateSimilarProblemForConcept(
                     kc = kc,
                     increaseChallenge = increaseChallenge
                 )
+                if (token != sessionLaunchToken) return@launch
                 if (!sim.success || sim.problemText.isBlank()) {
-                    _statusMessage.value = sim.errorMessage ?: "Could not generate transfer practice problem."
+                    val message = sim.errorMessage ?: "Could not generate transfer practice problem."
+                    _pendingTutorSession.value = _pendingTutorSession.value?.copy(errorMessage = message)
                     return@launch
                 }
                 val session = repository.createSessionFromInput(
@@ -846,8 +982,12 @@ class CognivaViewModel(
                     faculty = faculty,
                     course = kc.course
                 )
+                if (token != sessionLaunchToken) return@launch
                 _activeStepChoices.value = null
                 _activeSessionId.value = session.id
+                awaitActiveSessionEmission(session.id)
+                if (token != sessionLaunchToken) return@launch
+                _pendingTutorSession.value = null
                 if (sim.focusNote.isNotBlank()) {
                     _statusMessage.value = sim.focusNote
                 }
@@ -855,10 +995,21 @@ class CognivaViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _statusMessage.value = "Could not generate transfer problem: ${e.localizedMessage ?: "Unknown error"}"
+                if (token != sessionLaunchToken) return@launch
+                val message = "Could not generate transfer problem: ${e.localizedMessage ?: "Unknown error"}"
+                _pendingTutorSession.value = _pendingTutorSession.value?.copy(errorMessage = message)
             } finally {
-                _isGeneratingSimilar.value = false
+                if (token == sessionLaunchToken) {
+                    sessionLaunchJob = null
+                    _isGeneratingSimilar.value = false
+                }
             }
+        }
+    }
+
+    private suspend fun awaitActiveSessionEmission(sessionId: String) {
+        withTimeoutOrNull(600L) {
+            activeSession.first { it?.id == sessionId }
         }
     }
 
