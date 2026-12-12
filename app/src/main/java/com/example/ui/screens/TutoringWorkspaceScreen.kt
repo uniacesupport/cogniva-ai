@@ -2,10 +2,17 @@ package com.example.ui.screens
 
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -97,11 +104,13 @@ import com.example.domain.model.DialogueRole
 import com.example.domain.model.Discipline
 import com.example.domain.model.SessionState
 import com.example.domain.model.VerificationStatus
+import com.example.ui.components.AcademicMotion
 import com.example.ui.components.MathFormattedText
 import com.example.ui.components.MathSymbolBar
 import com.example.ui.components.RoadmapStepItem
 import com.example.ui.components.SessionStateRibbon
 import com.example.ui.components.Stage6VerificationCard
+import com.example.ui.components.StaggeredCardEntrance
 import com.example.ui.components.VerificationBadge
 import com.example.ui.theme.NightScholarBg
 import com.example.ui.theme.ScholarCobalt
@@ -522,30 +531,56 @@ fun TutoringWorkspaceScreen(
                                         step.stepIndex == session.currentStepIndex &&
                                         state != SessionState.SESSION_COMPLETED &&
                                         state != SessionState.INDEPENDENT_CHECK
-                                    val segmentColor = when {
-                                        step.completed -> StatusVerifiedGreen
-                                        isCurrent -> accentBlue
-                                        else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
-                                    }
+                                    val segmentColor by animateColorAsState(
+                                        targetValue = when {
+                                            step.completed -> StatusVerifiedGreen
+                                            isCurrent -> accentBlue
+                                            else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                                        },
+                                        animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+                                        label = "progress_segment_color_${step.stepIndex}"
+                                    )
+                                    val segmentWeight by animateFloatAsState(
+                                        targetValue = if (isCurrent) 1.6f else 1f,
+                                        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+                                        label = "progress_segment_weight_${step.stepIndex}"
+                                    )
                                     Box(
                                         modifier = Modifier
-                                            .weight(if (isCurrent) 1.6f else 1f)
+                                            .weight(segmentWeight.coerceAtLeast(0.1f))
                                             .height(4.dp)
                                             .clip(CircleShape)
                                             .background(segmentColor)
                                     )
                                 }
                             }
-                            Text(
-                                text = stepStatusLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            AnimatedContent(
+                                targetState = stepStatusLabel,
+                                transitionSpec = { AcademicMotion.stepStatusContentTransform() },
+                                label = "step_status_label"
+                            ) { label ->
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
 
-                    if (state == SessionState.CLARIFICATION_REQUESTED ||
-                        state == SessionState.SESSION_COMPLETED
+                    AnimatedVisibility(
+                        visible = state == SessionState.CLARIFICATION_REQUESTED ||
+                            state == SessionState.SESSION_COMPLETED,
+                        enter = fadeIn(tween(durationMillis = 220)) +
+                            expandVertically(
+                                expandFrom = Alignment.Top,
+                                animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing)
+                            ),
+                        exit = fadeOut(tween(durationMillis = 150)) +
+                            shrinkVertically(
+                                shrinkTowards = Alignment.Top,
+                                animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)
+                            )
                     ) {
                         Box(modifier = Modifier.padding(horizontal = 20.dp)) {
                             SessionStateRibbon(
@@ -561,105 +596,119 @@ fun TutoringWorkspaceScreen(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
 
-            if (state == SessionState.INPUT_VALIDATION) {
-                ProblemConfirmationPane(
-                    session = session,
-                    onConfirm = { text, disc -> onConfirmProblem(session.id, text, disc) },
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                )
-            } else {
-                LazyColumn(
-                    state = listState,
-                    contentPadding = PaddingValues(bottom = 16.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                ) {
-                    itemsIndexed(errorNotices, key = { _, turn -> "notice_${turn.id}" }) { _, notice ->
-                        Surface(
-                            color = StatusUnavailableContainer.copy(alpha = 0.6f),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 8.dp),
-                            shape = MaterialTheme.shapes.medium,
-                            border = BorderStroke(1.dp, StatusUnavailableCrimson.copy(alpha = 0.3f))
-                        ) {
-                            Text(
-                                text = notice.content,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = StatusUnavailableCrimson,
-                                modifier = Modifier.padding(12.dp)
-                            )
-                        }
-                    }
-
-                    itemsIndexed(steps, key = { _, step -> step.id }) { index, step ->
-                        val isCompleted = step.completed
-                        val isActive = !isCompleted &&
-                            step.stepIndex == session.currentStepIndex &&
-                            state != SessionState.SESSION_COMPLETED &&
-                            state != SessionState.INDEPENDENT_CHECK
-                        val isExpanded = expandedCompletedSteps[step.stepIndex]
-                            ?: revealedStepIndices.contains(step.stepIndex)
-
-                        RoadmapStepItem(
-                            step = step,
-                            isActive = isActive,
-                            isCompleted = isCompleted,
-                            isExpanded = isExpanded,
-                            onToggleExpand = {
-                                val nextExpanded = !isExpanded
-                                expandedCompletedSteps[step.stepIndex] = nextExpanded
-                                if (!nextExpanded && pendingCompletedStepFocus == step.stepIndex) {
-                                    pendingCompletedStepFocus = null
-                                }
-                            },
-                            turnsForStep = stepTurnsMap[step.stepIndex].orEmpty(),
-                            stepChoices = stepChoices,
-                            isProcessing = isProcessing,
-                            isGeneratingChoices = isGeneratingChoices,
-                            onSelectChoice = { label ->
-                                pendingRevealStepIndex = null
-                                pendingCompletedStepFocus = null
-                                onSelectChoice(session.id, label)
-                            },
-                            onDismissChoices = onDismissChoices,
-                            onRetryAttempt = { text ->
-                                pendingRevealStepIndex = null
-                                pendingCompletedStepFocus = null
-                                onRetryResponse(session.id, text)
-                            },
-                            onRetryPlan = {
-                                pendingRevealStepIndex = null
-                                pendingCompletedStepFocus = null
-                                onRetryPlan(session.id)
+            AnimatedContent(
+                targetState = state == SessionState.INPUT_VALIDATION,
+                transitionSpec = { AcademicMotion.stepDecompositionTransform() },
+                label = "confirmation_to_decomposition",
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) { isValidating ->
+                if (isValidating) {
+                    ProblemConfirmationPane(
+                        session = session,
+                        onConfirm = { text, disc -> onConfirmProblem(session.id, text, disc) },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                    LazyColumn(
+                        state = listState,
+                        contentPadding = PaddingValues(bottom = 16.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    ) {
+                        itemsIndexed(errorNotices, key = { _, turn -> "notice_${turn.id}" }) { _, notice ->
+                            Surface(
+                                color = StatusUnavailableContainer.copy(alpha = 0.6f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                                    .animateItem(),
+                                shape = MaterialTheme.shapes.medium,
+                                border = BorderStroke(1.dp, StatusUnavailableCrimson.copy(alpha = 0.3f))
+                            ) {
+                                Text(
+                                    text = notice.content,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = StatusUnavailableCrimson,
+                                    modifier = Modifier.padding(12.dp)
+                                )
                             }
-                        )
-
-                        if (index < steps.lastIndex || showStage6Card) {
-                            HorizontalDivider(
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-                            )
                         }
-                    }
 
-                    if (showStage6Card) {
-                        item(key = "stage_6_card") {
-                            Stage6VerificationCard(
-                                turns = stage6Turns,
-                                isCompleted = state == SessionState.SESSION_COMPLETED,
-                                isProcessing = isProcessing && state == SessionState.INDEPENDENT_CHECK,
-                                onRetryAttempt = { text ->
-                                    pendingRevealStepIndex = null
-                                    pendingCompletedStepFocus = null
-                                    onRetryResponse(session.id, text)
+                        itemsIndexed(steps, key = { _, step -> step.id }) { index, step ->
+                            val isCompleted = step.completed
+                            val isActive = !isCompleted &&
+                                step.stepIndex == session.currentStepIndex &&
+                                state != SessionState.SESSION_COMPLETED &&
+                                state != SessionState.INDEPENDENT_CHECK
+                            val isExpanded = expandedCompletedSteps[step.stepIndex]
+                                ?: revealedStepIndices.contains(step.stepIndex)
+
+                            Column(modifier = Modifier.animateItem()) {
+                                StaggeredCardEntrance(index = index) {
+                                    RoadmapStepItem(
+                                        step = step,
+                                        isActive = isActive,
+                                        isCompleted = isCompleted,
+                                        isExpanded = isExpanded,
+                                        onToggleExpand = {
+                                            val nextExpanded = !isExpanded
+                                            expandedCompletedSteps[step.stepIndex] = nextExpanded
+                                            if (!nextExpanded && pendingCompletedStepFocus == step.stepIndex) {
+                                                pendingCompletedStepFocus = null
+                                            }
+                                        },
+                                        turnsForStep = stepTurnsMap[step.stepIndex].orEmpty(),
+                                        stepChoices = stepChoices,
+                                        isProcessing = isProcessing,
+                                        isGeneratingChoices = isGeneratingChoices,
+                                        onSelectChoice = { label ->
+                                            pendingRevealStepIndex = null
+                                            pendingCompletedStepFocus = null
+                                            onSelectChoice(session.id, label)
+                                        },
+                                        onDismissChoices = onDismissChoices,
+                                        onRetryAttempt = { text ->
+                                            pendingRevealStepIndex = null
+                                            pendingCompletedStepFocus = null
+                                            onRetryResponse(session.id, text)
+                                        },
+                                        onRetryPlan = {
+                                            pendingRevealStepIndex = null
+                                            pendingCompletedStepFocus = null
+                                            onRetryPlan(session.id)
+                                        }
+                                    )
                                 }
-                            )
+
+                                if (index < steps.lastIndex || showStage6Card) {
+                                    HorizontalDivider(
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (showStage6Card) {
+                            item(key = "stage_6_card") {
+                                Box(modifier = Modifier.animateItem()) {
+                                    Stage6VerificationCard(
+                                        turns = stage6Turns,
+                                        isCompleted = state == SessionState.SESSION_COMPLETED,
+                                        isProcessing = isProcessing && state == SessionState.INDEPENDENT_CHECK,
+                                        onRetryAttempt = { text ->
+                                            pendingRevealStepIndex = null
+                                            pendingCompletedStepFocus = null
+                                            onRetryResponse(session.id, text)
+                                        }
+                                    )
+                                }
+                            }
                         }
                     }
-                }
 
                 // Bottom Action Pills + Sleek Pill Input Bar
                 if (state != SessionState.SESSION_COMPLETED) {
@@ -1013,6 +1062,8 @@ fun TutoringWorkspaceScreen(
                             }
                         }
                     }
+                }
+                }
                 }
             }
         }

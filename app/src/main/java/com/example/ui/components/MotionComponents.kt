@@ -105,6 +105,46 @@ object AcademicMotion {
                 )
         )
     }
+
+    val CompletionPopSpring = spring<Float>(
+        dampingRatio = 0.68f,
+        stiffness = Spring.StiffnessMedium
+    )
+
+    fun stepDecompositionTransform(): ContentTransform =
+        (fadeIn(tween(durationMillis = 260, easing = FastOutSlowInEasing)) +
+            slideInVertically(
+                animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+                initialOffsetY = { fullHeight -> (fullHeight * 0.04f).toInt().coerceAtMost(44) }
+            )).togetherWith(
+            fadeOut(tween(durationMillis = 160, easing = FastOutSlowInEasing)) +
+                slideOutVertically(
+                    animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                    targetOffsetY = { fullHeight -> -(fullHeight * 0.025f).toInt().coerceAtMost(24) }
+                )
+        )
+
+    fun stepStatusContentTransform(): ContentTransform =
+        (fadeIn(tween(durationMillis = 200, easing = FastOutSlowInEasing)) +
+            slideInVertically(
+                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                initialOffsetY = { height -> height / 2 }
+            )).togetherWith(
+            fadeOut(tween(durationMillis = 140, easing = FastOutSlowInEasing)) +
+                slideOutVertically(
+                    animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
+                    targetOffsetY = { height -> -height / 2 }
+                )
+        )
+
+    fun stepPhaseContentTransform(): ContentTransform =
+        (fadeIn(tween(durationMillis = 260, easing = FastOutSlowInEasing)) +
+            slideInVertically(
+                animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+                initialOffsetY = { height -> (height * 0.06f).toInt().coerceAtMost(28) }
+            )).togetherWith(
+            fadeOut(tween(durationMillis = 160, easing = FastOutSlowInEasing))
+        )
 }
 
 @Immutable
