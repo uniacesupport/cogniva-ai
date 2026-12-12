@@ -134,6 +134,7 @@ fun TutoringWorkspaceScreen(
     isGeneratingChoices: Boolean,
     isGeneratingSimilar: Boolean = false,
     pendingLaunch: PendingTutorSessionState? = null,
+    sourceBadgeLabel: String? = null,
     onCancelPendingLaunch: () -> Unit = {},
     onConfirmProblem: (sessionId: String, text: String, discipline: Discipline) -> Unit,
     onSubmitResponse: (sessionId: String, text: String) -> Unit,
@@ -294,11 +295,10 @@ fun TutoringWorkspaceScreen(
             val newlyCompleted = currentCompleted - knownCompletedSteps
             if (newlyCompleted.isNotEmpty()) {
                 newlyCompleted.forEach { idx ->
+                    // Keep completed steps open in the continuous feed so the full reasoning trail stays readable.
                     expandedCompletedSteps[idx] = true
                 }
-                if (state != SessionState.INDEPENDENT_CHECK && state != SessionState.SESSION_COMPLETED) {
-                    pendingCompletedStepFocus = newlyCompleted.max()
-                }
+                pendingCompletedStepFocus = null
             }
             knownCompletedSteps = currentCompleted
         }
@@ -468,15 +468,22 @@ fun TutoringWorkspaceScreen(
                         } ?: VerificationStatus.UNAVAILABLE
                         if (headerAiStatus == VerificationStatus.FAILED || headerAiStatus == VerificationStatus.UNAVAILABLE) {
                             VerificationBadge(status = headerAiStatus)
-                        } else if (!session.activeKnowledgeComponentId.isNullOrBlank()) {
+                        } else if (!sourceBadgeLabel.isNullOrBlank()) {
+                            val badgeColor = if (
+                                sourceBadgeLabel.startsWith("Course", ignoreCase = true)
+                            ) {
+                                accentBlue
+                            } else {
+                                StatusVerifiedGreen
+                            }
                             Surface(
-                                color = StatusVerifiedGreen.copy(alpha = 0.12f),
+                                color = badgeColor.copy(alpha = 0.12f),
                                 shape = RoundedCornerShape(8.dp)
                             ) {
                                 Text(
-                                    text = "From Notes",
+                                    text = sourceBadgeLabel,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = StatusVerifiedGreen,
+                                    color = badgeColor,
                                     fontWeight = FontWeight.SemiBold,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
@@ -663,8 +670,7 @@ fun TutoringWorkspaceScreen(
                                 step.stepIndex == session.currentStepIndex &&
                                 state != SessionState.SESSION_COMPLETED &&
                                 state != SessionState.INDEPENDENT_CHECK
-                            val isExpanded = expandedCompletedSteps[step.stepIndex]
-                                ?: revealedStepIndices.contains(step.stepIndex)
+                            val isExpanded = expandedCompletedSteps[step.stepIndex] ?: true
 
                             Column(modifier = Modifier.animateItem()) {
                                 StaggeredCardEntrance(index = index) {

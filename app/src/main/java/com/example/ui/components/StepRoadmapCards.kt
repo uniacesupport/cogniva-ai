@@ -589,14 +589,16 @@ fun StepDialogueList(
 
                     if (role == DialogueRole.STUDENT) {
                         Column(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 48.dp),
                             horizontalAlignment = Alignment.End
                         ) {
                             Surface(
                                 color = MaterialTheme.colorScheme.primaryContainer,
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
-                                    .widthIn(max = 520.dp)
+                                    .widthIn(max = 460.dp)
                                     .animateContentSize(animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing))
                             ) {
                                 MathFormattedText(

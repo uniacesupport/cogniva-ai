@@ -24,6 +24,7 @@ import com.example.domain.ai.SynthesizedKnowledgeResult
 import com.example.domain.ai.CognivaCourse
 import com.example.domain.ai.CourseCurriculumSkill
 import com.example.domain.ai.CourseCurriculumUnit
+import com.example.domain.engine.TutoringFlowSupport
 import com.example.domain.model.AdaptiveRecommendation
 import com.example.domain.model.AttachmentInfo
 import com.example.domain.model.ConceptMasterySummary
@@ -1026,12 +1027,13 @@ class CognivaRepository(
                 )
                 dao.updateSession(updated)
                 syncSessionRemote(updated)
+                val cleanFeedback = TutoringFlowSupport.stripTrailingQuestionWhenAdvancing(eval.feedbackText)
                 insertAndSyncDialogueTurn(
                     DialogueTurnEntity(
                         sessionId = sessionId,
                         role = DialogueRole.TUTOR.name,
                         messageType = DialogueMessageType.EVALUATION_FEEDBACK.name,
-                        content = eval.feedbackText,
+                        content = cleanFeedback,
                         classification = eval.classification.name,
                         stepIndex = currentStep.stepIndex,
                         knowledgeComponentId = currentStep.knowledgeComponentId,
@@ -1041,13 +1043,14 @@ class CognivaRepository(
                 )
             } else {
                 // Record the final step's own evaluation inside that step card
-                if (eval.feedbackText.isNotBlank()) {
+                val cleanFeedback = TutoringFlowSupport.stripTrailingQuestionWhenAdvancing(eval.feedbackText)
+                if (cleanFeedback.isNotBlank()) {
                     insertAndSyncDialogueTurn(
                         DialogueTurnEntity(
                             sessionId = sessionId,
                             role = DialogueRole.TUTOR.name,
                             messageType = DialogueMessageType.EVALUATION_FEEDBACK.name,
-                            content = eval.feedbackText,
+                            content = cleanFeedback,
                             classification = eval.classification.name,
                             stepIndex = currentStep.stepIndex,
                             knowledgeComponentId = currentStep.knowledgeComponentId,

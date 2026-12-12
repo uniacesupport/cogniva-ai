@@ -10,6 +10,7 @@ import android.util.Log
 import com.example.data.local.entity.KnowledgeComponentEntity
 import com.example.data.local.entity.ProblemStepEntity
 import com.example.domain.engine.DocumentAttachmentProcessor
+import com.example.domain.engine.TutoringFlowSupport
 import com.example.domain.model.AttachmentInfo
 import com.example.domain.model.Discipline
 import com.example.domain.model.ResponseClassification
@@ -264,7 +265,7 @@ class FirebaseAiGateway : CognivaAiGateway {
                 listOf("CORRECT", "PARTIALLY_CORRECT", "INCORRECT", "UNCLEAR", "NO_MEANINGFUL_ATTEMPT"),
                 description = "Classification of student reasoning"
             ),
-            "feedbackText" to Schema.string(description = "Compassionate, rigorous Socratic response diagnosing any misconception without spoiling the full solution"),
+            "feedbackText" to Schema.string(description = "Compassionate, rigorous Socratic response diagnosing any misconception without spoiling the full solution. When shouldAdvanceStep is true, write ONLY 1-2 affirming sentences with NO question and NO preview of the next step."),
             "diagnosedMisconception" to Schema.string(description = "Specific misconception name if incorrect, or empty string if none", nullable = true),
             "shouldAdvanceStep" to Schema.boolean(description = "True only when student genuinely engaged and demonstrated sound reasoning for the current step")
         ),
@@ -1288,7 +1289,7 @@ class FirebaseAiGateway : CognivaAiGateway {
                 - Never shame or overwhelm the student.
                 - Only set shouldAdvanceStep = true if the student demonstrated genuine understanding of this step.
                 - If shouldAdvanceStep is false, feedbackText MUST include ONE natural, targeted Socratic follow-up question tailored to the student's message and this specific problem (since nothing else will append a question after your text).
-                - If shouldAdvanceStep is true, affirm specifically what the student reasoned well and keep feedback concise without adding another question (the next step prompt will immediately follow).
+                - If shouldAdvanceStep is true, affirm specifically what the student reasoned well in 1-2 concise sentences. Do NOT include any question mark, follow-up question, or transition phrase into the next step (e.g. never write "Now, ..." or "Next, ..."), because the app immediately displays the next step's own card and question.
                 - Use standard LaTeX ($...$ inline, $$...$$ for complex equations/fractions/vectors) cleanly when writing formulas.
                 """.trimIndent()
             )
@@ -1302,9 +1303,14 @@ class FirebaseAiGateway : CognivaAiGateway {
             val clsName = json.optString("classification", "UNCLEAR")
             val classification = ResponseClassification.entries.firstOrNull { it.name == clsName }
                 ?: ResponseClassification.UNCLEAR
-            val feedback = json.getString("feedbackText")
+            val rawFeedback = json.getString("feedbackText")
             val misconception = json.optString("diagnosedMisconception", "").takeIf { it.isNotBlank() && it != "null" }
             val advance = json.optBoolean("shouldAdvanceStep", false)
+            val feedback = if (advance) {
+                TutoringFlowSupport.stripTrailingQuestionWhenAdvancing(rawFeedback)
+            } else {
+                rawFeedback
+            }
 
             ReasoningEvaluation(
                 classification = classification,

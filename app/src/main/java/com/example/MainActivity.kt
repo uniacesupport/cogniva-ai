@@ -62,6 +62,7 @@ import androidx.navigation.compose.rememberNavController
 import com.example.data.preferences.AppPreferences
 import com.example.data.preferences.AppThemeMode
 import com.example.domain.ai.DrillType
+import com.example.domain.engine.TutoringFlowSupport
 import com.example.domain.model.Discipline
 import com.example.domain.model.SessionState
 import com.example.domain.model.OnboardingStartAction
@@ -465,6 +466,19 @@ fun CognivaAppRoot(
                         }
 
                         composable(CognivaRoutes.TUTOR) {
+                            val activeSessionSourceLabel = remember(
+                                activeSession?.activeKnowledgeComponentId,
+                                activeSession?.course,
+                                knowledgeComponents
+                            ) {
+                                val matchedKc = activeSession?.activeKnowledgeComponentId?.let { kcId ->
+                                    knowledgeComponents.firstOrNull { it.id == kcId }
+                                }
+                                TutoringFlowSupport.resolveSourceBadgeLabel(
+                                    course = activeSession?.course,
+                                    knowledgeComponent = matchedKc
+                                )
+                            }
                             TutoringWorkspaceScreen(
                                 session = activeSession,
                                 steps = activeSteps,
@@ -474,6 +488,7 @@ fun CognivaAppRoot(
                                 isGeneratingChoices = isGeneratingChoices,
                                 isGeneratingSimilar = isGeneratingSimilar,
                                 pendingLaunch = pendingTutorSession,
+                                sourceBadgeLabel = activeSessionSourceLabel,
                                 onCancelPendingLaunch = {
                                     val previous = viewModel.dismissPendingTutorSession(restoreOverlay = true)
                                     val returnRoute = previous?.returnRoute
