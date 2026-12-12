@@ -915,6 +915,7 @@ class CognivaRepository(
         isRetry: Boolean = false
     ) {
         val session = dao.getSessionById(sessionId) ?: return
+        if (session.sessionState == SessionState.SESSION_COMPLETED.name) return
         val trimmed = responseText.trim()
         if (trimmed.isEmpty()) return
         dao.deleteFailedDialogueTurnsForSession(sessionId)

@@ -543,7 +543,18 @@ fun CognivaAppRoot(
                                     )
                                 },
                                 onNavigateToStudy = { navigateToTab(CognivaRoutes.STUDY) },
-                                onNavigateToProgress = { navigateToTab(CognivaRoutes.PROGRESS) }
+                                onNavigateToProgress = { navigateToTab(CognivaRoutes.PROGRESS) },
+                                sessions = sessions,
+                                onCloseSession = { viewModel.closeActiveSession() },
+                                onOpenSession = { sessionId -> viewModel.openSession(sessionId) },
+                                onNewProblem = {
+                                    viewModel.closeActiveSession()
+                                    navigateToTab(CognivaRoutes.STUDY)
+                                },
+                                onViewMastery = {
+                                    viewModel.closeActiveSession()
+                                    navigateToTab(CognivaRoutes.PROGRESS)
+                                }
                             )
                         }
 

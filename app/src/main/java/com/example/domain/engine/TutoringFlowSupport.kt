@@ -1,6 +1,18 @@
 package com.example.domain.engine
 
 import com.example.data.local.entity.KnowledgeComponentEntity
+import com.example.data.local.entity.TutoringSessionEntity
+import com.example.domain.model.SessionState
+
+enum class TutorSessionLifecycleStatus {
+    IN_PROGRESS,
+    COMPLETED
+}
+
+data class TutorHubSections(
+    val inProgress: List<TutoringSessionEntity>,
+    val recentlyCompleted: List<TutoringSessionEntity>
+)
 
 object TutoringFlowSupport {
 
@@ -69,6 +81,68 @@ object TutoringFlowSupport {
                 sourceRef.contains("Note", ignoreCase = true) -> "From Notes"
             else -> "Saved Concept"
         }
+    }
+
+    /**
+     * Explicit session lifecycle state derived from persisted sessionState so navigation
+     * state remains strictly decoupled from saved learning history.
+     */
+    fun classifySessionLifecycle(sessionState: String): TutorSessionLifecycleStatus {
+        return if (sessionState == SessionState.SESSION_COMPLETED.name) {
+            TutorSessionLifecycleStatus.COMPLETED
+        } else {
+            TutorSessionLifecycleStatus.IN_PROGRESS
+        }
+    }
+
+    /**
+     * Splits persisted sessions into multiple resumable in-progress sessions and
+     * read-only recently completed sessions, both ordered newest-first.
+     */
+    fun partitionTutorHubSessions(sessions: List<TutoringSessionEntity>): TutorHubSections {
+        val sorted = sessions.sortedByDescending { it.updatedAt }
+        val inProgress = mutableListOf<TutoringSessionEntity>()
+        val completed = mutableListOf<TutoringSessionEntity>()
+        for (session in sorted) {
+            if (classifySessionLifecycle(session.sessionState) == TutorSessionLifecycleStatus.COMPLETED) {
+                completed.add(session)
+            } else {
+                inProgress.add(session)
+            }
+        }
+        return TutorHubSections(
+            inProgress = inProgress,
+            recentlyCompleted = completed
+        )
+    }
+
+    fun buildSessionProgressLabel(session: TutoringSessionEntity): String {
+        val status = classifySessionLifecycle(session.sessionState)
+        if (status == TutorSessionLifecycleStatus.COMPLETED) {
+            return if (session.totalSteps > 0) {
+                "${session.totalSteps}/${session.totalSteps} steps completed"
+            } else {
+                "Completed"
+            }
+        }
+
+        val stageText = when (session.sessionState) {
+            SessionState.INPUT_VALIDATION.name -> "Needs confirmation"
+            SessionState.INDEPENDENT_CHECK.name -> "Final Verification"
+            else -> if (session.totalSteps > 0) {
+                "Step ${(session.currentStepIndex + 1).coerceIn(1, session.totalSteps)} of ${session.totalSteps}"
+            } else {
+                "In Progress"
+            }
+        }
+
+        val detail = session.topic.trim().takeIf {
+            it.isNotEmpty() &&
+                !it.equals(session.discipline, ignoreCase = true) &&
+                !it.equals(session.title, ignoreCase = true) &&
+                !it.equals("General", ignoreCase = true)
+        }
+        return if (detail != null) "$stageText · $detail" else stageText
     }
 
     private fun endsWithQuestionOutsideMath(text: String): Boolean {

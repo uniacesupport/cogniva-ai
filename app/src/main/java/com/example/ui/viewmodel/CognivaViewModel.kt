@@ -747,6 +747,16 @@ class CognivaViewModel(
         _activeSessionId.value = sessionId
     }
 
+    /**
+     * Exits the currently displayed tutoring session back to the Tutor hub without
+     * deleting, resetting, or modifying any persisted session state or history.
+     */
+    fun closeActiveSession() {
+        dismissPendingTutorSession(restoreOverlay = false)
+        _activeStepChoices.value = null
+        _activeSessionId.value = null
+    }
+
     fun dismissPendingTutorSession(restoreOverlay: Boolean = true): PendingTutorSessionState? {
         val previous = _pendingTutorSession.value
         val savedOverlay = returnOverlayOnPracticeCancel

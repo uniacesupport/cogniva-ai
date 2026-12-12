@@ -149,6 +149,11 @@ fun TutoringWorkspaceScreen(
     onTrySimilarProblem: (sessionId: String, increaseChallenge: Boolean) -> Unit = { _, _ -> },
     onNavigateToStudy: () -> Unit,
     onNavigateToProgress: () -> Unit,
+    sessions: List<TutoringSessionEntity> = emptyList(),
+    onCloseSession: () -> Unit = onNavigateToStudy,
+    onOpenSession: (sessionId: String) -> Unit = {},
+    onNewProblem: () -> Unit = onNavigateToStudy,
+    onViewMastery: () -> Unit = onNavigateToProgress,
     modifier: Modifier = Modifier
 ) {
     val activeLaunchState = pendingLaunch
@@ -165,53 +170,18 @@ fun TutoringWorkspaceScreen(
     }
 
     if (session == null) {
-        Box(
+        TutorHubView(
+            sessions = sessions,
+            onStartNewProblem = onNavigateToStudy,
+            onResumeSession = onOpenSession,
+            onReviewSession = onOpenSession,
             modifier = modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .padding(24.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Card(
-                modifier = Modifier.widthIn(max = 520.dp),
-                shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-            ) {
-                Column(
-                    modifier = Modifier.padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Psychology,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(44.dp)
-                    )
-                    Text(
-                        text = "No Active Tutoring Session",
-                        style = MaterialTheme.typography.headlineSmall
-                    )
-                    Text(
-                        text = "Submit a problem in the Study tab or resume a previous session to begin step-by-step Socratic reasoning.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Button(
-                        onClick = onNavigateToStudy,
-                        modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                    ) {
-                        Text("Go to Study Input")
-                    }
-                }
-            }
-        }
+        )
         return
     }
 
     BackHandler(enabled = true) {
-        onNavigateToStudy()
+        onCloseSession()
     }
 
     val state = SessionState.entries.firstOrNull { it.name == session.sessionState }
@@ -433,7 +403,7 @@ fun TutoringWorkspaceScreen(
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         IconButton(
-                            onClick = onNavigateToStudy,
+                            onClick = onCloseSession,
                             modifier = Modifier
                                 .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                 .testTag("close_tutor_button")
@@ -1050,7 +1020,7 @@ fun TutoringWorkspaceScreen(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     OutlinedButton(
-                                        onClick = onNavigateToProgress,
+                                        onClick = onViewMastery,
                                         enabled = !isGeneratingSimilar,
                                         shape = RoundedCornerShape(14.dp),
                                         modifier = Modifier
@@ -1067,7 +1037,7 @@ fun TutoringWorkspaceScreen(
                                         Text("View Mastery", maxLines = 1)
                                     }
                                     OutlinedButton(
-                                        onClick = onNavigateToStudy,
+                                        onClick = onNewProblem,
                                         enabled = !isGeneratingSimilar,
                                         shape = RoundedCornerShape(14.dp),
                                         modifier = Modifier
