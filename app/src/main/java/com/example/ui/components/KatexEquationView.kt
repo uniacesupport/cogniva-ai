@@ -122,19 +122,20 @@ fun KatexEquationView(
         resolveEquationFontSizeSp(style.fontSize)
     }) * density.fontScale
 
-    val cacheKey = remember(latex, resolvedFontSizeSp, compact) {
-        "${latex.hashCode()}_${resolvedFontSizeSp.toInt()}_${if (compact) "c" else "d"}"
+    val sanitizedLatex = remember(latex) { sanitizeKatexLatex(latex) }
+    val cacheKey = remember(sanitizedLatex, resolvedFontSizeSp, compact) {
+        "${sanitizedLatex.hashCode()}_${resolvedFontSizeSp.toInt()}_${if (compact) "c" else "d"}"
     }
 
     var measuredHeightDp by remember(cacheKey) {
         mutableFloatStateOf(KatexRuntimeCache.heightDpCache.get(cacheKey) ?: if (compact) 30f else 48f)
     }
-    var katexError by remember(latex) { mutableStateOf<String?>(null) }
+    var katexError by remember(sanitizedLatex) { mutableStateOf<String?>(null) }
 
     val assetException = assetCheck.exceptionOrNull()
     if (assetException != null) {
         KatexErrorNotice(
-            rawLatex = latex,
+            rawLatex = sanitizedLatex,
             errorMessage = "KaTeX runtime asset check failed: ${assetException.localizedMessage ?: "missing assets"}",
             modifier = modifier
         )
@@ -143,7 +144,7 @@ fun KatexEquationView(
 
     if (katexError != null) {
         KatexErrorNotice(
-            rawLatex = latex,
+            rawLatex = sanitizedLatex,
             errorMessage = "LaTeX parse error: $katexError",
             modifier = modifier
         )
@@ -151,7 +152,7 @@ fun KatexEquationView(
     }
 
     val cssRgba = remember(resolvedColor) { colorToCssRgba(resolvedColor) }
-    val quotedLatex = remember(latex) { JSONObject.quote(latex) }
+    val quotedLatex = remember(sanitizedLatex) { JSONObject.quote(sanitizedLatex) }
     val htmlDocument = remember(quotedLatex, cssRgba, resolvedFontSizeSp, compact, alignStart) {
         buildKatexHtml(
             quotedLatex = quotedLatex,
@@ -291,6 +292,122 @@ private fun KatexErrorNotice(
             )
         }
     }
+}
+
+private val TEXT_MODE_MATH_COMMANDS = listOf(
+    "\\rightleftharpoons" to "⇌",
+    "\\longrightarrow" to "→",
+    "\\Longrightarrow" to "⟹",
+    "\\rightarrow" to "→",
+    "\\Rightarrow" to "⟹",
+    "\\approx" to "≈",
+    "\\degree" to "°",
+    "\\Omega" to "Ω",
+    "\\omega" to "ω",
+    "\\Delta" to "Δ",
+    "\\delta" to "δ",
+    "\\Theta" to "Θ",
+    "\\theta" to "θ",
+    "\\Sigma" to "Σ",
+    "\\sigma" to "σ",
+    "\\Lambda" to "Λ",
+    "\\lambda" to "λ",
+    "\\alpha" to "α",
+    "\\beta" to "β",
+    "\\gamma" to "γ",
+    "\\Gamma" to "Γ",
+    "\\varepsilon" to "ε",
+    "\\epsilon" to "ε",
+    "\\varphi" to "φ",
+    "\\phi" to "φ",
+    "\\Phi" to "Φ",
+    "\\tau" to "τ",
+    "\\rho" to "ρ",
+    "\\eta" to "η",
+    "\\nu" to "ν",
+    "\\mu" to "μ",
+    "\\pi" to "π",
+    "\\Pi" to "Π",
+    "\\psi" to "ψ",
+    "\\Psi" to "Ψ",
+    "\\kappa" to "κ",
+    "\\times" to "×",
+    "\\cdot" to "·",
+    "\\div" to "÷",
+    "\\pm" to "±",
+    "\\mp" to "∓",
+    "\\leq" to "≤",
+    "\\le" to "≤",
+    "\\geq" to "≥",
+    "\\ge" to "≥",
+    "\\neq" to "≠",
+    "\\ne" to "≠",
+    "\\equiv" to "≡",
+    "\\infty" to "∞",
+    "\\circ" to "°",
+    "\\to" to "→"
+)
+
+private val TEXT_MODE_COMMANDS = setOf("\\text", "\\textrm", "\\textsf", "\\textbf", "\\textit", "\\mbox")
+
+/**
+ * Normalizes math-mode control sequences trapped inside KaTeX text-mode commands
+ * (e.g., `\text{ \Omega}` -> `\text{ Ω}`) so KaTeX renders crisp upright symbols
+ * instead of failing with `Undefined control sequence`.
+ */
+internal fun sanitizeKatexLatex(rawLatex: String): String {
+    if (!rawLatex.contains('\\')) return rawLatex
+    val out = StringBuilder(rawLatex.length)
+    var i = 0
+    val len = rawLatex.length
+    while (i < len) {
+        val matchedCmd = if (rawLatex[i] == '\\') {
+            TEXT_MODE_COMMANDS.firstOrNull { cmd ->
+                rawLatex.startsWith(cmd, i) &&
+                    rawLatex.getOrNull(i + cmd.length)?.let { !it.isLetter() } != false
+            }
+        } else {
+            null
+        }
+        if (matchedCmd != null) {
+            var cursor = i + matchedCmd.length
+            while (cursor < len && rawLatex[cursor] == ' ') cursor++
+            if (cursor < len && rawLatex[cursor] == '{') {
+                val close = findKatexMatchingBrace(rawLatex, cursor)
+                if (close > cursor) {
+                    val inner = rawLatex.substring(cursor + 1, close)
+                    var sanitizedInner = inner
+                    for ((cmd, sym) in TEXT_MODE_MATH_COMMANDS) {
+                        sanitizedInner = Regex("""${Regex.escape(cmd)}(?![A-Za-z])""").replace(sanitizedInner, sym)
+                    }
+                    // Also handle \mathrm{\Omega} nested or plain \text{ }^\circ -> safe
+                    out.append(matchedCmd).append('{').append(sanitizedInner).append('}')
+                    i = close + 1
+                    continue
+                }
+            }
+        }
+        out.append(rawLatex[i])
+        i++
+    }
+    return out.toString()
+}
+
+private fun findKatexMatchingBrace(text: String, openIndex: Int): Int {
+    var depth = 0
+    var i = openIndex
+    while (i < text.length) {
+        when (text[i]) {
+            '\\' -> i++
+            '{' -> depth++
+            '}' -> {
+                depth--
+                if (depth == 0) return i
+            }
+        }
+        i++
+    }
+    return -1
 }
 
 private fun resolveEquationFontSizeSp(fontSize: TextUnit): Float {

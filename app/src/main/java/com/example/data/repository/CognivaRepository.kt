@@ -14,12 +14,15 @@ import com.example.data.local.entity.TutoringSessionEntity
 import com.example.data.remote.FirestoreSyncRepository
 import com.example.data.remote.RemoteUserProfile
 import com.example.domain.ai.AttachmentExtractionResult
+import com.example.domain.ai.ClarificationResponse
 import com.example.domain.ai.CognivaAiGateway
 import com.example.domain.ai.DrillEvaluationResult
 import com.example.domain.ai.DrillQuestion
 import com.example.domain.ai.DrillType
+import com.example.domain.ai.RegeneratedStepResult
 import com.example.domain.ai.SimilarProblemResult
 import com.example.domain.ai.StepChoicesResult
+import com.example.domain.ai.StepDisputeResult
 import com.example.domain.ai.SynthesizedKnowledgeResult
 import com.example.domain.ai.CognivaCourse
 import com.example.domain.ai.CourseCurriculumSkill
@@ -1738,6 +1741,200 @@ class CognivaRepository(
                 )
             )
         }
+    }
+
+    /**
+     * Requests a focused, read-only clarification scoped to a specific step without mutating
+     * historical session state, progress, or mastery — safe even inside completed session review.
+     */
+    suspend fun clarifyStepReadOnly(
+        sessionId: String,
+        stepIndex: Int,
+        question: String
+    ): ClarificationResponse {
+        val steps = dao.getStepsForSession(sessionId)
+        val targetStep = steps.firstOrNull { it.stepIndex == stepIndex }
+            ?: return ClarificationResponse(
+                explanationText = "Step not found for this session.",
+                comprehensionQuestion = "",
+                knowledgeComponentId = null,
+                sourceReference = null,
+                verificationStatus = VerificationStatus.FAILED,
+                isSampleGuidance = false
+            )
+        val matchedKc = targetStep.knowledgeComponentId?.let { dao.getKnowledgeComponentById(it) }
+        val promptQuestion = question.trim().ifBlank {
+            "Explain Step ${targetStep.stepIndex + 1} (${targetStep.title}) more clearly with simple intuition."
+        }
+        return aiGateway.generateClarification(
+            studentQuestion = promptQuestion,
+            currentStep = targetStep,
+            matchedKnowledge = matchedKc
+        )
+    }
+
+    /**
+     * Independently audits a disputed step on an active (non-completed) session. If a genuine
+     * error is verified, updates that step and refreshes its revealed card cleanly.
+     */
+    suspend fun disputeStep(
+        sessionId: String,
+        stepIndex: Int,
+        studentConcern: String
+    ): StepDisputeResult {
+        val session = dao.getSessionById(sessionId)
+            ?: return StepDisputeResult(
+                errorFound = false,
+                verdictTitle = "Session Not Found",
+                explanationText = "Could not load this tutoring session.",
+                verificationStatus = VerificationStatus.FAILED,
+                errorMessage = "Session not found."
+            )
+        if (session.sessionState == SessionState.SESSION_COMPLETED.name) {
+            return StepDisputeResult(
+                errorFound = false,
+                verdictTitle = "Read-Only Review Mode",
+                explanationText = "Completed sessions cannot be modified. Open a new problem or use Clarify step for a read-only explanation.",
+                verificationStatus = VerificationStatus.UNAVAILABLE,
+                errorMessage = "Completed session is read-only."
+            )
+        }
+        val steps = dao.getStepsForSession(sessionId)
+        val targetStep = steps.firstOrNull { it.stepIndex == stepIndex }
+            ?: return StepDisputeResult(
+                errorFound = false,
+                verdictTitle = "Step Not Found",
+                explanationText = "Could not locate Step ${stepIndex + 1}.",
+                verificationStatus = VerificationStatus.FAILED,
+                errorMessage = "Step not found."
+            )
+        val priorSteps = steps.filter { it.stepIndex < stepIndex }
+        val matchedKc = targetStep.knowledgeComponentId?.let { dao.getKnowledgeComponentById(it) }
+        val problemText = session.confirmedProblemText.ifBlank { session.rawInputText }
+
+        val result = aiGateway.disputeOrCheckStep(
+            problemText = problemText,
+            step = targetStep,
+            priorSteps = priorSteps,
+            studentConcern = studentConcern.trim().ifBlank { "Please double-check the math, formula, sign, and units in this step." },
+            matchedKnowledge = matchedKc
+        )
+
+        if (result.verificationStatus == VerificationStatus.VERIFIED && result.errorFound) {
+            val updatedStep = targetStep.copy(
+                fullExplanation = result.correctedExplanation.ifBlank { targetStep.fullExplanation },
+                keyFormulaLatex = result.correctedFormulaLatex.ifBlank { targetStep.keyFormulaLatex },
+                requiredOutputSummary = result.correctedOutputSummary.ifBlank { targetStep.requiredOutputSummary },
+                verificationStatus = VerificationStatus.VERIFIED.name
+            )
+            dao.updateStep(updatedStep)
+
+            val turns = dao.getDialogueForSession(sessionId)
+            val existingReveal = turns.lastOrNull {
+                it.stepIndex == stepIndex &&
+                    it.messageType == DialogueMessageType.HINT.name &&
+                    it.content.contains("Revealed ·")
+            }
+            if (existingReveal != null) {
+                dao.deleteDialogueTurnById(existingReveal.id)
+                insertAndSyncDialogueTurn(
+                    DialogueTurnEntity(
+                        sessionId = sessionId,
+                        role = DialogueRole.TUTOR.name,
+                        messageType = DialogueMessageType.HINT.name,
+                        content = TutoringFlowSupport.formatRevealedStepContent(updatedStep),
+                        classification = null,
+                        stepIndex = stepIndex,
+                        knowledgeComponentId = updatedStep.knowledgeComponentId,
+                        verificationStatus = VerificationStatus.VERIFIED.name,
+                        isSampleGuidance = false
+                    )
+                )
+            }
+
+            val updatedSession = session.copy(updatedAt = System.currentTimeMillis())
+            dao.updateSession(updatedSession)
+            syncSessionRemote(updatedSession)
+        }
+        return result
+    }
+
+    /**
+     * Regenerates a single step's explanation and LaTeX formula on an active (non-completed) session
+     * while leaving all other roadmap steps untouched.
+     */
+    suspend fun regenerateStep(
+        sessionId: String,
+        stepIndex: Int
+    ): RegeneratedStepResult {
+        val session = dao.getSessionById(sessionId)
+            ?: return RegeneratedStepResult(
+                success = false,
+                verificationStatus = VerificationStatus.FAILED,
+                errorMessage = "Session not found."
+            )
+        if (session.sessionState == SessionState.SESSION_COMPLETED.name) {
+            return RegeneratedStepResult(
+                success = false,
+                verificationStatus = VerificationStatus.UNAVAILABLE,
+                errorMessage = "Completed sessions are read-only and cannot be regenerated."
+            )
+        }
+        val steps = dao.getStepsForSession(sessionId)
+        val targetStep = steps.firstOrNull { it.stepIndex == stepIndex }
+            ?: return RegeneratedStepResult(
+                success = false,
+                verificationStatus = VerificationStatus.FAILED,
+                errorMessage = "Step not found."
+            )
+        val priorSteps = steps.filter { it.stepIndex < stepIndex }
+        val matchedKc = targetStep.knowledgeComponentId?.let { dao.getKnowledgeComponentById(it) }
+        val problemText = session.confirmedProblemText.ifBlank { session.rawInputText }
+
+        val regen = aiGateway.regenerateStep(
+            problemText = problemText,
+            step = targetStep,
+            priorSteps = priorSteps,
+            matchedKnowledge = matchedKc
+        )
+        if (!regen.success) return regen
+
+        val updatedStep = targetStep.copy(
+            fullExplanation = regen.fullExplanation,
+            validityRationale = regen.validityRationale.ifBlank { targetStep.validityRationale },
+            keyFormulaLatex = regen.keyFormulaLatex,
+            requiredOutputSummary = regen.requiredOutputSummary.ifBlank { targetStep.requiredOutputSummary },
+            verificationStatus = regen.verificationStatus.name
+        )
+        dao.updateStep(updatedStep)
+
+        val turns = dao.getDialogueForSession(sessionId)
+        val existingReveal = turns.lastOrNull {
+            it.stepIndex == stepIndex &&
+                it.messageType == DialogueMessageType.HINT.name &&
+                it.content.contains("Revealed ·")
+        }
+        if (existingReveal != null) {
+            dao.deleteDialogueTurnById(existingReveal.id)
+            insertAndSyncDialogueTurn(
+                DialogueTurnEntity(
+                    sessionId = sessionId,
+                    role = DialogueRole.TUTOR.name,
+                    messageType = DialogueMessageType.HINT.name,
+                    content = TutoringFlowSupport.formatRevealedStepContent(updatedStep),
+                    classification = null,
+                    stepIndex = stepIndex,
+                    knowledgeComponentId = updatedStep.knowledgeComponentId,
+                    verificationStatus = regen.verificationStatus.name,
+                    isSampleGuidance = false
+                )
+            )
+        }
+
+        val updatedSession = session.copy(updatedAt = System.currentTimeMillis())
+        dao.updateSession(updatedSession)
+        syncSessionRemote(updatedSession)
+        return regen
     }
 
     suspend fun generateSimilarProblemForSession(

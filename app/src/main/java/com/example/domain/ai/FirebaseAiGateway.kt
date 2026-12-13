@@ -174,6 +174,7 @@ internal fun buildGuidedPlanPrompt(
         - NEVER dump the complete solution upfront in promptQuestion or objective.
         - Make sure unit conversions happen BEFORE substitution when units are mixed, and final calculation steps check BOTH units and physical meaning/sign.
         - Wrap ONLY pure math expressions inside $...$ (or $$...$$ for display equations) in prose fields; never put English clauses inside $...$.
+        - Inside LaTeX `\text{...}`, NEVER put math-mode commands like `\Omega`, `\mu`, `\Delta`, `\theta`, `\pi`, or `\times`; write them outside `\text{}` (e.g. `35.27\,\Omega` or `35.27\text{ }\Omega`, `3\,\mu\text{m}`).
         - Selected discipline hint: ${selectedDiscipline?.label ?: "Auto-detect"}.
         $kcContext
 
@@ -540,6 +541,26 @@ class FirebaseAiGateway : CognivaAiGateway {
         )
     )
 
+    private val stepDisputeSchema = Schema.obj(
+        properties = mapOf(
+            "errorFound" to Schema.boolean(description = "True ONLY if the original step actually contains a factual, algebraic, sign, unit, or conceptual error"),
+            "verdictTitle" to Schema.string(description = "Short honest headline, e.g. 'Error Found & Corrected' or 'Step Verified Correct'"),
+            "explanationText" to Schema.string(description = "Concise, rigorous line-by-line check directly addressing the student's concern"),
+            "correctedExplanation" to Schema.string(description = "Updated full explanation if errorFound is true; otherwise empty string", nullable = true),
+            "correctedFormulaLatex" to Schema.string(description = "Corrected pure LaTeX equation without $ delimiters if errorFound is true; otherwise empty string", nullable = true),
+            "correctedOutputSummary" to Schema.string(description = "Corrected result summary with units if errorFound is true; otherwise empty string", nullable = true)
+        )
+    )
+
+    private val regenerateStepSchema = Schema.obj(
+        properties = mapOf(
+            "fullExplanation" to Schema.string(description = "Fresh, clearer, concise 1-3 sentence explanation for this step"),
+            "validityRationale" to Schema.string(description = "Clear 1-sentence reason why this operation is valid"),
+            "keyFormulaLatex" to Schema.string(description = "Pure valid KaTeX equation without surrounding $ delimiters, or empty string if qualitative. Never put \\Omega, \\mu, or math commands inside \\text{}.", nullable = true),
+            "requiredOutputSummary" to Schema.string(description = "Clean final output summary with exact units for this step")
+        )
+    )
+
     private val independentPromptSchema = Schema.obj(
         properties = mapOf(
             "verificationPrompt" to Schema.string(description = "One problem-specific reflection/verification question asking the student to justify why the method worked for their exact problem or test a variation")
@@ -822,6 +843,12 @@ class FirebaseAiGateway : CognivaAiGateway {
 
     private val primaryClarifyModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, clarificationSchema) }
     private val fallbackClarifyModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, clarificationSchema) }
+
+    private val primaryDisputeModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, stepDisputeSchema) }
+    private val fallbackDisputeModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, stepDisputeSchema) }
+
+    private val primaryRegenStepModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, regenerateStepSchema) }
+    private val fallbackRegenStepModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, regenerateStepSchema) }
 
     private val primaryIndepPromptModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, independentPromptSchema) }
     private val fallbackIndepPromptModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, independentPromptSchema) }
@@ -1593,6 +1620,176 @@ class FirebaseAiGateway : CognivaAiGateway {
         }
     }
 
+    override suspend fun disputeOrCheckStep(
+        problemText: String,
+        step: ProblemStepEntity,
+        priorSteps: List<ProblemStepEntity>,
+        studentConcern: String,
+        matchedKnowledge: KnowledgeComponentEntity?
+    ): StepDisputeResult {
+        val priorSummary = if (priorSteps.isEmpty()) {
+            "None (this is Step 1)."
+        } else {
+            priorSteps.joinToString("\n") { p ->
+                "- Step ${p.stepIndex + 1} (${p.title}): ${p.requiredOutputSummary.ifBlank { p.operationSummary }}"
+            }
+        }
+        val kcBlock = matchedKnowledge?.let {
+            "Reference KC (${it.conceptName}): ${it.formula} | Conditions: ${it.applicableConditions}"
+        } ?: ""
+
+        val prompt = content {
+            text(
+                """
+                Independently audit Step ${step.stepIndex + 1} of a university tutoring solution because a student disputed or questioned it.
+                Be completely honest and mathematically rigorous: ONLY set `errorFound = true` if there is a genuine error (wrong arithmetic, sign, unit conversion, formula, missing assumption, or bad KaTeX). If the step is genuinely correct, set `errorFound = false` and explain clearly why it holds.
+
+                Original Problem:
+                $problemText
+
+                Earlier Steps:
+                $priorSummary
+
+                Step ${step.stepIndex + 1} Under Review (${step.title}):
+                Prompt: ${step.promptQuestion}
+                Explanation: ${step.fullExplanation}
+                Why valid: ${step.validityRationale}
+                Formula LaTeX: ${step.keyFormulaLatex}
+                Output / Result: ${step.requiredOutputSummary}
+
+                Student's Concern:
+                "$studentConcern"
+                $kcBlock
+
+                Formatting rules:
+                - Double-escape LaTeX backslashes inside JSON.
+                - NEVER put math-mode commands like \Omega, \mu, \Delta, \theta, \pi, or \times inside \text{...} (write 35.27\,\Omega or 35.27\text{ }\Omega).
+                - Leave `correctedExplanation`, `correctedFormulaLatex`, and `correctedOutputSummary` empty strings when `errorFound` is false.
+                """.trimIndent()
+            )
+        }
+
+        return try {
+            val rawJson = runWithFallback(primaryDisputeModel, fallbackDisputeModel) { model ->
+                streamJson(model, prompt)
+            }
+            val json = parseAiJsonObject(rawJson)
+            val errorFound = json.optBoolean("errorFound", false)
+            val correctedFormula = json.optString("correctedFormulaLatex", "")
+                .trim()
+                .takeIf { !it.equals("null", ignoreCase = true) }
+                ?.removePrefix("$$")?.removeSuffix("$$")
+                ?.removePrefix("$")?.removeSuffix("$")
+                ?.trim()
+                .orEmpty()
+            StepDisputeResult(
+                errorFound = errorFound,
+                verdictTitle = json.optString("verdictTitle", if (errorFound) "Error Found & Corrected" else "Step Verified Correct").trim(),
+                explanationText = json.optString("explanationText", "").trim(),
+                correctedExplanation = json.optString("correctedExplanation", "").trim().takeIf { !it.equals("null", ignoreCase = true) }.orEmpty(),
+                correctedFormulaLatex = correctedFormula,
+                correctedOutputSummary = json.optString("correctedOutputSummary", "").trim().takeIf { !it.equals("null", ignoreCase = true) }.orEmpty(),
+                verificationStatus = VerificationStatus.VERIFIED
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to verify disputed step via Gemini", e)
+            StepDisputeResult(
+                errorFound = false,
+                verdictTitle = "Verification Failed",
+                explanationText = "Could not verify Step ${step.stepIndex + 1} right now (${e.localizedMessage ?: "network error"}).",
+                verificationStatus = VerificationStatus.FAILED,
+                errorMessage = e.localizedMessage
+            )
+        }
+    }
+
+    override suspend fun regenerateStep(
+        problemText: String,
+        step: ProblemStepEntity,
+        priorSteps: List<ProblemStepEntity>,
+        matchedKnowledge: KnowledgeComponentEntity?
+    ): RegeneratedStepResult {
+        val priorSummary = if (priorSteps.isEmpty()) {
+            "None (this is Step 1)."
+        } else {
+            priorSteps.joinToString("\n") { p ->
+                "- Step ${p.stepIndex + 1} (${p.title}): ${p.requiredOutputSummary.ifBlank { p.operationSummary }}"
+            }
+        }
+        val kcBlock = matchedKnowledge?.let {
+            "Reference KC (${it.conceptName}): ${it.formula}"
+        } ?: ""
+
+        val prompt = content {
+            text(
+                """
+                Regenerate a cleaner, clearer, mathematically verified explanation for Step ${step.stepIndex + 1} ONLY. Do not solve later steps or alter the step's goal.
+
+                Original Problem:
+                $problemText
+
+                Earlier Steps:
+                $priorSummary
+
+                Target Step ${step.stepIndex + 1}:
+                Title: ${step.title}
+                Role: ${step.stepRole}
+                Objective: ${step.objective}
+                Prompt Question: ${step.promptQuestion}
+                Expected Principle: ${step.expectedPrinciple}
+                $kcBlock
+
+                Formatting rules:
+                - Keep `fullExplanation` crisp (1–2 short sentences) without awkwardly repeating the final formula inline as a raw slash fraction.
+                - Put the clean pure KaTeX equation inside `keyFormulaLatex` (NO surrounding $ or $$).
+                - NEVER put math-mode commands like \Omega, \mu, \Delta, \theta, \pi, or \times inside \text{...} (use 35.27\,\Omega or 35.27\text{ }\Omega).
+                - Double-escape LaTeX backslashes inside JSON.
+                """.trimIndent()
+            )
+        }
+
+        return try {
+            val rawJson = runWithFallback(primaryRegenStepModel, fallbackRegenStepModel) { model ->
+                streamJson(model, prompt)
+            }
+            val json = parseAiJsonObject(rawJson)
+            val formula = json.optString("keyFormulaLatex", "")
+                .trim()
+                .takeIf { !it.equals("null", ignoreCase = true) }
+                ?.removePrefix("$$")?.removeSuffix("$$")
+                ?.removePrefix("$")?.removeSuffix("$")
+                ?.trim()
+                .orEmpty()
+            val explanation = json.optString("fullExplanation", "").trim()
+            if (explanation.isEmpty()) {
+                return RegeneratedStepResult(
+                    success = false,
+                    verificationStatus = VerificationStatus.FAILED,
+                    errorMessage = "Empty explanation returned."
+                )
+            }
+            RegeneratedStepResult(
+                success = true,
+                fullExplanation = explanation,
+                validityRationale = json.optString("validityRationale", "").trim().takeIf { !it.equals("null", ignoreCase = true) }.orEmpty(),
+                keyFormulaLatex = formula,
+                requiredOutputSummary = json.optString("requiredOutputSummary", "").trim().takeIf { !it.equals("null", ignoreCase = true) }.orEmpty(),
+                verificationStatus = VerificationStatus.VERIFIED
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to regenerate step via Gemini", e)
+            RegeneratedStepResult(
+                success = false,
+                verificationStatus = VerificationStatus.FAILED,
+                errorMessage = e.localizedMessage ?: "Network error"
+            )
+        }
+    }
+
     override suspend fun evaluateClarificationCheck(
         studentQuestion: String,
         explanationGiven: String,
@@ -2333,7 +2530,7 @@ class FirebaseAiGateway : CognivaAiGateway {
                 4. Textbook-grade formatting inside `body` (ADAPTIVE TO DISCIPLINE):
                    - Keep every paragraph crisp and airy: **1–2 sentences max** per paragraph (never dump 4+ sentence blocks). Separate paragraphs with blank lines.
                    - Whenever a section presents **3 or more laws, formulas, properties, symbols/units, cases, or side-by-side comparisons**, format them as a clean **Markdown table** (`| Col 1 | Col 2 | Col 3 |` with `| --- | --- | --- |` separator). Inside math table cells, put ONLY pure inline LaTeX wrapped in single `${'$'}...${'$'}` (e.g. `${'$'}\lim_{x\to a} f(x)${'$'}`). Escape literal pipes inside cells as `\|`. Do NOT force tables onto pure qualitative narrative prose when bullets or short paragraphs read better.
-                   - Put every key standalone equation, limit, fraction, integral, matrix, or piecewise definition (`\begin{cases}...\end{cases}`) on its own **display math** block (`$$...$$`, separated by blank lines, double-escaped backslashes in JSON). Avoid cramming tall fractions or limits inline inside dense sentences.
+                   - Put every key standalone equation, limit, fraction, integral, matrix, or piecewise definition (`\begin{cases}...\end{cases}`) on its own **display math** block (`${'$'}${'$'}...${'$'}${'$'}`, separated by blank lines, double-escaped backslashes in JSON). Avoid cramming tall fractions or limits inline inside dense sentences. Inside `\text{...}`, NEVER put math-mode commands like `\Omega`, `\mu`, `\Delta`, or `\times` (write `\,\Omega` or `\text{ }\Omega`).
                    - Use short `###` micro-subheadings (e.g. `### Core Idea`, `### Assumptions & Premises`, `### Key Takeaways`) and numbered items (`1.`, `2.`, `3.`) for sequential derivations, proofs, mechanisms, or algorithmic steps.
                 5. Applied Example (`exampleLabel`, `workedExampleProblem`, `workedExampleSteps`, `workedExampleFinalAnswer`, `workedExampleConclusion`):
                    - Give `exampleLabel` an authentic title matching ${discipline.label} and this skill (e.g. "Derivation & Proof", "Worked Engineering Problem", "Reaction Mechanism", "Algorithm Trace", "Biological Case", "Market Case Study", "Primary Source Analysis").

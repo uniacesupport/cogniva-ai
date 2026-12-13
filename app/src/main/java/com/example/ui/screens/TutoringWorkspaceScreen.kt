@@ -81,6 +81,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -101,7 +102,10 @@ import com.example.R
 import com.example.data.local.entity.DialogueTurnEntity
 import com.example.data.local.entity.ProblemStepEntity
 import com.example.data.local.entity.TutoringSessionEntity
+import com.example.domain.ai.ClarificationResponse
+import com.example.domain.ai.RegeneratedStepResult
 import com.example.domain.ai.StepChoicesResult
+import com.example.domain.ai.StepDisputeResult
 import com.example.domain.engine.TutoringFlowSupport
 import com.example.domain.model.DialogueMessageType
 import com.example.domain.model.DialogueRole
@@ -116,6 +120,8 @@ import com.example.ui.components.RoadmapStepItem
 import com.example.ui.components.SessionStateRibbon
 import com.example.ui.components.Stage6VerificationCard
 import com.example.ui.components.StaggeredCardEntrance
+import com.example.ui.components.StepClarifyDialog
+import com.example.ui.components.StepDisputeDialog
 import com.example.ui.components.VerificationBadge
 import com.example.ui.theme.NightScholarBg
 import com.example.ui.theme.ScholarCobalt
@@ -124,7 +130,9 @@ import com.example.ui.theme.StatusUnavailableContainer
 import com.example.ui.theme.StatusUnavailableCrimson
 import com.example.ui.theme.StatusVerifiedGreen
 import com.example.ui.viewmodel.PendingTutorSessionState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun TutoringWorkspaceScreen(
@@ -150,6 +158,9 @@ fun TutoringWorkspaceScreen(
     onSetTutoringMode: (sessionId: String, mode: TutoringMode) -> Unit = { _, _ -> },
     onRequestWhyClarification: (sessionId: String, customQuestion: String) -> Unit,
     onRequestHint: (sessionId: String) -> Unit,
+    onClarifySpecificStep: (suspend (sessionId: String, stepIndex: Int, question: String) -> ClarificationResponse)? = null,
+    onDisputeStep: (suspend (sessionId: String, stepIndex: Int, concern: String) -> StepDisputeResult)? = null,
+    onRegenerateStep: (suspend (sessionId: String, stepIndex: Int) -> RegeneratedStepResult)? = null,
     onTrySimilarProblem: (sessionId: String, increaseChallenge: Boolean) -> Unit = { _, _ -> },
     onNavigateToStudy: () -> Unit,
     onNavigateToProgress: () -> Unit,
@@ -199,6 +210,12 @@ fun TutoringWorkspaceScreen(
     var hasTruncatedProblem by remember(session.id) { mutableStateOf(false) }
     var showWhyDialog by remember { mutableStateOf(false) }
     var customWhyQuestion by remember { mutableStateOf("") }
+    val coroutineScope = rememberCoroutineScope()
+    var clarifyTargetStep by remember(session.id) { mutableStateOf<ProblemStepEntity?>(null) }
+    var disputeTargetStep by remember(session.id) { mutableStateOf<ProblemStepEntity?>(null) }
+    var regeneratingStepIndex by remember(session.id) { mutableStateOf<Int?>(null) }
+    var stepActionError by remember(session.id) { mutableStateOf<String?>(null) }
+    val isReadOnlySession = state == SessionState.SESSION_COMPLETED
     val expandedCompletedSteps = remember(session.id) { mutableStateMapOf<Int, Boolean>() }
     var pendingRevealStepIndex by remember(session.id) { mutableStateOf<Int?>(null) }
     var initializedCompletedTracking by remember(session.id) { mutableStateOf(false) }
@@ -364,6 +381,46 @@ fun TutoringWorkspaceScreen(
             dismissButton = {
                 TextButton(onClick = { showWhyDialog = false }) {
                     Text("Cancel")
+                }
+            }
+        )
+    }
+
+    clarifyTargetStep?.let { targetStep ->
+        val clarifyHandler = onClarifySpecificStep
+        if (clarifyHandler != null) {
+            StepClarifyDialog(
+                step = targetStep,
+                onDismiss = { clarifyTargetStep = null },
+                onSubmitClarify = { q -> clarifyHandler(session.id, targetStep.stepIndex, q) }
+            )
+        }
+    }
+
+    if (!isReadOnlySession) {
+        disputeTargetStep?.let { targetStep ->
+            val disputeHandler = onDisputeStep
+            if (disputeHandler != null) {
+                StepDisputeDialog(
+                    step = targetStep,
+                    onDismiss = { disputeTargetStep = null },
+                    onSubmitDispute = { concern -> disputeHandler(session.id, targetStep.stepIndex, concern) }
+                )
+            }
+        }
+    }
+
+    stepActionError?.let { errorText ->
+        AlertDialog(
+            onDismissRequest = { stepActionError = null },
+            title = { Text("Step Action Unavailable") },
+            text = { Text(errorText) },
+            confirmButton = {
+                Button(
+                    onClick = { stepActionError = null },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text("OK")
                 }
             }
         )
@@ -749,6 +806,42 @@ fun TutoringWorkspaceScreen(
                                             pendingRevealStepIndex = null
                                             pendingCompletedStepFocus = null
                                             onRetryPlan(session.id)
+                                        },
+                                        isReadOnly = isReadOnlySession,
+                                        isRegenerating = regeneratingStepIndex == step.stepIndex,
+                                        onClarifyStep = if (onClarifySpecificStep != null) {
+                                            { clarifyTargetStep = step }
+                                        } else {
+                                            null
+                                        },
+                                        onDisputeStep = if (!isReadOnlySession && onDisputeStep != null) {
+                                            { disputeTargetStep = step }
+                                        } else {
+                                            null
+                                        },
+                                        onRegenerateStep = if (!isReadOnlySession && onRegenerateStep != null) {
+                                            {
+                                                if (regeneratingStepIndex == null) {
+                                                    regeneratingStepIndex = step.stepIndex
+                                                    coroutineScope.launch {
+                                                        try {
+                                                            val res = onRegenerateStep(session.id, step.stepIndex)
+                                                            if (!res.success || res.verificationStatus != VerificationStatus.VERIFIED) {
+                                                                stepActionError = res.errorMessage
+                                                                    ?: "Could not regenerate Step ${step.stepIndex + 1}. Please verify connectivity and try again."
+                                                            }
+                                                        } catch (e: CancellationException) {
+                                                            throw e
+                                                        } catch (e: Exception) {
+                                                            stepActionError = "Could not regenerate Step ${step.stepIndex + 1}: ${e.localizedMessage ?: "Unknown error"}"
+                                                        } finally {
+                                                            regeneratingStepIndex = null
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            null
                                         },
                                         dependencyBadge = TutoringFlowSupport.buildStepDependencyBadge(step, steps)
                                     )

@@ -1261,6 +1261,44 @@ class CognivaViewModel(
         }
     }
 
+    suspend fun clarifyStepReadOnly(
+        sessionId: String,
+        stepIndex: Int,
+        question: String
+    ): com.example.domain.ai.ClarificationResponse =
+        repository.clarifyStepReadOnly(sessionId, stepIndex, question)
+
+    suspend fun disputeStep(
+        sessionId: String,
+        stepIndex: Int,
+        concern: String
+    ): com.example.domain.ai.StepDisputeResult {
+        if (isSessionCompleted(sessionId)) {
+            return com.example.domain.ai.StepDisputeResult(
+                errorFound = false,
+                verdictTitle = "Read-Only Review Mode",
+                explanationText = "Completed sessions cannot be modified.",
+                verificationStatus = com.example.domain.model.VerificationStatus.UNAVAILABLE,
+                errorMessage = "Read-only session."
+            )
+        }
+        return repository.disputeStep(sessionId, stepIndex, concern)
+    }
+
+    suspend fun regenerateStep(
+        sessionId: String,
+        stepIndex: Int
+    ): com.example.domain.ai.RegeneratedStepResult {
+        if (isSessionCompleted(sessionId)) {
+            return com.example.domain.ai.RegeneratedStepResult(
+                success = false,
+                verificationStatus = com.example.domain.model.VerificationStatus.UNAVAILABLE,
+                errorMessage = "Completed sessions are read-only."
+            )
+        }
+        return repository.regenerateStep(sessionId, stepIndex)
+    }
+
     fun requestNextHint(sessionId: String) {
         if (isSessionCompleted(sessionId)) return
         _activeStepChoices.value = null

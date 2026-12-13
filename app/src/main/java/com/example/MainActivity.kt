@@ -534,6 +534,15 @@ fun CognivaAppRoot(
                                 onRequestHint = { sid ->
                                     viewModel.requestNextHint(sid)
                                 },
+                                onClarifySpecificStep = { sid, idx, q ->
+                                    viewModel.clarifyStepReadOnly(sid, idx, q)
+                                },
+                                onDisputeStep = { sid, idx, concern ->
+                                    viewModel.disputeStep(sid, idx, concern)
+                                },
+                                onRegenerateStep = { sid, idx ->
+                                    viewModel.regenerateStep(sid, idx)
+                                },
                                 onTrySimilarProblem = { sid, challenge ->
                                     viewModel.launchSimilarProblemFromSession(
                                         context = context,

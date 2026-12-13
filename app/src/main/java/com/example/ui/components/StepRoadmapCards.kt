@@ -104,6 +104,10 @@ fun RoadmapStepItem(
     onRetryAttempt: (String) -> Unit,
     onRetryPlan: () -> Unit = {},
     isReadOnly: Boolean = false,
+    isRegenerating: Boolean = false,
+    onClarifyStep: (() -> Unit)? = null,
+    onDisputeStep: (() -> Unit)? = null,
+    onRegenerateStep: (() -> Unit)? = null,
     dependencyBadge: String? = null,
     modifier: Modifier = Modifier
 ) {
@@ -243,13 +247,39 @@ fun RoadmapStepItem(
                                 )
                             }
 
-                            Icon(
-                                imageVector = Icons.Outlined.ExpandMore,
-                                contentDescription = if (isExpanded) "Collapse step" else "Expand step",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier
-                                    .size(20.dp)
-                                    .rotate(chevronRotation)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                StepOverflowMenuButton(
+                                    stepIndex = step.stepIndex,
+                                    isReadOnly = isReadOnly,
+                                    enabled = !isProcessing && !isRegenerating,
+                                    onClarify = onClarifyStep,
+                                    onDispute = onDisputeStep,
+                                    onRegenerate = onRegenerateStep
+                                )
+                                Icon(
+                                    imageVector = Icons.Outlined.ExpandMore,
+                                    contentDescription = if (isExpanded) "Collapse step" else "Expand step",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .rotate(chevronRotation)
+                                )
+                            }
+                        }
+
+                        AnimatedVisibility(
+                            visible = isRegenerating,
+                            enter = fadeIn(tween(durationMillis = 180)) +
+                                expandVertically(expandFrom = Alignment.Top),
+                            exit = fadeOut(tween(durationMillis = 140)) +
+                                shrinkVertically(shrinkTowards = Alignment.Top)
+                        ) {
+                            ThinkingStatusRow(
+                                label = "Regenerating Step ${step.stepIndex + 1}…",
+                                tint = accentBlue
                             )
                         }
 
@@ -380,15 +410,32 @@ fun RoadmapStepItem(
                                 }
                             }
 
+                            val hasActiveRevealedTurn = isPhaseActive && turnsForStep.any {
+                                it.messageType == DialogueMessageType.HINT.name &&
+                                    it.content.contains("Revealed ·") &&
+                                    it.verificationStatus != VerificationStatus.FAILED.name
+                            }
+                            val showActiveOverflowMenu = hasActiveRevealedTurn &&
+                                (onClarifyStep != null || (!isReadOnly && (onDisputeStep != null || onRegenerateStep != null)))
+
                             AnimatedContent(
-                                targetState = isPhaseActive && isProcessing,
+                                targetState = Triple(isPhaseActive && (isProcessing || isRegenerating), showActiveOverflowMenu, step.stepIndex),
                                 transitionSpec = {
                                     AcademicMotion.stepStatusContentTransform()
                                 },
                                 label = "step_status_icon"
-                            ) { showPulse ->
+                            ) { (showPulse, showMenu, _) ->
                                 if (showPulse) {
                                     PulsingDotsIndicator(tint = accentBlue)
+                                } else if (showMenu) {
+                                    StepOverflowMenuButton(
+                                        stepIndex = step.stepIndex,
+                                        isReadOnly = isReadOnly,
+                                        enabled = !isProcessing && !isRegenerating,
+                                        onClarify = onClarifyStep,
+                                        onDispute = onDisputeStep,
+                                        onRegenerate = onRegenerateStep
+                                    )
                                 } else {
                                     Icon(
                                         imageVector = Icons.Rounded.MoreHoriz,
@@ -398,6 +445,19 @@ fun RoadmapStepItem(
                                     )
                                 }
                             }
+                        }
+
+                        AnimatedVisibility(
+                            visible = isPhaseActive && isRegenerating,
+                            enter = fadeIn(tween(durationMillis = 180)) +
+                                expandVertically(expandFrom = Alignment.Top),
+                            exit = fadeOut(tween(durationMillis = 140)) +
+                                shrinkVertically(shrinkTowards = Alignment.Top)
+                        ) {
+                            ThinkingStatusRow(
+                                label = "Regenerating Step ${step.stepIndex + 1}…",
+                                tint = accentBlue
+                            )
                         }
 
                         if (!roleLabel.isNullOrBlank() || !dependencyBadge.isNullOrBlank()) {

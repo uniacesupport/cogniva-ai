@@ -189,6 +189,27 @@ data class DrillEvaluationResult(
     val isSampleGuidance: Boolean = false
 )
 
+data class StepDisputeResult(
+    val errorFound: Boolean,
+    val verdictTitle: String,
+    val explanationText: String,
+    val correctedExplanation: String = "",
+    val correctedFormulaLatex: String = "",
+    val correctedOutputSummary: String = "",
+    val verificationStatus: VerificationStatus,
+    val errorMessage: String? = null
+)
+
+data class RegeneratedStepResult(
+    val success: Boolean,
+    val fullExplanation: String = "",
+    val validityRationale: String = "",
+    val keyFormulaLatex: String = "",
+    val requiredOutputSummary: String = "",
+    val verificationStatus: VerificationStatus,
+    val errorMessage: String? = null
+)
+
 /**
  * Governed gateway for all AI-backed capabilities in Cogniva AI.
  */
@@ -249,6 +270,21 @@ interface CognivaAiGateway {
         currentStep: ProblemStepEntity,
         matchedKnowledge: KnowledgeComponentEntity?
     ): ClarificationResponse
+
+    suspend fun disputeOrCheckStep(
+        problemText: String,
+        step: ProblemStepEntity,
+        priorSteps: List<ProblemStepEntity>,
+        studentConcern: String,
+        matchedKnowledge: KnowledgeComponentEntity?
+    ): StepDisputeResult
+
+    suspend fun regenerateStep(
+        problemText: String,
+        step: ProblemStepEntity,
+        priorSteps: List<ProblemStepEntity>,
+        matchedKnowledge: KnowledgeComponentEntity?
+    ): RegeneratedStepResult
 
     suspend fun evaluateClarificationCheck(
         studentQuestion: String,

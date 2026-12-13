@@ -409,4 +409,19 @@ class MathSegmentParserTest {
         val keptInline = com.example.ui.components.splitMathSegments(trailingPunct, elevateInlineStructuralMath = true)
         assertEquals(1, keptInline.size)
     }
+
+    @Test
+    fun sanitizesTextModeMathCommandsForKatex() {
+        val omegaFix = com.example.ui.components.sanitizeKatexLatex("""R = \frac{230^2}{1500} \approx 35.27\text{ \Omega}""")
+        assertEquals("""R = \frac{230^2}{1500} \approx 35.27\text{ Ω}""", omegaFix)
+
+        val multiFix = com.example.ui.components.sanitizeKatexLatex("""L = 12\text{ \mu m}, \quad \Delta T = 5\text{ \Delta C}""")
+        assertEquals("""L = 12\text{ μ m}, \quad \Delta T = 5\text{ Δ C}""", multiFix)
+
+        val nestedAndPreserve = com.example.ui.components.sanitizeKatexLatex("""\Omega_0 = 3\text{ k\Omega} + \mathrm{\Omega}""")
+        assertEquals("""\Omega_0 = 3\text{ kΩ} + \mathrm{\Omega}""", nestedAndPreserve)
+
+        val mboxFix = com.example.ui.components.sanitizeKatexLatex("""\theta = 30\mbox{\circ}""")
+        assertEquals("""\theta = 30\mbox{°}""", mboxFix)
+    }
 }

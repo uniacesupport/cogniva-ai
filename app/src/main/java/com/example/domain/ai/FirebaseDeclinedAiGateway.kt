@@ -229,6 +229,31 @@ class FirebaseDeclinedAiGateway : CognivaAiGateway {
         )
     }
 
+    override suspend fun disputeOrCheckStep(
+        problemText: String,
+        step: ProblemStepEntity,
+        priorSteps: List<ProblemStepEntity>,
+        studentConcern: String,
+        matchedKnowledge: KnowledgeComponentEntity?
+    ): StepDisputeResult = StepDisputeResult(
+        errorFound = false,
+        verdictTitle = "Verification Unavailable",
+        explanationText = "Live AI verification requires Firebase AI Logic (declined during setup). Your concern about Step ${step.stepIndex + 1} could not be independently checked.",
+        verificationStatus = VerificationStatus.UNAVAILABLE,
+        errorMessage = "Firebase AI Logic is unavailable."
+    )
+
+    override suspend fun regenerateStep(
+        problemText: String,
+        step: ProblemStepEntity,
+        priorSteps: List<ProblemStepEntity>,
+        matchedKnowledge: KnowledgeComponentEntity?
+    ): RegeneratedStepResult = RegeneratedStepResult(
+        success = false,
+        verificationStatus = VerificationStatus.UNAVAILABLE,
+        errorMessage = "Live AI step regeneration requires Firebase AI Logic."
+    )
+
     override suspend fun evaluateClarificationCheck(
         studentQuestion: String,
         explanationGiven: String,
