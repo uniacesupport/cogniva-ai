@@ -1,10 +1,18 @@
 package com.example
 
+import com.example.domain.model.Discipline
+import com.example.domain.ai.LessonSectionRole
 import com.example.ui.components.AcademicMarkdownBlock
+import com.example.ui.components.compactJumpLabel
+import com.example.ui.components.extractStructuralMathForCell
 import com.example.ui.components.hasMarkdownBlockSyntax
 import com.example.ui.components.parseAcademicMarkdownBlocks
+import com.example.ui.components.splitMarkdownTableRow
+import com.example.ui.components.splitParagraphForReadability
+import com.example.ui.components.sectionEyebrow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -63,5 +71,72 @@ class AcademicMarkdownParserTest {
     @Test
     fun plainProseDoesNotTriggerMarkdownMode() {
         assertFalse(hasMarkdownBlockSyntax("Density is mass per unit volume, $\\rho = m/V$."))
+    }
+
+    @Test
+    fun parsesMarkdownTablesWithEscapedPipesAndPadsRows() {
+        val d = '$'
+        val table = """
+            | Law | Expression | Condition |
+            | --- | --- | --- |
+            | Absolute Value | $\|x\| \ge 0$ | All real ${d}x${d} |
+            | Quotient Rule | $\frac{f(x)}{g(x)}$ |
+        """.trimIndent()
+
+        assertTrue(hasMarkdownBlockSyntax(table))
+        val blocks = parseAcademicMarkdownBlocks(table)
+        assertEquals(1, blocks.size)
+        val parsed = blocks.single() as AcademicMarkdownBlock.Table
+        assertEquals(listOf("Law", "Expression", "Condition"), parsed.headers)
+        assertEquals(2, parsed.rows.size)
+        assertEquals(listOf("Absolute Value", "${d}|x| \\ge 0${d}", "All real ${d}x${d}"), parsed.rows[0])
+        assertEquals(listOf("Quotient Rule", "${d}\\frac{f(x)}{g(x)}${d}", ""), parsed.rows[1])
+        assertEquals(listOf("a|b", "c"), splitMarkdownTableRow("""| a\|b | c |"""))
+    }
+
+    @Test
+    fun extractsStructuralMathOnlyForPureFormulaCells() {
+        assertEquals(
+            """\lim_{x\to a} f(x)""",
+            extractStructuralMathForCell("""$\lim_{x\to a} f(x)$""")
+        )
+        assertEquals(
+            """\frac{a}{b}""",
+            extractStructuralMathForCell("""$$\frac{a}{b}$$""")
+        )
+        assertNull(extractStructuralMathForCell("Sum Law"))
+        assertNull(extractStructuralMathForCell("""Compare $\frac{a}{b}$ and ${'$'}c${'$'}"""))
+    }
+
+    @Test
+    fun splitsDenseParagraphsWhilePreservingMathAndDecimals() {
+        val d = '$'
+        val shortProse = "Limits describe local behavior near a point. Values at the point itself are not required."
+        assertEquals(listOf(shortProse), splitParagraphForReadability(shortProse))
+
+        val denseProse =
+            "A rational function often evaluates to 0/0 when ${d}x = 2.0${d} is substituted directly into the denominator. " +
+            "This indeterminate form tells us algebraic cancellation is needed before drawing conclusions about the limit. " +
+            "Factoring the numerator reveals a common factor ${d}(x - 2)${d} that disappears everywhere except at the hole. " +
+            "Once simplified, substituting ${d}x = 2.5${d} or ${d}x = 2.0${d} yields the exact limiting value cleanly."
+        val chunks = splitParagraphForReadability(denseProse)
+        assertEquals(2, chunks.size)
+        assertTrue(chunks[0].contains("2.0"))
+        assertTrue(chunks[1].contains("${d}(x - 2)${d}"))
+        assertTrue(chunks[1].contains("2.5"))
+    }
+
+    @Test
+    fun compactJumpLabelNeverEndsOnStopWordAndEyebrowsAdaptByDiscipline() {
+        assertEquals("The Intuition", compactJumpLabel("The Intuition of Approaching Values"))
+        assertFalse(compactJumpLabel("1. Fundamental Laws of Motion and Forces").endsWith(" of"))
+
+        assertEquals("CORE THEORETICAL FOUNDATION", sectionEyebrow(LessonSectionRole.CONCEPT, Discipline.MATHEMATICS))
+        assertEquals("COMPUTATIONAL TOOLKIT", sectionEyebrow(LessonSectionRole.REFERENCE, Discipline.PHYSICS))
+        assertEquals("METHODOLOGICAL DERIVATION", sectionEyebrow(LessonSectionRole.PROCESS, Discipline.ENGINEERING))
+
+        assertEquals("CORE CONCEPT & FRAMING", sectionEyebrow(LessonSectionRole.CONCEPT, Discipline.HUMANITIES))
+        assertEquals("KEY REFERENCE", sectionEyebrow(LessonSectionRole.REFERENCE, Discipline.ECONOMICS))
+        assertEquals("MECHANISM & PROCESS", sectionEyebrow(LessonSectionRole.PROCESS, Discipline.BIOLOGY))
     }
 }

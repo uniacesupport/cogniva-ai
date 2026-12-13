@@ -76,6 +76,7 @@ import com.example.data.local.entity.ProblemStepEntity
 import com.example.domain.ai.StepChoicesResult
 import com.example.domain.model.DialogueMessageType
 import com.example.domain.model.DialogueRole
+import com.example.domain.model.StepInstructionalRole
 import com.example.domain.model.VerificationStatus
 import com.example.ui.theme.ScholarCobalt
 import com.example.ui.theme.ScholarCobaltDark
@@ -102,8 +103,11 @@ fun RoadmapStepItem(
     onDismissChoices: () -> Unit,
     onRetryAttempt: (String) -> Unit,
     onRetryPlan: () -> Unit = {},
+    isReadOnly: Boolean = false,
+    dependencyBadge: String? = null,
     modifier: Modifier = Modifier
 ) {
+    val roleLabel = StepInstructionalRole.fromStored(step.stepRole)?.label
     val accentBlue = if (MaterialTheme.colorScheme.background == com.example.ui.theme.NightScholarBg) {
         ScholarCobaltDark
     } else {
@@ -262,7 +266,22 @@ fun RoadmapStepItem(
                                     animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
                                 )
                         ) {
+                            val hasRevealedTurn = turnsForStep.any {
+                                it.messageType == DialogueMessageType.HINT.name &&
+                                    it.content.contains("Revealed ·")
+                            }
+                            val cleanFormula = step.keyFormulaLatex.trim()
+                                .removePrefix("$$").removeSuffix("$$")
+                                .removePrefix("$").removeSuffix("$")
+                                .trim()
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                if (!roleLabel.isNullOrBlank() || !dependencyBadge.isNullOrBlank()) {
+                                    StepMetaPillsRow(
+                                        roleLabel = roleLabel,
+                                        dependencyBadge = dependencyBadge,
+                                        accentColor = StatusVerifiedGreen
+                                    )
+                                }
                                 MathFormattedText(
                                     text = step.promptQuestion,
                                     style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
@@ -271,8 +290,44 @@ fun RoadmapStepItem(
                                 StepDialogueList(
                                     turns = turnsForStep,
                                     isProcessing = isProcessing,
-                                    onRetryAttempt = onRetryAttempt
+                                    onRetryAttempt = onRetryAttempt,
+                                    isReadOnly = isReadOnly || isCompleted
                                 )
+                                if (!hasRevealedTurn && cleanFormula.isNotBlank()) {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        MathFormattedText(
+                                            text = "$$$cleanFormula$$",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                        )
+                                    }
+                                }
+                                if (!hasRevealedTurn && step.requiredOutputSummary.isNotBlank()) {
+                                    Row(
+                                        verticalAlignment = Alignment.Top,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = "Result:",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = StatusVerifiedGreen,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        MathFormattedText(
+                                            text = step.requiredOutputSummary.trim(),
+                                            style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -343,8 +398,28 @@ fun RoadmapStepItem(
                             }
                         }
 
+                        if (!roleLabel.isNullOrBlank() || !dependencyBadge.isNullOrBlank()) {
+                            StepMetaPillsRow(
+                                roleLabel = roleLabel,
+                                dependencyBadge = dependencyBadge,
+                                accentColor = accentBlue
+                            )
+                        }
+
                         val isPlanFailed = step.verificationStatus == VerificationStatus.FAILED.name
                         val hasFailedTurn = turnsForStep.any { it.verificationStatus == VerificationStatus.FAILED.name }
+
+                        if (isPhaseActive &&
+                            !isPlanFailed &&
+                            step.objective.isNotBlank() &&
+                            !step.objective.trim().equals(step.promptQuestion.trim(), ignoreCase = true)
+                        ) {
+                            MathFormattedText(
+                                text = step.objective.trim(),
+                                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
 
                         if (!(isPlanFailed && hasFailedTurn)) {
                             MathFormattedText(
@@ -361,9 +436,10 @@ fun RoadmapStepItem(
                                 isProcessing = isProcessing,
                                 isPlanFailed = isPlanFailed,
                                 onRetryAttempt = onRetryAttempt,
-                                onRetryPlan = onRetryPlan
+                                onRetryPlan = onRetryPlan,
+                                isReadOnly = isReadOnly
                             )
-                        } else if (isPhaseActive && isPlanFailed) {
+                        } else if (!isReadOnly && isPhaseActive && isPlanFailed) {
                             OutlinedButton(
                                 onClick = onRetryPlan,
                                 enabled = !isProcessing,
@@ -432,11 +508,57 @@ fun RoadmapStepItem(
 }
 
 @Composable
+private fun StepMetaPillsRow(
+    roleLabel: String?,
+    dependencyBadge: String?,
+    accentColor: androidx.compose.ui.graphics.Color,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (!roleLabel.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = accentColor.copy(alpha = 0.12f)
+            ) {
+                Text(
+                    text = roleLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = accentColor,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
+        }
+        if (!dependencyBadge.isNullOrBlank()) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+            ) {
+                Text(
+                    text = dependencyBadge,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
 fun Stage6VerificationCard(
     turns: List<DialogueTurnEntity>,
     isCompleted: Boolean,
     isProcessing: Boolean,
     onRetryAttempt: (String) -> Unit,
+    isReadOnly: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val accentColor by animateColorAsState(
@@ -522,7 +644,8 @@ fun Stage6VerificationCard(
                 StepDialogueList(
                     turns = turns,
                     isProcessing = isProcessing,
-                    onRetryAttempt = onRetryAttempt
+                    onRetryAttempt = onRetryAttempt,
+                    isReadOnly = isReadOnly || isCompleted
                 )
 
                 AnimatedVisibility(
@@ -543,7 +666,8 @@ fun StepDialogueList(
     isProcessing: Boolean = false,
     isPlanFailed: Boolean = false,
     onRetryAttempt: (String) -> Unit,
-    onRetryPlan: () -> Unit = {}
+    onRetryPlan: () -> Unit = {},
+    isReadOnly: Boolean = false
 ) {
     val lastStudentContent = turns.lastOrNull {
         it.role == DialogueRole.STUDENT.name
@@ -690,7 +814,7 @@ fun StepDialogueList(
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
 
-                                if (status == VerificationStatus.FAILED && index == turns.lastIndex) {
+                                if (!isReadOnly && status == VerificationStatus.FAILED && index == turns.lastIndex) {
                                     if (!lastStudentContent.isNullOrBlank()) {
                                         OutlinedButton(
                                             onClick = { onRetryAttempt(lastStudentContent) },

@@ -42,6 +42,49 @@ enum class HintLevel(val level: Int, val label: String) {
     FULL_EXPLANATION(5, "Full Explanation (Assisted)")
 }
 
+enum class AssistanceType(val label: String, val severity: Int) {
+    NONE("Independent", 0),
+    CLARIFICATION("Explanation-assisted", 1),
+    CHOICE_SCAFFOLD("Choice-assisted", 2),
+    HINT("Hint-assisted", 3),
+    REVEALED("Fully assisted", 4);
+
+    companion object {
+        fun fromStored(value: String?): AssistanceType =
+            entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: NONE
+
+        fun highest(a: AssistanceType, b: AssistanceType): AssistanceType =
+            if (a.severity >= b.severity) a else b
+    }
+}
+
+enum class TutoringMode(val label: String, val shortDescription: String) {
+    GUIDED_SOCRATIC("Guided Socratic", "Reason step by step with evaluation and hints"),
+    WORKED_SOLUTION("Worked Solution", "Reveal connected steps one at a time (assisted)");
+
+    companion object {
+        fun fromStored(value: String?): TutoringMode =
+            entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: GUIDED_SOCRATIC
+    }
+}
+
+enum class StepInstructionalRole(val label: String) {
+    IDENTIFY("Concept"),
+    CONVERT("Conversion"),
+    SETUP("Setup"),
+    SUBSTITUTE("Substitution"),
+    CALCULATE("Calculation"),
+    DERIVE("Derivation"),
+    ANALYZE("Analysis"),
+    VERIFY("Verification");
+
+    companion object {
+        fun fromStored(value: String?): StepInstructionalRole? =
+            if (value.isNullOrBlank()) null
+            else entries.firstOrNull { it.name.equals(value.trim(), ignoreCase = true) }
+    }
+}
+
 enum class SocraticQuestionCategory(val label: String) {
     PRIOR_KNOWLEDGE("A. Prior Knowledge"),
     PROBLEM_DECOMPOSITION("B. Problem Decomposition"),

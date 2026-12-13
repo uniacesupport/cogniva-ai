@@ -1,8 +1,13 @@
 package com.example
 
 import com.example.data.local.entity.KnowledgeComponentEntity
+import com.example.domain.ai.CognivaCourse
+import com.example.domain.ai.CourseCurriculumSkill
+import com.example.domain.ai.CourseCurriculumUnit
 import com.example.domain.engine.TutoringFlowSupport
+import com.example.domain.model.Discipline
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
 
@@ -117,5 +122,42 @@ class TutoringFlowSupportTest {
                 knowledgeComponent = null
             )
         )
+    }
+
+    @Test
+    fun findMatchingCourseSkill_matchesSkillFromPracticePrompt() {
+        val course = CognivaCourse(
+            id = "crs_1",
+            courseTitle = "Fundamentals of Fluid Mechanics",
+            discipline = Discipline.ENGINEERING,
+            sourceText = "Syllabus",
+            units = listOf(
+                CourseCurriculumUnit(
+                    id = "u1",
+                    unitNumber = 1,
+                    title = "Introduction and Basic Concepts",
+                    skills = listOf(
+                        CourseCurriculumSkill(
+                            id = "s1",
+                            name = "Distinguish between fluids and solids",
+                            description = "Compare shear stress response",
+                            isSelected = true
+                        ),
+                        CourseCurriculumSkill(
+                            id = "s2",
+                            name = "Identify commonalities between liquids and gases",
+                            description = "Explain flow under shear",
+                            isSelected = true
+                        )
+                    )
+                )
+            )
+        )
+
+        val prompt = "Guide me through understanding and applying: Distinguish between fluids and solids (Fundamentals of Fluid Mechanics)"
+        val matched = TutoringFlowSupport.findMatchingCourseSkill(course, prompt)
+        assertNotNull(matched)
+        assertEquals("s1", matched?.id)
+        assertEquals("Distinguish between fluids and solids", matched?.name)
     }
 }

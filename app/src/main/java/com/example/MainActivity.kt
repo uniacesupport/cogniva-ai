@@ -522,6 +522,12 @@ fun CognivaAppRoot(
                                 onRevealStep = { sid ->
                                     viewModel.revealCurrentStep(sid)
                                 },
+                                onRevealNextWorkedStep = { sid ->
+                                    viewModel.revealNextWorkedStep(sid)
+                                },
+                                onSetTutoringMode = { sid, mode ->
+                                    viewModel.setTutoringMode(sid, mode)
+                                },
                                 onRequestWhyClarification = { sid, q ->
                                     viewModel.requestWhyClarification(sid, q)
                                 },
@@ -932,6 +938,9 @@ fun CognivaAppRoot(
                         onRegenerateLesson = { viewModel.retryOrRegenerateCourseSkillLesson(forceRegenerate = true) },
                         onToggleMastery = { courseId, skillId ->
                             viewModel.toggleCourseSkillMastery(courseId, skillId)
+                        },
+                        onSetMastery = { courseId, skillId, isMastered ->
+                            viewModel.setCourseSkillMastery(courseId, skillId, isMastered)
                         },
                         onPracticeSkill = { skillTitle, discipline ->
                             launchPracticeFromCourse(

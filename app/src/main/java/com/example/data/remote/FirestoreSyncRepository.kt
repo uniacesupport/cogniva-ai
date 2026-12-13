@@ -56,6 +56,7 @@ data class RemoteTutoringSession(
     val independentCompleted: Boolean = false,
     val hintsUsedCount: Long = 0L,
     val clarificationCount: Long = 0L,
+    val tutoringMode: String = "GUIDED_SOCRATIC",
     val createdAt: Timestamp? = null,
     val updatedAt: Timestamp? = null
 )
@@ -75,6 +76,7 @@ data class RemoteLearningAttempt(
     val usedHint: Boolean = false,
     val maxHintLevel: Long = 0L,
     val clarificationRequested: Boolean = false,
+    val assistanceType: String = "NONE",
     val misconceptionTag: String? = null,
     val createdAt: Timestamp? = null,
     val updatedAt: Timestamp? = null
@@ -390,6 +392,7 @@ class FirestoreSyncRepository(
                 "independentCompleted" to session.independentCompleted,
                 "hintsUsedCount" to session.hintsUsedCount.coerceIn(0, 200),
                 "clarificationCount" to session.clarificationCount.coerceIn(0, 200),
+                "tutoringMode" to session.tutoringMode,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             ).filterValues { it != null }
@@ -418,6 +421,7 @@ class FirestoreSyncRepository(
                     "independentCompleted" to session.independentCompleted,
                     "hintsUsedCount" to session.hintsUsedCount.coerceIn(0, 200),
                     "clarificationCount" to session.clarificationCount.coerceIn(0, 200),
+                    "tutoringMode" to session.tutoringMode,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
                 try {
@@ -505,6 +509,7 @@ class FirestoreSyncRepository(
                 "usedHint" to attempt.usedHint,
                 "maxHintLevel" to attempt.maxHintLevel.coerceIn(0, 5),
                 "clarificationRequested" to attempt.clarificationRequested,
+                "assistanceType" to attempt.assistanceType,
                 "misconceptionTag" to attempt.misconceptionTag?.take(300),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()

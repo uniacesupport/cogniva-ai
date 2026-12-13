@@ -161,17 +161,18 @@ private val MULTI_CHAR_UNITS = setOf(
     "kg", "mg", "ug", "cm", "mm", "km", "um", "nm",
     "ms", "us", "ns", "min", "hr", "hrs",
     "Hz", "kHz", "MHz", "GHz", "rad", "deg", "mol", "mmol",
-    "kPa", "MPa", "GPa", "Pa", "kJ", "MJ", "kW", "MW",
-    "mV", "kV", "mA", "uA", "mL", "uL", "eV", "keV", "MeV",
+    "kPa", "MPa", "GPa", "Pa", "kJ", "MJ", "kW", "MW", "GW", "TW", "mW", "uW", "μW",
+    "mV", "kV", "MV", "mA", "uA", "μA", "mL", "uL", "eV", "keV", "MeV",
+    "kΩ", "MΩ", "GΩ", "mΩ", "pF", "nF", "uF", "μF", "mF", "dB", "Wb",
     "atm", "bar", "cal", "kcal", "mph", "fps", "rpm"
 )
 
-private val SINGLE_CHAR_UNITS = setOf("m", "s", "g", "N", "J", "W", "V", "A", "K", "C", "L", "h")
+private val SINGLE_CHAR_UNITS = setOf("m", "s", "g", "N", "J", "W", "V", "A", "K", "C", "L", "h", "F", "Ω")
 
 private val SUBSCRIPT_BASELINE = BaselineShift(-0.16f)
 private val SUPERSCRIPT_BASELINE = BaselineShift(0.28f)
-private val FRAC_NUM_BASELINE = BaselineShift(0.22f)
-private val FRAC_DEN_BASELINE = BaselineShift(-0.14f)
+private val FRAC_NUM_BASELINE = BaselineShift(0.14f)
+private val FRAC_DEN_BASELINE = BaselineShift(-0.08f)
 
 private data class InlineRun(
     val text: String,
@@ -302,16 +303,31 @@ private fun splitInlineRuns(raw: String): List<InlineRun> {
                 continue
             }
         }
+        if (raw.startsWith("\\$", i)) {
+            proseBuf.append('$')
+            i += 2
+            continue
+        }
         if (raw[i] == '$' && (i == 0 || raw[i - 1] != '\\') && !isCurrencyToken(raw, i)) {
             val close = findClosingDollar(raw, i + 1)
             if (close > i + 1) {
                 val inner = raw.substring(i + 1, close)
-                maybeAddSpaceBeforeMath(inner)
-                flushProse()
-                runs.add(InlineRun(inner, isMath = true, isBold = inBold))
-                i = close + 1
-                if (needsSpaceAfterMath(raw, i)) proseBuf.append(' ')
-                continue
+                val looksLikeStrayProseBridge =
+                    (inner.startsWith(",") || inner.startsWith(".") || inner.startsWith(";") ||
+                        inner.startsWith("?") || inner.startsWith("!")) &&
+                        !inner.contains('\\') &&
+                        inner.split(Regex("""\s+""")).count { tok ->
+                            val clean = tok.trim(',', '.', ';', ':', '?', '!', '(', ')')
+                            clean.length >= 2 && clean.all { it.isLetter() }
+                        } >= 2
+                if (!looksLikeStrayProseBridge) {
+                    maybeAddSpaceBeforeMath(inner)
+                    flushProse()
+                    runs.add(InlineRun(inner, isMath = true, isBold = inBold))
+                    i = close + 1
+                    if (needsSpaceAfterMath(raw, i)) proseBuf.append(' ')
+                    continue
+                }
             }
         }
 
@@ -568,11 +584,13 @@ private fun AnnotatedString.Builder.appendFormattedLoop(
             if (mid > i && end > mid) {
                 val num = text.substring(i + 1, mid)
                 val den = text.substring(mid + 1, end)
-                withStyle(SpanStyle(fontSize = 0.74.em, baselineShift = FRAC_NUM_BASELINE, fontFamily = StixTwoMathFontFamily)) {
+                withStyle(SpanStyle(fontSize = 0.88.em, baselineShift = FRAC_NUM_BASELINE, fontFamily = StixTwoMathFontFamily)) {
                     appendFormattedLoop(num, inMathMode = true, forcedUpright = forcedUpright)
                 }
-                append("⁄")
-                withStyle(SpanStyle(fontSize = 0.74.em, baselineShift = FRAC_DEN_BASELINE, fontFamily = StixTwoMathFontFamily)) {
+                withStyle(SpanStyle(fontFamily = StixTwoMathFontFamily)) {
+                    append(" / ")
+                }
+                withStyle(SpanStyle(fontSize = 0.88.em, baselineShift = FRAC_DEN_BASELINE, fontFamily = StixTwoMathFontFamily)) {
                     appendFormattedLoop(den, inMathMode = true, forcedUpright = forcedUpright)
                 }
                 i = end + 1

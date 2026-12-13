@@ -98,7 +98,8 @@ class FirebaseDeclinedAiGateway : CognivaAiGateway {
         studentResponse: String,
         problemText: String,
         matchedKnowledge: KnowledgeComponentEntity?,
-        recentDialogue: List<String>
+        recentDialogue: List<String>,
+        unsatisfiedPrerequisites: List<ProblemStepEntity>
     ): ReasoningEvaluation {
         val trimmed = studentResponse.trim()
         val lower = trimmed.lowercase(Locale.ROOT)

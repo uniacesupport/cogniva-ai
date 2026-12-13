@@ -90,6 +90,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -115,20 +116,48 @@ import kotlinx.coroutines.launch
 private const val READER_PREFS_NAME = "cogniva_reader_prefs"
 private const val KEY_FONT_SCALE = "lesson_font_scale"
 
+private val STOP_WORDS = setOf(
+    "of", "and", "or", "the", "a", "an", "in", "on", "at", "to", "for", "with", "by", "from", "its", "their", "that", "as", "vs", "vs."
+)
+
 internal fun compactJumpLabel(rawTitle: String): String {
     val cleaned = rawTitle
         .replace(Regex("""^[0-9]+[.)]\s*"""), "")
         .replace(Regex("""\s+"""), " ")
         .trim()
-    if (cleaned.length <= 22) return cleaned
-    val words = cleaned.split(" ")
-    return buildString {
-        for (word in words) {
-            if (isNotEmpty() && length + 1 + word.length > 21) break
-            if (isNotEmpty()) append(" ")
-            append(word)
-        }
-    }.trim().ifBlank { cleaned.take(20) + "…" }
+    if (cleaned.length <= 24) return cleaned
+    val words = cleaned.split(" ").filter { it.isNotBlank() }
+    val selected = mutableListOf<String>()
+    var currentLen = 0
+    for (word in words) {
+        val nextLen = if (selected.isEmpty()) word.length else currentLen + 1 + word.length
+        if (selected.isNotEmpty() && nextLen > 24) break
+        selected.add(word)
+        currentLen = nextLen
+    }
+    while (selected.size > 1 && selected.last().lowercase() in STOP_WORDS) {
+        selected.removeAt(selected.lastIndex)
+    }
+    return selected.joinToString(" ").trim().ifBlank { cleaned.take(22) + "…" }
+}
+
+internal fun sectionEyebrow(role: LessonSectionRole, discipline: Discipline): String {
+    val isQuant = discipline in setOf(
+        Discipline.MATHEMATICS,
+        Discipline.PHYSICS,
+        Discipline.CHEMISTRY,
+        Discipline.ENGINEERING,
+        Discipline.COMPUTER_SCIENCE
+    )
+    return when (role) {
+        LessonSectionRole.CONCEPT -> if (isQuant) "CORE THEORETICAL FOUNDATION" else "CORE CONCEPT & FRAMING"
+        LessonSectionRole.REFERENCE -> if (isQuant) "COMPUTATIONAL TOOLKIT" else "KEY REFERENCE"
+        LessonSectionRole.CONDITIONS -> if (isQuant) "ASSUMPTIONS & VALIDITY" else "CONTEXT & SCOPE"
+        LessonSectionRole.COMPARISON -> "COMPARATIVE OVERVIEW"
+        LessonSectionRole.PROCESS -> if (isQuant) "METHODOLOGICAL DERIVATION" else "MECHANISM & PROCESS"
+        LessonSectionRole.TRAPS -> if (isQuant) "COMMON TRAPS & PITFALLS" else "COMMON MISCONCEPTIONS"
+        LessonSectionRole.TAKEAWAYS -> "KEY TAKEAWAYS"
+    }
 }
 
 private fun containsLatexNotation(text: String): Boolean =
@@ -164,6 +193,9 @@ fun CourseLessonOverlay(
     onRetryLesson: () -> Unit,
     onRegenerateLesson: () -> Unit,
     onToggleMastery: (courseId: String, skillId: String) -> Unit,
+    onSetMastery: (courseId: String, skillId: String, isMastered: Boolean) -> Unit = { courseId, skillId, _ ->
+        onToggleMastery(courseId, skillId)
+    },
     onPracticeSkill: (skillTitle: String, discipline: Discipline) -> Unit,
     onDrillSkill: (skillTitle: String, discipline: Discipline) -> Unit,
     modifier: Modifier = Modifier
@@ -201,6 +233,17 @@ fun CourseLessonOverlay(
     var isSolutionRevealed by remember(skill.id) { mutableStateOf(false) }
     var selectedChoiceIndex by remember(skill.id) { mutableStateOf<Int?>(null) }
     var isCheckSubmitted by remember(skill.id) { mutableStateOf(false) }
+
+    val isCheckPassed = skill.lesson != null &&
+        isCheckSubmitted &&
+        selectedChoiceIndex == skill.lesson.correctChoiceIndex
+
+    // Automatically mark the skill as Mastered as soon as the student passes the Quick Check
+    LaunchedEffect(isCheckPassed, skill.id) {
+        if (isCheckPassed && !isMastered) {
+            onSetMastery(course.id, skill.id, true)
+        }
+    }
 
     LaunchedEffect(skill.id) {
         listState.scrollToItem(0)
@@ -436,8 +479,8 @@ fun CourseLessonOverlay(
                     modifier = Modifier
                         .fillMaxSize()
                         .widthIn(max = 700.dp),
-                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(22.dp)
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 22.dp),
+                    verticalArrangement = Arrangement.spacedBy(26.dp)
                 ) {
                     // Item 0: Lesson Title + Mastery Toggle
                     item {
@@ -635,18 +678,21 @@ fun CourseLessonOverlay(
                                 }
                             }
 
-                            // Why It Matters Callout (Left Accent Bar)
+                            // Why It Matters Callout (Theme-safe high contrast)
                             if (whyItMattersText.isNotBlank()) {
                                 item {
+                                    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+                                    val accent = if (isDark) Color(0xFF93C5FD) else ScholarCobalt
+                                    val bg = if (isDark) Color(0xFF3B82F6).copy(alpha = 0.12f) else ScholarCobalt.copy(alpha = 0.08f)
                                     EditorialAccentCallout(
                                         label = "WHY IT MATTERS",
                                         icon = Icons.Outlined.Lightbulb,
-                                        accentColor = ScholarCobalt,
-                                        containerColor = ScholarCobalt.copy(alpha = 0.08f)
+                                        accentColor = accent,
+                                        containerColor = bg
                                     ) {
                                         MathFormattedText(
                                             text = whyItMattersText,
-                                            style = bodyMediumStyle.copy(fontWeight = FontWeight.Medium),
+                                            style = bodyMediumStyle.copy(fontWeight = FontWeight.Medium, lineHeight = 23.sp),
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
                                     }
@@ -685,7 +731,7 @@ fun CourseLessonOverlay(
                                 }
                             }
 
-                            // Dynamically Ordered, Discipline-Adaptive Lesson Sections
+                            // Dynamically Ordered, Discipline-Adaptive Editorial Lesson Sections
                             resolvedSections.forEachIndexed { idx, section ->
                                 item(key = "section_${skill.id}_${idx}_${section.title}") {
                                     DynamicSectionBlock(
@@ -698,30 +744,53 @@ fun CourseLessonOverlay(
                                 }
                             }
 
-                            // Interactive Applied Example (shown only when present, titled authentically for the discipline)
+                            // Interactive Applied Example (Textbook anatomy: PROBLEM / SCENARIO -> walkthrough -> CONCLUSION)
                             if (hasWorkedExample) {
-                                val resolvedExampleTitle = lesson.exampleLabel.ifBlank { "Example" }
+                                val resolvedExampleTitle = lesson.exampleLabel.ifBlank { "Applied Example" }
                                 item {
+                                    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+                                    val exampleAccent = if (isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .animateContentSize(animationSpec = tween(durationMillis = 250, easing = FastOutSlowInEasing)),
-                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                        verticalArrangement = Arrangement.spacedBy(14.dp)
                                     ) {
-                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-                                        Text(
-                                            text = resolvedExampleTitle.uppercase(),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            letterSpacing = 0.9.sp
-                                        )
-                                        if (lesson.workedExampleProblem.isNotBlank()) {
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                                        Column(
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                            modifier = Modifier.padding(top = 6.dp)
+                                        ) {
+                                            Text(
+                                                text = "APPLIED EXAMPLE",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = exampleAccent,
+                                                letterSpacing = 1.0.sp
+                                            )
                                             MathFormattedText(
-                                                text = lesson.workedExampleProblem,
-                                                style = bodyMediumStyle.copy(fontWeight = FontWeight.Medium),
+                                                text = resolvedExampleTitle,
+                                                style = MaterialTheme.typography.titleLarge.copy(
+                                                    fontWeight = FontWeight.Bold
+                                                ),
                                                 color = MaterialTheme.colorScheme.onSurface
                                             )
+                                        }
+                                        if (lesson.workedExampleProblem.isNotBlank()) {
+                                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Text(
+                                                    text = "PROBLEM / SCENARIO",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    letterSpacing = 0.9.sp
+                                                )
+                                                SmartMathContent(
+                                                    text = lesson.workedExampleProblem,
+                                                    style = bodyMediumStyle.copy(lineHeight = 23.sp),
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                            }
                                         }
 
                                         if (lesson.workedExampleSteps.isNotEmpty() || lesson.workedExampleSolution.isNotBlank()) {
@@ -751,15 +820,9 @@ fun CourseLessonOverlay(
                                                 exit = fadeOut(tween(180)) + shrinkVertically(tween(220, easing = FastOutSlowInEasing))
                                             ) {
                                                 Column(
-                                                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                                                    modifier = Modifier.padding(top = 4.dp)
+                                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                                    modifier = Modifier.padding(top = 6.dp)
                                                 ) {
-                                                    Text(
-                                                        text = resolvedExampleTitle,
-                                                        style = MaterialTheme.typography.labelMedium,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = StatusVerifiedGreen
-                                                    )
                                                     val parsedSolution = remember(skill.id, lesson) {
                                                         if (lesson.workedExampleSteps.isNotEmpty()) {
                                                             SolutionStepParser.fromStructured(
@@ -781,10 +844,11 @@ fun CourseLessonOverlay(
                                                             onPracticeExample = { onPracticeSkill(skill.name, course.discipline) }
                                                         )
                                                     } else {
-                                                        SmartMathContent(
+                                                        AcademicMarkdownMathText(
                                                             text = lesson.workedExampleSolution,
                                                             style = bodyMediumStyle,
-                                                            color = MaterialTheme.colorScheme.onSurface
+                                                            color = MaterialTheme.colorScheme.onSurface,
+                                                            accentColor = exampleAccent
                                                         )
                                                     }
                                                 }
@@ -797,26 +861,29 @@ fun CourseLessonOverlay(
                             // Crisp Quick Takeaways Callout (only when not already included as a TAKEAWAYS section)
                             if (showSeparateTakeaways) {
                                 item {
+                                    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+                                    val accent = if (isDark) Color(0xFF93C5FD) else ScholarCobalt
+                                    val bg = if (isDark) Color(0xFF3B82F6).copy(alpha = 0.12f) else ScholarCobalt.copy(alpha = 0.08f)
                                     EditorialAccentCallout(
                                         label = "KEY TAKEAWAYS",
                                         icon = Icons.Outlined.Lightbulb,
-                                        accentColor = ScholarCobalt,
-                                        containerColor = ScholarCobalt.copy(alpha = 0.08f)
+                                        accentColor = accent,
+                                        containerColor = bg
                                     ) {
-                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                             lesson.quickTakeaways.forEach { bullet ->
                                                 Row(
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                                     verticalAlignment = Alignment.Top
                                                 ) {
                                                     Text(
                                                         text = "•",
                                                         style = bodyMediumStyle.copy(fontWeight = FontWeight.Bold),
-                                                        color = ScholarCobalt
+                                                        color = accent
                                                     )
                                                     MathFormattedText(
                                                         text = bullet,
-                                                        style = bodyMediumStyle,
+                                                        style = bodyMediumStyle.copy(lineHeight = 22.sp),
                                                         color = MaterialTheme.colorScheme.onSurface,
                                                         modifier = Modifier.weight(1f)
                                                     )
@@ -869,10 +936,11 @@ fun CourseLessonOverlay(
                                                 isSelected -> MaterialTheme.colorScheme.primary
                                                 else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
                                             }
+                                            val isDarkChoiceSurface = MaterialTheme.colorScheme.background.luminance() < 0.5f
                                             val bgCol = when {
-                                                isCheckSubmitted && isCorrectChoice -> StatusVerifiedContainer.copy(alpha = 0.55f)
-                                                isCheckSubmitted && isSelected && !isCorrectChoice -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
-                                                isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                                isCheckSubmitted && isCorrectChoice -> if (isDarkChoiceSurface) StatusVerifiedGreen.copy(alpha = 0.16f) else StatusVerifiedContainer.copy(alpha = 0.55f)
+                                                isCheckSubmitted && isSelected && !isCorrectChoice -> if (isDarkChoiceSurface) StatusUnavailableCrimson.copy(alpha = 0.18f) else MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
+                                                isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (isDarkChoiceSurface) 0.38f else 0.45f)
                                                 else -> MaterialTheme.colorScheme.surface
                                             }
                                             Surface(
@@ -950,11 +1018,37 @@ fun CourseLessonOverlay(
                                                 }
                                                 FlowRow(
                                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                                    modifier = Modifier.padding(top = 2.dp)
                                                 ) {
-                                                    if (gotItRight && !isMastered) {
+                                                    if (isMastered) {
+                                                        Surface(
+                                                            color = StatusVerifiedGreen.copy(alpha = 0.14f),
+                                                            shape = RoundedCornerShape(8.dp),
+                                                            border = BorderStroke(1.dp, StatusVerifiedGreen.copy(alpha = 0.3f))
+                                                        ) {
+                                                            Row(
+                                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                            ) {
+                                                                Icon(
+                                                                    imageVector = Icons.Default.CheckCircle,
+                                                                    contentDescription = null,
+                                                                    tint = StatusVerifiedGreen,
+                                                                    modifier = Modifier.size(16.dp)
+                                                                )
+                                                                Text(
+                                                                    text = "Mastered · Quick Check Passed",
+                                                                    style = MaterialTheme.typography.labelMedium,
+                                                                    fontWeight = FontWeight.SemiBold,
+                                                                    color = StatusVerifiedGreen
+                                                                )
+                                                            }
+                                                        }
+                                                    } else if (gotItRight) {
                                                         FilledTonalButton(
-                                                            onClick = { onToggleMastery(course.id, skill.id) },
+                                                            onClick = { onSetMastery(course.id, skill.id, true) },
                                                             modifier = Modifier.defaultMinSize(minHeight = 44.dp)
                                                         ) {
                                                             Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -1115,19 +1209,28 @@ private fun DynamicSectionBlock(
     bodyMediumStyle: androidx.compose.ui.text.TextStyle,
     showTopDivider: Boolean
 ) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val icon = iconForSectionRole(section.role, discipline)
+    val eyebrow = sectionEyebrow(section.role, discipline)
+
+    val violetAccent = if (isDark) Color(0xFFA78BFA) else ScholarCobalt
+    val cyanAccent = if (isDark) Color(0xFF38BDF8) else Color(0xFF0369A1)
+    val cobaltAccent = if (isDark) Color(0xFF93C5FD) else ScholarCobalt
+    val trapAccent = if (isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
+
     when (section.role) {
         LessonSectionRole.TRAPS -> {
             EditorialAccentCallout(
                 label = section.title.uppercase(),
                 icon = icon,
-                accentColor = StatusPartialAmber,
-                containerColor = StatusPartialContainer.copy(alpha = 0.45f)
+                accentColor = trapAccent,
+                containerColor = if (isDark) Color(0xFFF59E0B).copy(alpha = 0.12f) else StatusPartialContainer.copy(alpha = 0.65f)
             ) {
-                SmartMathContent(
+                AcademicMarkdownMathText(
                     text = section.body,
-                    style = bodyMediumStyle,
-                    color = MaterialTheme.colorScheme.onSurface
+                    style = bodyMediumStyle.copy(lineHeight = 23.sp),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    accentColor = trapAccent
                 )
             }
         }
@@ -1135,84 +1238,89 @@ private fun DynamicSectionBlock(
             EditorialAccentCallout(
                 label = section.title.uppercase(),
                 icon = icon,
-                accentColor = ScholarCobalt,
-                containerColor = ScholarCobalt.copy(alpha = 0.08f)
+                accentColor = cobaltAccent,
+                containerColor = if (isDark) Color(0xFF3B82F6).copy(alpha = 0.12f) else ScholarCobalt.copy(alpha = 0.08f)
             ) {
-                SmartMathContent(
+                AcademicMarkdownMathText(
                     text = section.body,
-                    style = bodyMediumStyle,
-                    color = MaterialTheme.colorScheme.onSurface
+                    style = bodyMediumStyle.copy(lineHeight = 23.sp),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    accentColor = cobaltAccent
                 )
             }
         }
         LessonSectionRole.REFERENCE -> {
-            val useMathFont = remember(section.body) { containsLatexNotation(section.body) }
             OpenLessonSection(
+                eyebrow = eyebrow,
                 title = section.title,
-                icon = icon,
-                accentColor = ScholarCobalt,
+                accentColor = cyanAccent,
                 showTopDivider = showTopDivider
             ) {
-                SmartMathContent(
+                AcademicMarkdownMathText(
                     text = section.body,
-                    style = if (useMathFont) bodyMediumStyle.copy(fontFamily = StixTwoMathFontFamily) else bodyMediumStyle,
-                    color = MaterialTheme.colorScheme.onSurface
+                    style = bodyMediumStyle.copy(lineHeight = 23.sp),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    accentColor = cyanAccent
                 )
             }
         }
         LessonSectionRole.CONDITIONS -> {
             OpenLessonSection(
+                eyebrow = eyebrow,
                 title = section.title,
-                icon = icon,
-                accentColor = MaterialTheme.colorScheme.secondary,
+                accentColor = violetAccent,
                 showTopDivider = showTopDivider
             ) {
-                SmartMathContent(
+                AcademicMarkdownMathText(
                     text = section.body,
-                    style = bodyMediumStyle,
-                    color = MaterialTheme.colorScheme.onSurface
+                    style = bodyMediumStyle.copy(lineHeight = 23.sp),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    accentColor = violetAccent
                 )
             }
         }
         LessonSectionRole.COMPARISON -> {
             OpenLessonSection(
+                eyebrow = eyebrow,
                 title = section.title,
-                icon = icon,
-                accentColor = ScholarCobalt,
+                accentColor = cyanAccent,
                 showTopDivider = showTopDivider
             ) {
-                SmartMathContent(
+                AcademicMarkdownMathText(
                     text = section.body,
-                    style = bodyMediumStyle,
-                    color = MaterialTheme.colorScheme.onSurface
+                    style = bodyMediumStyle.copy(lineHeight = 23.sp),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    accentColor = cyanAccent
                 )
             }
         }
         LessonSectionRole.PROCESS -> {
             OpenLessonSection(
+                eyebrow = eyebrow,
                 title = section.title,
-                icon = icon,
-                accentColor = MaterialTheme.colorScheme.primary,
+                accentColor = violetAccent,
                 showTopDivider = showTopDivider
             ) {
-                SmartMathContent(
+                AcademicMarkdownMathText(
                     text = section.body,
-                    style = bodyMediumStyle,
-                    color = MaterialTheme.colorScheme.onSurface
+                    style = bodyMediumStyle.copy(lineHeight = 23.sp),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    accentColor = violetAccent
                 )
             }
         }
         LessonSectionRole.CONCEPT -> {
             OpenLessonSection(
+                eyebrow = eyebrow,
                 title = section.title,
-                icon = icon,
-                accentColor = MaterialTheme.colorScheme.primary,
+                accentColor = violetAccent,
                 showTopDivider = showTopDivider
             ) {
-                SmartMathContent(
+                AcademicMarkdownMathText(
                     text = section.body,
-                    style = bodyLargeStyle,
-                    color = MaterialTheme.colorScheme.onSurface
+                    style = bodyLargeStyle.copy(lineHeight = 25.sp),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    accentColor = violetAccent
                 )
             }
         }
@@ -1220,39 +1328,42 @@ private fun DynamicSectionBlock(
 }
 
 /**
- * Open, borderless editorial section that lets textbook prose and equations breathe across the screen
- * without confining text inside heavy bordered cards.
+ * Open, borderless textbook section using an uppercase role eyebrow, bold headline,
+ * and generous vertical breathing room matching published university courseware.
  */
 @Composable
 private fun OpenLessonSection(
+    eyebrow: String,
     title: String,
-    icon: ImageVector,
     accentColor: Color,
     showTopDivider: Boolean,
     content: @Composable () -> Unit
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         if (showTopDivider) {
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-        }
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = accentColor,
-                modifier = Modifier.size(18.dp)
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                modifier = Modifier.padding(bottom = 6.dp)
             )
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
+                text = eyebrow,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.0.sp
+                ),
                 color = accentColor
+            )
+            MathFormattedText(
+                text = title,
+                style = MaterialTheme.typography.titleLarge.copy(
+                    fontWeight = FontWeight.Bold
+                ),
+                color = MaterialTheme.colorScheme.onSurface
             )
         }
         content()

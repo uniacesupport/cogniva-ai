@@ -114,6 +114,15 @@ test("Owner can create and partially update profile and tutoring sessions, rejec
       pausedFromState: "WAITING_FOR_STUDENT",
       pausedStepIndex: 0,
       clarificationCount: 1,
+      tutoringMode: "WORKED_SOLUTION",
+      updatedAt: updated,
+    })
+  );
+
+  // Reject invalid tutoringMode
+  await assertFails(
+    sessionRef.update({
+      tutoringMode: "AUTO_SOLVE_ALL",
       updatedAt: updated,
     })
   );
@@ -175,7 +184,7 @@ test("DialogueTurn, LearningAttempt, and CustomKnowledge rules enforce ownership
       })
   );
 
-  // LearningAttempt valid write
+  // LearningAttempt valid write (assistanceType omitted remains backward compatible)
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).collection("attempts").doc("att_1").set({
       userId: ALICE_UID,
@@ -189,6 +198,46 @@ test("DialogueTurn, LearningAttempt, and CustomKnowledge rules enforce ownership
       usedHint: false,
       maxHintLevel: 0,
       clarificationRequested: false,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // LearningAttempt valid write with explicit assistanceType
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("attempts").doc("att_choice").set({
+      userId: ALICE_UID,
+      sessionId: "sess_101",
+      knowledgeComponentId: "kc_math_chain_rule",
+      conceptName: "Chain Rule",
+      discipline: "Mathematics",
+      topic: "Differential Calculus",
+      eligibleIndependent: false,
+      correct: true,
+      usedHint: false,
+      maxHintLevel: 0,
+      clarificationRequested: false,
+      assistanceType: "CHOICE_SCAFFOLD",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // LearningAttempt rejects invalid assistanceType value
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("attempts").doc("att_invalid_assist").set({
+      userId: ALICE_UID,
+      sessionId: "sess_101",
+      knowledgeComponentId: "kc_math_chain_rule",
+      conceptName: "Chain Rule",
+      discipline: "Mathematics",
+      topic: "Differential Calculus",
+      eligibleIndependent: false,
+      correct: false,
+      usedHint: false,
+      maxHintLevel: 0,
+      clarificationRequested: false,
+      assistanceType: "MAGIC_SHORTCUT",
       createdAt: created,
       updatedAt: created,
     })

@@ -86,6 +86,7 @@ jobs:
               echo "STORE_PASSWORD=$RELEASE_STORE_PASSWORD" >> "$GITHUB_ENV"
               echo "KEY_PASSWORD=$RELEASE_KEY_PASSWORD" >> "$GITHUB_ENV"
             else
+              echo "::warning::RELEASE_KEYSTORE_BASE64 secret not set; falling back to debug.keystore for release APK (do NOT distribute debug-signed APKs to Play Store)."
               cp debug.keystore my-upload-key.jks
               keytool -changealias -alias androiddebugkey -destalias upload \
                 -keystore my-upload-key.jks -storepass android -keypass android
@@ -97,6 +98,15 @@ jobs:
             echo "is_release=false" >> "$GITHUB_OUTPUT"
             echo "::notice::No recaptcha_site_key found; building Debug APK."
           fi
+
+      - name: Run Unit Tests
+        run: ./gradlew :app:testDebugUnitTest --no-daemon
+
+      - name: Run Firestore Rules Tests (when package.json is present)
+        if: hashFiles('package.json') != '' && hashFiles('firestore.test.js') != ''
+        run: |
+          npm ci --no-audit --no-fund
+          node --test firestore.test.js
 
       - name: Build Release APK
         if: steps.build_mode.outputs.is_release == 'true'

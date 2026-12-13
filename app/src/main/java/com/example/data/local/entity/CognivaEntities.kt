@@ -72,7 +72,8 @@ data class TutoringSessionEntity(
     val hintsUsedCount: Int,
     val clarificationCount: Int,
     val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val tutoringMode: String = "GUIDED_SOCRATIC"
 )
 
 @Entity(
@@ -105,7 +106,14 @@ data class ProblemStepEntity(
     val verificationStatus: String,
     val completed: Boolean = false,
     val completedIndependently: Boolean = false,
-    val hintsUsedForStep: Int = 0
+    val hintsUsedForStep: Int = 0,
+    val assistanceType: String = "NONE",
+    val stepRole: String = "",
+    val objective: String = "",
+    val validityRationale: String = "",
+    val prerequisiteStepIndices: String = "",
+    val requiredOutputSummary: String = "",
+    val keyFormulaLatex: String = ""
 )
 
 @Entity(
@@ -206,7 +214,8 @@ data class LearningAttemptEntity(
     val maxHintLevel: Int,
     val clarificationRequested: Boolean,
     val misconceptionTag: String?,
-    val timestamp: Long = System.currentTimeMillis()
+    val timestamp: Long = System.currentTimeMillis(),
+    val assistanceType: String = "NONE"
 )
 
 @Entity(tableName = "audit_logs")

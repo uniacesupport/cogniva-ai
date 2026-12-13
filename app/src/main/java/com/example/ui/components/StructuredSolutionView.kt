@@ -42,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -105,6 +106,8 @@ fun StructuredSolutionView(
     onPracticeExample: (() -> Unit)? = null
 ) {
     val resolvedColor = if (color == Color.Unspecified) MaterialTheme.colorScheme.onSurface else color
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val stepAccent = if (isDark) Color(0xFFA78BFA) else ScholarCobalt
     val totalSteps = solution.steps.size
     var stepByStepMode by remember(resetKey) { mutableStateOf(false) }
     var revealedStepCount by remember(resetKey) { mutableIntStateOf(1) }
@@ -161,75 +164,73 @@ fun StructuredSolutionView(
         solution.steps.take(visibleCount).forEachIndexed { idx, step ->
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Step Header Row
+                // Step Header Row with clean circular numbered badge
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Surface(
-                        color = ScholarCobalt.copy(alpha = 0.12f),
+                        color = stepAccent.copy(alpha = if (isDark) 0.18f else 0.12f),
                         shape = CircleShape,
-                        border = BorderStroke(1.dp, ScholarCobalt.copy(alpha = 0.3f)),
-                        modifier = Modifier.size(26.dp)
+                        border = BorderStroke(1.dp, stepAccent.copy(alpha = 0.4f)),
+                        modifier = Modifier
+                            .padding(top = 1.dp)
+                            .size(26.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Text(
                                 text = "${step.stepNumber}",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
-                                color = ScholarCobalt
+                                color = stepAccent
                             )
                         }
                     }
 
                     MathFormattedText(
-                        text = "Step ${step.stepNumber}: ${step.title}",
+                        text = step.title.ifBlank { "Step ${step.stepNumber}" },
                         style = style.copy(
-                            fontWeight = FontWeight.Bold,
-                            lineHeight = 21.sp
+                            fontWeight = FontWeight.SemiBold,
+                            lineHeight = 22.sp
                         ),
                         color = resolvedColor,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(top = 2.dp)
                     )
                 }
 
-                // Step Body Blocks (Prose + Centered Display Equations)
+                // Step Body Blocks (Prose + Spacious Centered Display Equations)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                        .padding(start = 38.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     step.blocks.forEach { block ->
                         when (block) {
                             is SolutionContentBlock.Explanation -> {
                                 MathFormattedText(
                                     text = block.text,
-                                    style = style.copy(lineHeight = 22.sp),
-                                    color = resolvedColor
+                                    style = style.copy(lineHeight = 23.sp),
+                                    color = resolvedColor.copy(alpha = 0.92f)
                                 )
                             }
                             is SolutionContentBlock.Equation -> {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.24f),
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.fillMaxWidth()
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        KatexEquationView(
-                                            latex = block.latex,
-                                            style = style.copy(fontFamily = StixTwoMathFontFamily),
-                                            color = resolvedColor
-                                        )
-                                    }
+                                    KatexEquationView(
+                                        latex = block.latex,
+                                        style = style.copy(fontFamily = StixTwoMathFontFamily),
+                                        color = resolvedColor
+                                    )
                                 }
                             }
                         }
@@ -239,8 +240,8 @@ fun StructuredSolutionView(
 
             if (idx < visibleCount - 1) {
                 HorizontalDivider(
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.32f),
-                    modifier = Modifier.padding(vertical = 2.dp)
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
+                    modifier = Modifier.padding(vertical = 4.dp)
                 )
             }
         }
@@ -270,37 +271,43 @@ fun StructuredSolutionView(
             visible = allStepsVisible && (!solution.finalAnswerLatex.isNullOrBlank() || !solution.conclusion.isNullOrBlank()),
             enter = fadeIn(tween(220)) + expandVertically(tween(240))
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            val resultBg = if (isDark) {
+                StatusVerifiedGreen.copy(alpha = 0.14f)
+            } else {
+                StatusVerifiedContainer.copy(alpha = 0.45f)
+            }
+            val resultAccent = if (isDark) Color(0xFF4ADE80) else StatusVerifiedGreen
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 solution.finalAnswerLatex?.takeIf { it.isNotBlank() }?.let { finalLatex ->
                     Surface(
-                        color = StatusVerifiedContainer.copy(alpha = 0.35f),
+                        color = resultBg,
                         shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.5.dp, StatusVerifiedGreen.copy(alpha = 0.65f)),
+                        border = BorderStroke(1.25.dp, resultAccent.copy(alpha = 0.55f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                .padding(horizontal = 14.dp, vertical = 14.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.CheckCircle,
                                     contentDescription = null,
-                                    tint = StatusVerifiedGreen,
+                                    tint = resultAccent,
                                     modifier = Modifier.size(15.dp)
                                 )
                                 Text(
                                     text = "FINAL RESULT",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = StatusVerifiedGreen,
-                                    letterSpacing = 0.8.sp
+                                    color = resultAccent,
+                                    letterSpacing = 1.0.sp
                                 )
                             }
                             KatexEquationView(
@@ -316,14 +323,25 @@ fun StructuredSolutionView(
                 }
 
                 solution.conclusion?.takeIf { it.isNotBlank() }?.let { conclusionText ->
-                    MathFormattedText(
-                        text = conclusionText,
-                        style = style.copy(
-                            fontWeight = FontWeight.Medium,
-                            lineHeight = 22.sp
-                        ),
-                        color = resolvedColor
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                        Text(
+                            text = "CONCLUSION",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = stepAccent,
+                            letterSpacing = 1.0.sp,
+                            modifier = Modifier.padding(top = 6.dp)
+                        )
+                        MathFormattedText(
+                            text = conclusionText,
+                            style = style.copy(
+                                fontWeight = FontWeight.Normal,
+                                lineHeight = 23.sp
+                            ),
+                            color = resolvedColor
+                        )
+                    }
                 }
             }
         }

@@ -50,6 +50,8 @@ import com.example.domain.model.CurriculumVersion
 import com.example.domain.model.Discipline
 import com.example.domain.model.OnboardingResolver
 import com.example.domain.model.OnboardingStartAction
+import com.example.domain.model.SessionState
+import com.example.domain.model.TutoringMode
 import com.example.domain.model.VerificationStatus
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.CancellationException
@@ -749,6 +751,20 @@ class CognivaViewModel(
     }
 
     /**
+     * Opens a completed historical session in explicit read-only review mode,
+     * ensuring no mutations or progress overwrites can occur.
+     */
+    fun reviewSession(sessionId: String) {
+        openSession(sessionId)
+    }
+
+    fun isSessionCompleted(sessionId: String): Boolean {
+        val current = activeSession.value
+        return current != null && current.id == sessionId &&
+            current.sessionState == SessionState.SESSION_COMPLETED.name
+    }
+
+    /**
      * Exits the currently displayed tutoring session back to the Tutor hub without
      * deleting, resetting, or modifying any persisted session state or history.
      */
@@ -1041,6 +1057,10 @@ class CognivaViewModel(
     }
 
     fun confirmProblemStatement(sessionId: String, confirmedText: String, discipline: Discipline) {
+        if (isSessionCompleted(sessionId)) {
+            _statusMessage.value = "Completed session is read-only and preserved in your history."
+            return
+        }
         if (confirmedText.isBlank()) {
             _statusMessage.value = "Please transcribe or enter the problem statement before confirming."
             return
@@ -1060,6 +1080,10 @@ class CognivaViewModel(
     }
 
     fun submitStudentResponse(sessionId: String, responseText: String) {
+        if (isSessionCompleted(sessionId)) {
+            _statusMessage.value = "Completed session is read-only and preserved in your history."
+            return
+        }
         if (responseText.isBlank()) return
         _activeStepChoices.value = null
         viewModelScope.launch {
@@ -1077,6 +1101,10 @@ class CognivaViewModel(
     }
 
     fun retryStudentResponse(sessionId: String, responseText: String) {
+        if (isSessionCompleted(sessionId)) {
+            _statusMessage.value = "Completed session is read-only and preserved in your history."
+            return
+        }
         if (responseText.isBlank() || _isProcessing.value) return
         _activeStepChoices.value = null
         viewModelScope.launch {
@@ -1094,6 +1122,10 @@ class CognivaViewModel(
     }
 
     fun retrySessionPlan(sessionId: String) {
+        if (isSessionCompleted(sessionId)) {
+            _statusMessage.value = "Completed session is read-only and preserved in your history."
+            return
+        }
         if (_isProcessing.value) return
         _activeStepChoices.value = null
         viewModelScope.launch {
@@ -1111,6 +1143,7 @@ class CognivaViewModel(
     }
 
     fun toggleOrLoadStepChoices(sessionId: String) {
+        if (isSessionCompleted(sessionId)) return
         val stepIndex = activeSession.value?.currentStepIndex
         val existing = _activeStepChoices.value
         if (existing != null && existing.stepIndex == stepIndex) {
@@ -1139,11 +1172,32 @@ class CognivaViewModel(
     }
 
     fun submitChoiceResponse(sessionId: String, choiceLabel: String) {
+        if (isSessionCompleted(sessionId)) {
+            _statusMessage.value = "Completed session is read-only and preserved in your history."
+            return
+        }
+        if (choiceLabel.isBlank()) return
         _activeStepChoices.value = null
-        submitStudentResponse(sessionId, choiceLabel)
+        viewModelScope.launch {
+            _isProcessing.value = true
+            try {
+                repository.submitStudentResponse(
+                    sessionId = sessionId,
+                    responseText = choiceLabel,
+                    fromChoiceSelection = true
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _statusMessage.value = "Evaluation failed: ${e.localizedMessage ?: "Unknown error"}"
+            } finally {
+                _isProcessing.value = false
+            }
+        }
     }
 
     fun revealCurrentStep(sessionId: String) {
+        if (isSessionCompleted(sessionId)) return
         _activeStepChoices.value = null
         viewModelScope.launch {
             _isProcessing.value = true
@@ -1159,7 +1213,39 @@ class CognivaViewModel(
         }
     }
 
+    fun setTutoringMode(sessionId: String, mode: TutoringMode) {
+        if (isSessionCompleted(sessionId)) return
+        _activeStepChoices.value = null
+        viewModelScope.launch {
+            try {
+                repository.setTutoringMode(sessionId, mode)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _statusMessage.value = "Could not switch tutoring mode: ${e.localizedMessage ?: "Unknown error"}"
+            }
+        }
+    }
+
+    fun revealNextWorkedStep(sessionId: String) {
+        if (isSessionCompleted(sessionId)) return
+        _activeStepChoices.value = null
+        viewModelScope.launch {
+            _isProcessing.value = true
+            try {
+                repository.revealNextWorkedStep(sessionId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _statusMessage.value = "Could not show next worked step: ${e.localizedMessage ?: "Unknown error"}"
+            } finally {
+                _isProcessing.value = false
+            }
+        }
+    }
+
     fun requestWhyClarification(sessionId: String, customQuestion: String) {
+        if (isSessionCompleted(sessionId)) return
         _activeStepChoices.value = null
         viewModelScope.launch {
             _isProcessing.value = true
@@ -1176,6 +1262,7 @@ class CognivaViewModel(
     }
 
     fun requestNextHint(sessionId: String) {
+        if (isSessionCompleted(sessionId)) return
         _activeStepChoices.value = null
         viewModelScope.launch {
             _isProcessing.value = true
@@ -2246,6 +2333,27 @@ class CognivaViewModel(
     fun toggleCourseSkillMastery(courseId: String, skillId: String) {
         viewModelScope.launch {
             val updated = repository.toggleCourseSkillMastered(courseId, skillId)
+            val current = _courseFlowState.value
+            if (updated != null) {
+                when (current) {
+                    is CourseGenerationFlowState.CourseDetail -> if (current.course.id == courseId) {
+                        _courseFlowState.value = CourseGenerationFlowState.CourseDetail(updated)
+                    }
+                    is CourseGenerationFlowState.LessonReader -> if (current.course.id == courseId) {
+                        _courseFlowState.value = current.copy(course = updated)
+                    }
+                    is CourseGenerationFlowState.FlashcardReview -> if (current.course.id == courseId) {
+                        _courseFlowState.value = current.copy(course = updated)
+                    }
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    fun setCourseSkillMastery(courseId: String, skillId: String, isMastered: Boolean = true) {
+        viewModelScope.launch {
+            val updated = repository.setCourseSkillMastered(courseId, skillId, isMastered)
             val current = _courseFlowState.value
             if (updated != null) {
                 when (current) {

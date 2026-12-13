@@ -102,10 +102,12 @@ import com.example.data.local.entity.DialogueTurnEntity
 import com.example.data.local.entity.ProblemStepEntity
 import com.example.data.local.entity.TutoringSessionEntity
 import com.example.domain.ai.StepChoicesResult
+import com.example.domain.engine.TutoringFlowSupport
 import com.example.domain.model.DialogueMessageType
 import com.example.domain.model.DialogueRole
 import com.example.domain.model.Discipline
 import com.example.domain.model.SessionState
+import com.example.domain.model.TutoringMode
 import com.example.domain.model.VerificationStatus
 import com.example.ui.components.AcademicMotion
 import com.example.ui.components.MathFormattedText
@@ -144,6 +146,8 @@ fun TutoringWorkspaceScreen(
     onSelectChoice: (sessionId: String, choiceLabel: String) -> Unit,
     onDismissChoices: () -> Unit,
     onRevealStep: (sessionId: String) -> Unit,
+    onRevealNextWorkedStep: (sessionId: String) -> Unit = {},
+    onSetTutoringMode: (sessionId: String, mode: TutoringMode) -> Unit = { _, _ -> },
     onRequestWhyClarification: (sessionId: String, customQuestion: String) -> Unit,
     onRequestHint: (sessionId: String) -> Unit,
     onTrySimilarProblem: (sessionId: String, increaseChallenge: Boolean) -> Unit = { _, _ -> },
@@ -566,6 +570,74 @@ fun TutoringWorkspaceScreen(
                         }
                     }
 
+                    val activeTutoringMode = TutoringMode.fromStored(session.tutoringMode)
+                    val canSwitchMode = !compactImeLayout &&
+                        TutoringFlowSupport.canSwitchTutoringMode(session) &&
+                        state != SessionState.INDEPENDENT_CHECK &&
+                        steps.isNotEmpty() &&
+                        currentStep?.verificationStatus != VerificationStatus.FAILED.name
+                    if (canSwitchMode) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                TutoringMode.entries.forEach { mode ->
+                                    val selected = activeTutoringMode == mode
+                                    val bgColor by animateColorAsState(
+                                        targetValue = if (selected) accentBlue else Color.Transparent,
+                                        animationSpec = tween(durationMillis = 200),
+                                        label = "mode_chip_bg_${mode.name}"
+                                    )
+                                    val contentColor = if (selected) {
+                                        Color.White
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                    Surface(
+                                        onClick = { onSetTutoringMode(session.id, mode) },
+                                        enabled = !isProcessing,
+                                        color = bgColor,
+                                        shape = RoundedCornerShape(9.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .defaultMinSize(minHeight = 48.dp)
+                                            .testTag(
+                                                if (mode == TutoringMode.GUIDED_SOCRATIC) {
+                                                    "mode_socratic_chip"
+                                                } else {
+                                                    "mode_worked_chip"
+                                                }
+                                            )
+                                    ) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)
+                                        ) {
+                                            Text(
+                                                text = mode.label,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                color = contentColor,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     AnimatedVisibility(
                         visible = state == SessionState.CLARIFICATION_REQUESTED ||
                             state == SessionState.SESSION_COMPLETED,
@@ -677,7 +749,8 @@ fun TutoringWorkspaceScreen(
                                             pendingRevealStepIndex = null
                                             pendingCompletedStepFocus = null
                                             onRetryPlan(session.id)
-                                        }
+                                        },
+                                        dependencyBadge = TutoringFlowSupport.buildStepDependencyBadge(step, steps)
                                     )
                                 }
 
@@ -734,47 +807,161 @@ fun TutoringWorkspaceScreen(
                                     stepChoices.stepIndex == session.currentStepIndex
 
                                 // Horizontal Action Pill Strip
+                                val activeTutoringMode = TutoringMode.fromStored(session.tutoringMode)
                                 if (currentStep != null && !isPlanFailed && state != SessionState.INDEPENDENT_CHECK) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        if (canUseStepActions) {
+                                    if (activeTutoringMode == TutoringMode.WORKED_SOLUTION && canUseStepActions) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Button(
+                                                    onClick = {
+                                                        pendingCompletedStepFocus = null
+                                                        pendingRevealStepIndex = session.currentStepIndex
+                                                        onRevealNextWorkedStep(session.id)
+                                                    },
+                                                    enabled = !isProcessing && !isGeneratingChoices,
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .defaultMinSize(minHeight = 48.dp)
+                                                        .testTag("next_worked_step_button")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.FastForward,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                    Spacer(Modifier.width(6.dp))
+                                                    Text(
+                                                        text = "Show Next Step (${session.currentStepIndex + 1}/${steps.size})",
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        pendingCompletedStepFocus = null
+                                                        showWhyDialog = true
+                                                    },
+                                                    enabled = !isProcessing,
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    contentPadding = PaddingValues(horizontal = 12.dp),
+                                                    modifier = Modifier
+                                                        .defaultMinSize(minHeight = 48.dp)
+                                                        .testTag("why_did_we_do_that_button")
+                                                ) {
+                                                    Icon(
+                                                        Icons.Outlined.HelpOutline,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                    Spacer(Modifier.width(6.dp))
+                                                    Text("Why?", maxLines = 1)
+                                                }
+                                            }
+                                            Text(
+                                                text = "Assisted · excluded from independent mastery",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.padding(horizontal = 4.dp)
+                                            )
+                                        }
+                                    } else {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            if (canUseStepActions) {
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        pendingRevealStepIndex = null
+                                                        pendingCompletedStepFocus = null
+                                                        onToggleStepChoices(session.id)
+                                                    },
+                                                    enabled = !isProcessing && !isGeneratingChoices,
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    contentPadding = PaddingValues(horizontal = 12.dp),
+                                                    modifier = Modifier
+                                                        .defaultMinSize(minHeight = 48.dp)
+                                                        .testTag("give_choices_button")
+                                                ) {
+                                                    if (isGeneratingChoices) {
+                                                        CircularProgressIndicator(
+                                                            modifier = Modifier.size(16.dp),
+                                                            strokeWidth = 2.dp
+                                                        )
+                                                    } else {
+                                                        Icon(
+                                                            imageVector = if (choicesOpenForStep) {
+                                                                Icons.Rounded.CheckBox
+                                                            } else {
+                                                                Icons.Outlined.CheckBoxOutlineBlank
+                                                            },
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                    }
+                                                    Spacer(Modifier.width(6.dp))
+                                                    Text(
+                                                        text = if (choicesOpenForStep) "Hide Choices" else "Give Me Choices",
+                                                        maxLines = 1
+                                                    )
+                                                }
+
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        pendingCompletedStepFocus = null
+                                                        pendingRevealStepIndex = session.currentStepIndex
+                                                        onRevealStep(session.id)
+                                                    },
+                                                    enabled = !isProcessing && !isGeneratingChoices,
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    contentPadding = PaddingValues(horizontal = 12.dp),
+                                                    modifier = Modifier
+                                                        .defaultMinSize(minHeight = 48.dp)
+                                                        .testTag("reveal_step_button")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.FastForward,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                    Spacer(Modifier.width(6.dp))
+                                                    Text("Reveal Step ${session.currentStepIndex + 1}", maxLines = 1)
+                                                }
+                                            }
+
                                             OutlinedButton(
                                                 onClick = {
                                                     pendingRevealStepIndex = null
                                                     pendingCompletedStepFocus = null
-                                                    onToggleStepChoices(session.id)
+                                                    onRequestHint(session.id)
                                                 },
-                                                enabled = !isProcessing && !isGeneratingChoices,
+                                                enabled = !isProcessing && canUseStepActions && currentStep.hintsUsedForStep < 5,
                                                 shape = RoundedCornerShape(12.dp),
                                                 contentPadding = PaddingValues(horizontal = 12.dp),
                                                 modifier = Modifier
                                                     .defaultMinSize(minHeight = 48.dp)
-                                                    .testTag("give_choices_button")
+                                                    .testTag("request_hint_button")
                                             ) {
-                                                if (isGeneratingChoices) {
-                                                    CircularProgressIndicator(
-                                                        modifier = Modifier.size(16.dp),
-                                                        strokeWidth = 2.dp
-                                                    )
-                                                } else {
-                                                    Icon(
-                                                        imageVector = if (choicesOpenForStep) {
-                                                            Icons.Rounded.CheckBox
-                                                        } else {
-                                                            Icons.Outlined.CheckBoxOutlineBlank
-                                                        },
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(18.dp)
-                                                    )
-                                                }
+                                                Icon(
+                                                    Icons.Outlined.Lightbulb,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
                                                 Spacer(Modifier.width(6.dp))
                                                 Text(
-                                                    text = if (choicesOpenForStep) "Hide Choices" else "Give Me Choices",
+                                                    text = if (currentStep.hintsUsedForStep == 0) {
+                                                        "Hint"
+                                                    } else {
+                                                        "Hint (${currentStep.hintsUsedForStep}/5)"
+                                                    },
                                                     maxLines = 1
                                                 )
                                             }
@@ -782,74 +969,23 @@ fun TutoringWorkspaceScreen(
                                             OutlinedButton(
                                                 onClick = {
                                                     pendingCompletedStepFocus = null
-                                                    pendingRevealStepIndex = session.currentStepIndex
-                                                    onRevealStep(session.id)
+                                                    showWhyDialog = true
                                                 },
-                                                enabled = !isProcessing && !isGeneratingChoices,
+                                                enabled = !isProcessing && state != SessionState.CLARIFICATION_REQUESTED,
                                                 shape = RoundedCornerShape(12.dp),
                                                 contentPadding = PaddingValues(horizontal = 12.dp),
                                                 modifier = Modifier
                                                     .defaultMinSize(minHeight = 48.dp)
-                                                    .testTag("reveal_step_button")
+                                                    .testTag("why_did_we_do_that_button")
                                             ) {
                                                 Icon(
-                                                    imageVector = Icons.Rounded.FastForward,
+                                                    Icons.Outlined.HelpOutline,
                                                     contentDescription = null,
                                                     modifier = Modifier.size(18.dp)
                                                 )
                                                 Spacer(Modifier.width(6.dp))
-                                                Text("Reveal Step ${session.currentStepIndex + 1}", maxLines = 1)
+                                                Text("Why?", maxLines = 1)
                                             }
-                                        }
-
-                                        OutlinedButton(
-                                            onClick = {
-                                                pendingRevealStepIndex = null
-                                                pendingCompletedStepFocus = null
-                                                onRequestHint(session.id)
-                                            },
-                                            enabled = !isProcessing && canUseStepActions && currentStep.hintsUsedForStep < 5,
-                                            shape = RoundedCornerShape(12.dp),
-                                            contentPadding = PaddingValues(horizontal = 12.dp),
-                                            modifier = Modifier
-                                                .defaultMinSize(minHeight = 48.dp)
-                                                .testTag("request_hint_button")
-                                        ) {
-                                            Icon(
-                                                Icons.Outlined.Lightbulb,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(
-                                                text = if (currentStep.hintsUsedForStep == 0) {
-                                                    "Hint"
-                                                } else {
-                                                    "Hint (${currentStep.hintsUsedForStep}/5)"
-                                                },
-                                                maxLines = 1
-                                            )
-                                        }
-
-                                        OutlinedButton(
-                                            onClick = {
-                                                pendingCompletedStepFocus = null
-                                                showWhyDialog = true
-                                            },
-                                            enabled = !isProcessing && state != SessionState.CLARIFICATION_REQUESTED,
-                                            shape = RoundedCornerShape(12.dp),
-                                            contentPadding = PaddingValues(horizontal = 12.dp),
-                                            modifier = Modifier
-                                                .defaultMinSize(minHeight = 48.dp)
-                                                .testTag("why_did_we_do_that_button")
-                                        ) {
-                                            Icon(
-                                                Icons.Outlined.HelpOutline,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                            Spacer(Modifier.width(6.dp))
-                                            Text("Why?", maxLines = 1)
                                         }
                                     }
                                 }

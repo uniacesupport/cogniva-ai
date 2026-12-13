@@ -163,6 +163,15 @@ fun splitMathSegments(raw: String): List<MathSegment> {
     return merged
 }
 
+private val INLINE_MATH_SIGNAL_REGEX = Regex(
+    """\\(?:[a-zA-Z]+)|[\^_=×÷·±≈≤≥≠→⇒∈∫∑∂√πθΩμσρτλφ°]"""
+)
+
+private val CURRENCY_PROSE_AFTER_NUMBER_REGEX = Regex(
+    """^\s+(?:and|or|to|for|each|per|usd|cad|eur|gbp|dollars?|bucks|million|billion|thousand)\b""",
+    RegexOption.IGNORE_CASE
+)
+
 internal fun isCurrencyToken(text: String, dollarIndex: Int): Boolean {
     val next = text.getOrNull(dollarIndex + 1) ?: return true
     if (next.isWhitespace()) return true
@@ -173,9 +182,36 @@ internal fun isCurrencyToken(text: String, dollarIndex: Int): Boolean {
     while (k < text.length && (text[k].isDigit() || text[k] == '.' || text[k] == ',')) {
         k++
     }
-    // If followed directly by whitespace or end of string/sentence punctuation (not ^, _, +, -, =, *, /), it's currency like "$50"
+    // If followed directly by math operators or braces/parens, it's definitely math (e.g., $10^6$, $2(x+1)$)
     val afterNum = text.getOrNull(k)
-    return afterNum == null || afterNum.isWhitespace() || afterNum in setOf('.', ',', ';', ':', '!', '?')
+    if (afterNum == null) return true
+    if (afterNum !in setOf(' ', '\t', '.', ',', ';', ':', '!', '?')) {
+        return false
+    }
+
+    // Check whether a matching closing '$' exists on the same line that forms a valid math expression
+    // (e.g., "$680 \times 10^3\Omega$", "$1 \text{ M}\Omega = 10^6\Omega$", "$0.5 \text{ GW}$").
+    val closeIdx = findClosingDollar(text, dollarIndex + 1)
+    if (closeIdx <= k) return true
+
+    val inner = text.substring(dollarIndex + 1, closeIdx)
+    val tailAfterNum = text.substring(k, closeIdx)
+    if (CURRENCY_PROSE_AFTER_NUMBER_REGEX.containsMatchIn(tailAfterNum) &&
+        !INLINE_MATH_SIGNAL_REGEX.containsMatchIn(tailAfterNum)
+    ) {
+        return true
+    }
+
+    // Genuine inline math starting with a number must contain a math/LaTeX signal inside the span
+    // and not look like a stray prose bridge between two currency amounts (e.g., "$50 and $30").
+    val hasMathSignal = INLINE_MATH_SIGNAL_REGEX.containsMatchIn(inner)
+    if (!hasMathSignal) return true
+
+    val proseWords = tailAfterNum
+        .replace(Regex("""\\[a-zA-Z]+(?:\{[^{}]*\})?"""), " ")
+        .split(Regex("""\s+"""))
+        .count { tok -> tok.length >= 2 && tok.all { it.isLetter() } }
+    return proseWords >= 4
 }
 
 internal fun findClosingDollar(text: String, start: Int): Int {
@@ -183,7 +219,7 @@ internal fun findClosingDollar(text: String, start: Int): Int {
     while (i < text.length) {
         val ch = text[i]
         if (ch == '\n') return -1
-        if (ch == '$' && text[i - 1] != '\\') return i
+        if (ch == '$' && (i == 0 || text[i - 1] != '\\')) return i
         i++
     }
     return -1

@@ -102,6 +102,7 @@ service cloud.firestore {
              data.independentCompleted is bool &&
              data.hintsUsedCount is int && data.hintsUsedCount >= 0 && data.hintsUsedCount <= 200 &&
              data.clarificationCount is int && data.clarificationCount >= 0 && data.clarificationCount <= 200 &&
+             (!('tutoringMode' in data) || data.tutoringMode in ['GUIDED_SOCRATIC', 'WORKED_SOLUTION']) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -133,6 +134,7 @@ service cloud.firestore {
              data.usedHint is bool &&
              data.maxHintLevel is int && data.maxHintLevel >= 0 && data.maxHintLevel <= 5 &&
              data.clarificationRequested is bool &&
+             (!('assistanceType' in data) || data.assistanceType in ['NONE', 'CLARIFICATION', 'CHOICE_SCAFFOLD', 'HINT', 'REVEALED']) &&
              (!('misconceptionTag' in data) || data.misconceptionTag == null || (data.misconceptionTag is string && data.misconceptionTag.size() <= 300)) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
@@ -191,7 +193,7 @@ service cloud.firestore {
                            'activeKnowledgeComponentId', 'sessionState', 'pausedFromState',
                            'pausedStepIndex', 'currentStepIndex', 'totalSteps',
                            'extractionStatus', 'aiCapabilityStatus', 'independentCompleted',
-                           'hintsUsedCount', 'clarificationCount', 'createdAt', 'updatedAt'
+                           'hintsUsedCount', 'clarificationCount', 'tutoringMode', 'createdAt', 'updatedAt'
                          ]) &&
                          isValidTutoringSession(incoming());
         allow update: if isOwner(userId) &&
@@ -206,7 +208,7 @@ service cloud.firestore {
                            'sessionState', 'pausedFromState', 'pausedStepIndex',
                            'currentStepIndex', 'totalSteps', 'extractionStatus',
                            'aiCapabilityStatus', 'independentCompleted',
-                           'hintsUsedCount', 'clarificationCount', 'updatedAt'
+                           'hintsUsedCount', 'clarificationCount', 'tutoringMode', 'updatedAt'
                          ]);
         allow delete: if isOwner(userId) && isValidId(sessionId);
 
@@ -250,7 +252,7 @@ service cloud.firestore {
                            'userId', 'sessionId', 'knowledgeComponentId', 'conceptName',
                            'discipline', 'topic', 'eligibleIndependent', 'correct',
                            'usedHint', 'maxHintLevel', 'clarificationRequested',
-                           'misconceptionTag', 'createdAt', 'updatedAt'
+                           'assistanceType', 'misconceptionTag', 'createdAt', 'updatedAt'
                          ]) &&
                          isValidLearningAttempt(incoming());
         allow update: if false;

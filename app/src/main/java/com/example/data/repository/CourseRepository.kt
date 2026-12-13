@@ -129,6 +129,32 @@ class CourseRepository(
         }
     }
 
+    suspend fun setSkillMastered(
+        courseId: String,
+        skillId: String,
+        isMastered: Boolean = true
+    ): CognivaCourse? = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val current = _courses.value.toMutableList()
+            val index = current.indexOfFirst { it.id == courseId }
+            if (index < 0) return@withLock null
+
+            val course = current[index]
+            val mastered = course.masteredSkillIds.toMutableSet()
+            val changed = if (isMastered) mastered.add(skillId) else mastered.remove(skillId)
+            if (!changed) return@withLock course
+
+            val updatedCourse = course.copy(
+                masteredSkillIds = mastered,
+                updatedAt = System.currentTimeMillis()
+            )
+            current[index] = updatedCourse
+            writeCoursesToFileLocked(current)
+            _courses.value = current
+            updatedCourse
+        }
+    }
+
     suspend fun saveSkillLesson(
         courseId: String,
         skillId: String,

@@ -31,7 +31,13 @@ data class PlannedStepBlueprint(
     val hintLevel4: String,
     val fullExplanation: String,
     val knowledgeComponentId: String?,
-    val verificationStatus: VerificationStatus
+    val verificationStatus: VerificationStatus,
+    val stepRole: String = "",
+    val objective: String = "",
+    val validityRationale: String = "",
+    val prerequisiteStepIndices: String = "",
+    val requiredOutputSummary: String = "",
+    val keyFormulaLatex: String = ""
 )
 
 data class GuidedProblemPlan(
@@ -69,7 +75,11 @@ data class ReasoningEvaluation(
     val diagnosedMisconception: String?,
     val shouldAdvanceStep: Boolean,
     val verificationStatus: VerificationStatus,
-    val isSampleGuidance: Boolean
+    val isSampleGuidance: Boolean,
+    val methodCorrect: Boolean? = null,
+    val calculationCorrect: Boolean? = null,
+    val unitCorrect: Boolean? = null,
+    val missingInformation: String? = null
 )
 
 data class ClarificationResponse(
@@ -230,7 +240,8 @@ interface CognivaAiGateway {
         studentResponse: String,
         problemText: String,
         matchedKnowledge: KnowledgeComponentEntity?,
-        recentDialogue: List<String> = emptyList()
+        recentDialogue: List<String> = emptyList(),
+        unsatisfiedPrerequisites: List<ProblemStepEntity> = emptyList()
     ): ReasoningEvaluation
 
     suspend fun generateClarification(

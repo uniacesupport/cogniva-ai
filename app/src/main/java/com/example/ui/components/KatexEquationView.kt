@@ -106,7 +106,9 @@ fun KatexEquationView(
     latex: String,
     modifier: Modifier = Modifier,
     style: TextStyle = LocalTextStyle.current,
-    color: Color = Color.Unspecified
+    color: Color = Color.Unspecified,
+    compact: Boolean = false,
+    alignStart: Boolean = false
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -114,14 +116,18 @@ fun KatexEquationView(
 
     val assetCheck = remember(context) { KatexRuntimeCache.verifyAssets(context) }
     val resolvedColor = color.takeOrElse { style.color.takeOrElse { LocalContentColor.current } }
-    val resolvedFontSizeSp = resolveEquationFontSizeSp(style.fontSize) * density.fontScale
+    val resolvedFontSizeSp = (if (compact) {
+        resolveEquationFontSizeSp(style.fontSize) * 0.92f
+    } else {
+        resolveEquationFontSizeSp(style.fontSize)
+    }) * density.fontScale
 
-    val cacheKey = remember(latex, resolvedFontSizeSp) {
-        "${latex.hashCode()}_${resolvedFontSizeSp.toInt()}"
+    val cacheKey = remember(latex, resolvedFontSizeSp, compact) {
+        "${latex.hashCode()}_${resolvedFontSizeSp.toInt()}_${if (compact) "c" else "d"}"
     }
 
     var measuredHeightDp by remember(cacheKey) {
-        mutableFloatStateOf(KatexRuntimeCache.heightDpCache.get(cacheKey) ?: 44f)
+        mutableFloatStateOf(KatexRuntimeCache.heightDpCache.get(cacheKey) ?: if (compact) 30f else 48f)
     }
     var katexError by remember(latex) { mutableStateOf<String?>(null) }
 
@@ -146,11 +152,13 @@ fun KatexEquationView(
 
     val cssRgba = remember(resolvedColor) { colorToCssRgba(resolvedColor) }
     val quotedLatex = remember(latex) { JSONObject.quote(latex) }
-    val htmlDocument = remember(quotedLatex, cssRgba, resolvedFontSizeSp) {
+    val htmlDocument = remember(quotedLatex, cssRgba, resolvedFontSizeSp, compact, alignStart) {
         buildKatexHtml(
             quotedLatex = quotedLatex,
             cssColor = cssRgba,
-            fontSizePx = resolvedFontSizeSp
+            fontSizePx = resolvedFontSizeSp,
+            compact = compact,
+            alignStart = alignStart
         )
     }
 
@@ -209,7 +217,11 @@ fun KatexEquationView(
                     val bridge = KatexJsBridge(
                         mainHandler = mainHandler,
                         onMeasuredDp = { heightCss ->
-                            val clamped = (heightCss + 6f).coerceIn(28f, 520f)
+                            val clamped = if (compact) {
+                                (heightCss + 2f).coerceIn(22f, 360f)
+                            } else {
+                                (heightCss + 8f).coerceIn(32f, 560f)
+                            }
                             measuredHeightDp = clamped
                             KatexRuntimeCache.heightDpCache.put(cacheKey, clamped)
                         },
@@ -240,7 +252,10 @@ fun KatexEquationView(
             },
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 4.dp)
+                .padding(
+                    horizontal = if (compact) 0.dp else 6.dp,
+                    vertical = if (compact) 0.dp else 4.dp
+                )
                 .height(measuredHeightDp.dp)
         )
     }
@@ -295,7 +310,9 @@ private fun colorToCssRgba(color: Color): String {
 private fun buildKatexHtml(
     quotedLatex: String,
     cssColor: String,
-    fontSizePx: Float
+    fontSizePx: Float,
+    compact: Boolean = false,
+    alignStart: Boolean = false
 ): String = """
 <!DOCTYPE html>
 <html>
@@ -318,21 +335,22 @@ private fun buildKatexHtml(
       overflow-x: auto;
       overflow-y: hidden;
       -webkit-overflow-scrolling: touch;
-      padding: 4px 2px;
+      padding: ${if (compact) "2px 0" else "6px 2px"};
     }
     #math-root {
       color: $cssColor;
       font-size: ${fontSizePx}px;
       line-height: 1.3;
-      text-align: center;
+      text-align: ${if (alignStart) "left" else "center"};
       min-width: min-content;
     }
     .katex-display {
       margin: 0 !important;
-      padding: 2px 0;
+      padding: ${if (compact) "0" else "3px 0"};
+      ${if (alignStart) "text-align: left !important;" else ""}
     }
     .katex {
-      font-size: 1.05em;
+      font-size: ${if (compact) "1.0em" else "1.06em"};
     }
   </style>
 </head>
@@ -358,7 +376,7 @@ private fun buildKatexHtml(
       root.style.fontSize = fontPx + 'px';
       try {
         katex.render(latex, root, {
-          displayMode: true,
+          displayMode: ${if (compact) "false" else "true"},
           throwOnError: true,
           strict: 'ignore',
           trust: false

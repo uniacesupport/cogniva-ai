@@ -26,6 +26,7 @@ import com.example.domain.ai.CourseCurriculumSkill
 import com.example.domain.ai.CourseCurriculumUnit
 import com.example.domain.engine.TutoringFlowSupport
 import com.example.domain.model.AdaptiveRecommendation
+import com.example.domain.model.AssistanceType
 import com.example.domain.model.AttachmentInfo
 import com.example.domain.model.ConceptMasterySummary
 import com.example.domain.model.DialogueMessageType
@@ -34,6 +35,7 @@ import com.example.domain.model.Discipline
 import com.example.domain.model.HintLevel
 import com.example.domain.model.ResponseClassification
 import com.example.domain.model.SessionState
+import com.example.domain.model.TutoringMode
 import com.example.domain.model.VerificationStatus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -669,6 +671,7 @@ class CognivaRepository(
 
     suspend fun retrySessionPlan(sessionId: String) {
         val existing = dao.getSessionById(sessionId) ?: return
+        if (existing.sessionState == SessionState.SESSION_COMPLETED.name) return
         val problemText = existing.confirmedProblemText.ifBlank { existing.rawInputText }.trim()
         if (problemText.isEmpty()) return
 
@@ -753,7 +756,13 @@ class CognivaRepository(
                 completed = validatedFromWork,
                 completedIndependently = validatedFromWork,
                 knowledgeComponentId = bp.knowledgeComponentId,
-                verificationStatus = bp.verificationStatus.name
+                verificationStatus = bp.verificationStatus.name,
+                stepRole = bp.stepRole,
+                objective = bp.objective,
+                validityRationale = bp.validityRationale,
+                prerequisiteStepIndices = bp.prerequisiteStepIndices,
+                requiredOutputSummary = bp.requiredOutputSummary,
+                keyFormulaLatex = bp.keyFormulaLatex
             )
         }
         dao.insertSteps(stepEntities)
@@ -913,7 +922,8 @@ class CognivaRepository(
     suspend fun submitStudentResponse(
         sessionId: String,
         responseText: String,
-        isRetry: Boolean = false
+        isRetry: Boolean = false,
+        fromChoiceSelection: Boolean = false
     ) {
         val session = dao.getSessionById(sessionId) ?: return
         if (session.sessionState == SessionState.SESSION_COMPLETED.name) return
@@ -981,40 +991,73 @@ class CognivaRepository(
         }
 
         val matchedKc = currentStep.knowledgeComponentId?.let { dao.getKnowledgeComponentById(it) }
+        val unsatisfiedPrerequisites = TutoringFlowSupport.resolveUnsatisfiedPrerequisites(currentStep, steps)
         val eval = aiGateway.evaluateStudentReasoning(
             step = currentStep,
             studentResponse = trimmed,
             problemText = session.confirmedProblemText.ifBlank { session.rawInputText },
             matchedKnowledge = matchedKc,
-            recentDialogue = recentDialogue
+            recentDialogue = recentDialogue,
+            unsatisfiedPrerequisites = unsatisfiedPrerequisites
         )
 
-        // Record genuine LearningAttemptEntity if it was a meaningful attempt
-        if (eval.classification != ResponseClassification.NO_MEANINGFUL_ATTEMPT &&
-            eval.classification != ResponseClassification.UNCLEAR
-        ) {
-            val usedHint = currentStep.hintsUsedForStep > 0
-            insertAndSyncLearningAttempt(
-                LearningAttemptEntity(
-                    sessionId = sessionId,
-                    knowledgeComponentId = currentStep.knowledgeComponentId ?: "kc_general",
-                    conceptName = matchedKc?.conceptName ?: session.topic,
-                    discipline = session.discipline,
-                    topic = session.topic,
-                    isEligibleIndependent = !usedHint,
-                    isCorrect = eval.classification == ResponseClassification.CORRECT,
-                    usedHint = usedHint,
-                    maxHintLevel = currentStep.hintsUsedForStep,
-                    clarificationRequested = false,
-                    misconceptionTag = eval.diagnosedMisconception
+        val progression = TutoringFlowSupport.reconcileEvaluationProgression(eval)
+        if (progression.reconciliationNote != null) {
+            Log.w(REPO_TAG, "Progression safeguard triggered for $sessionId step ${currentStep.stepIndex}: ${progression.reconciliationNote}")
+            dao.insertAuditLog(
+                AuditLogEntity(
+                    category = "PROGRESSION_SAFEGUARD",
+                    eventName = "Evaluation Progression Reconciled",
+                    verificationStatus = eval.verificationStatus.name,
+                    detail = progression.reconciliationNote
                 )
             )
         }
 
-        if (eval.shouldAdvanceStep) {
-            val completedStep = currentStep.copy(
+        val existingStepAssistance = AssistanceType.fromStored(currentStep.assistanceType)
+        val stepAssistance = TutoringFlowSupport.resolveAttemptAssistanceType(
+            hintsUsedForStep = currentStep.hintsUsedForStep,
+            existingStepAssistance = existingStepAssistance,
+            usedChoiceScaffold = fromChoiceSelection
+        )
+        val updatedStepForAssistance = if (stepAssistance != existingStepAssistance) {
+            currentStep.copy(assistanceType = stepAssistance.name).also { dao.updateStep(it) }
+        } else {
+            currentStep
+        }
+
+        // Record genuine LearningAttemptEntity if it was a meaningful attempt
+        if (progression.classification != ResponseClassification.NO_MEANINGFUL_ATTEMPT &&
+            progression.classification != ResponseClassification.UNCLEAR
+        ) {
+            val isIndependent = stepAssistance == AssistanceType.NONE
+            val usedHint = updatedStepForAssistance.hintsUsedForStep > 0 ||
+                stepAssistance == AssistanceType.HINT ||
+                stepAssistance == AssistanceType.REVEALED
+            val usedClarification = stepAssistance == AssistanceType.CLARIFICATION
+            insertAndSyncLearningAttempt(
+                LearningAttemptEntity(
+                    sessionId = sessionId,
+                    knowledgeComponentId = updatedStepForAssistance.knowledgeComponentId ?: "kc_general",
+                    conceptName = matchedKc?.conceptName ?: session.topic,
+                    discipline = session.discipline,
+                    topic = session.topic,
+                    isEligibleIndependent = isIndependent,
+                    isCorrect = progression.classification == ResponseClassification.CORRECT,
+                    usedHint = usedHint,
+                    maxHintLevel = updatedStepForAssistance.hintsUsedForStep,
+                    clarificationRequested = usedClarification,
+                    misconceptionTag = eval.diagnosedMisconception,
+                    assistanceType = stepAssistance.name
+                )
+            )
+        }
+
+        if (progression.shouldAdvanceStep) {
+            val completedStep = updatedStepForAssistance.copy(
                 completed = true,
-                completedIndependently = currentStep.hintsUsedForStep == 0
+                completedIndependently = stepAssistance == AssistanceType.NONE,
+                assistanceType = stepAssistance.name
             )
             dao.updateStep(completedStep)
 
@@ -1036,7 +1079,7 @@ class CognivaRepository(
                         role = DialogueRole.TUTOR.name,
                         messageType = DialogueMessageType.EVALUATION_FEEDBACK.name,
                         content = cleanFeedback,
-                        classification = eval.classification.name,
+                        classification = progression.classification.name,
                         stepIndex = currentStep.stepIndex,
                         knowledgeComponentId = currentStep.knowledgeComponentId,
                         verificationStatus = eval.verificationStatus.name,
@@ -1053,7 +1096,7 @@ class CognivaRepository(
                             role = DialogueRole.TUTOR.name,
                             messageType = DialogueMessageType.EVALUATION_FEEDBACK.name,
                             content = cleanFeedback,
-                            classification = eval.classification.name,
+                            classification = progression.classification.name,
                             stepIndex = currentStep.stepIndex,
                             knowledgeComponentId = currentStep.knowledgeComponentId,
                             verificationStatus = eval.verificationStatus.name,
@@ -1068,9 +1111,10 @@ class CognivaRepository(
                 )
                 dao.updateSession(updated)
                 syncSessionRemote(updated)
+                val updatedSteps = steps.map { if (it.id == completedStep.id) completedStep else it }
                 val promptResult = aiGateway.generateIndependentVerificationPrompt(
                     problemText = session.confirmedProblemText.ifBlank { session.rawInputText },
-                    completedSteps = steps,
+                    completedSteps = updatedSteps,
                     matchedKnowledge = matchedKc
                 )
                 insertAndSyncDialogueTurn(
@@ -1079,7 +1123,7 @@ class CognivaRepository(
                         role = DialogueRole.TUTOR.name,
                         messageType = DialogueMessageType.INDEPENDENT_VERIFICATION.name,
                         content = promptResult.promptText,
-                        classification = eval.classification.name,
+                        classification = progression.classification.name,
                         stepIndex = null,
                         knowledgeComponentId = currentStep.knowledgeComponentId,
                         verificationStatus = if (promptResult.verificationStatus == VerificationStatus.FAILED) {
@@ -1092,7 +1136,7 @@ class CognivaRepository(
                 )
             }
         } else {
-            val nextState = if (eval.classification == ResponseClassification.INCORRECT) {
+            val nextState = if (progression.classification == ResponseClassification.INCORRECT) {
                 SessionState.ERROR_DIAGNOSIS
             } else {
                 SessionState.WAITING_FOR_STUDENT
@@ -1109,7 +1153,7 @@ class CognivaRepository(
                     role = DialogueRole.TUTOR.name,
                     messageType = DialogueMessageType.EVALUATION_FEEDBACK.name,
                     content = eval.feedbackText,
-                    classification = eval.classification.name,
+                    classification = progression.classification.name,
                     stepIndex = currentStep.stepIndex,
                     knowledgeComponentId = currentStep.knowledgeComponentId,
                     verificationStatus = eval.verificationStatus.name,
@@ -1158,6 +1202,12 @@ class CognivaRepository(
                 comprehensionQuestion = clarification.comprehensionQuestion
             )
         )
+
+        val updatedStepAssistance = AssistanceType.highest(
+            AssistanceType.fromStored(pausedStep.assistanceType),
+            AssistanceType.CLARIFICATION
+        )
+        dao.updateStep(pausedStep.copy(assistanceType = updatedStepAssistance.name))
 
         val updatedSession = session.copy(
             pausedFromState = session.sessionState,
@@ -1361,7 +1411,8 @@ class CognivaRepository(
             return
         }
 
-        val allIndependent = steps.all { it.hintsUsedForStep == 0 } && session.hintsUsedCount == 0
+        val dominantAssistance = TutoringFlowSupport.dominantSessionAssistanceType(steps, session)
+        val allIndependent = dominantAssistance == AssistanceType.NONE
 
         val updatedSession = session.copy(
             sessionState = SessionState.SESSION_COMPLETED.name,
@@ -1370,6 +1421,23 @@ class CognivaRepository(
         )
         dao.updateSession(updatedSession)
         syncSessionRemote(updatedSession)
+
+        // Automatically mark matching enrolled course skill as Mastered upon successful completion
+        val repo = courseRepository
+        if (repo != null && !session.course.isNullOrBlank()) {
+            val enrolledCourses = repo.getAllCourses()
+            val matchingCourse = enrolledCourses.firstOrNull {
+                it.courseTitle.equals(session.course, ignoreCase = true) || it.id == session.course
+            }
+            if (matchingCourse != null) {
+                val candidateText = "${session.title} ${session.confirmedProblemText} ${session.rawInputText} ${session.topic}"
+                val matchingSkill = TutoringFlowSupport.findMatchingCourseSkill(matchingCourse, candidateText)
+                    ?: (kc?.let { TutoringFlowSupport.findMatchingCourseSkill(matchingCourse, it.conceptName) })
+                if (matchingSkill != null && matchingSkill.id !in matchingCourse.masteredSkillIds) {
+                    repo.setSkillMastered(matchingCourse.id, matchingSkill.id, isMastered = true)
+                }
+            }
+        }
 
         // Dynamically distill a study note into Knowledge Base if live AI is active and no near-match exists
         var resolvedKcId = session.activeKnowledgeComponentId
@@ -1401,6 +1469,7 @@ class CognivaRepository(
             }
         }
 
+        val maxStepHintLevel = steps.maxOfOrNull { it.hintsUsedForStep } ?: 0
         insertAndSyncLearningAttempt(
             LearningAttemptEntity(
                 sessionId = session.id,
@@ -1410,17 +1479,18 @@ class CognivaRepository(
                 topic = session.topic,
                 isEligibleIndependent = allIndependent,
                 isCorrect = true,
-                usedHint = !allIndependent,
-                maxHintLevel = if (allIndependent) 0 else 1,
-                clarificationRequested = session.clarificationCount > 0,
-                misconceptionTag = null
+                usedHint = dominantAssistance == AssistanceType.HINT || dominantAssistance == AssistanceType.REVEALED,
+                maxHintLevel = maxStepHintLevel,
+                clarificationRequested = session.clarificationCount > 0 || dominantAssistance == AssistanceType.CLARIFICATION,
+                misconceptionTag = null,
+                assistanceType = dominantAssistance.name
             )
         )
 
         val completionLabel = if (allIndependent) {
             "Completed Independently"
         } else {
-            "Completed with Guided Support"
+            "Completed with Guided Support (${dominantAssistance.label})"
         }
 
         insertAndSyncDialogueTurn(
@@ -1458,7 +1528,16 @@ class CognivaRepository(
             HintLevel.FULL_EXPLANATION -> currentStep.fullExplanation
         }
 
-        dao.updateStep(currentStep.copy(hintsUsedForStep = nextLevelNum))
+        val updatedStepAssistance = AssistanceType.highest(
+            AssistanceType.fromStored(currentStep.assistanceType),
+            if (nextLevelNum >= 5) AssistanceType.REVEALED else AssistanceType.HINT
+        )
+        dao.updateStep(
+            currentStep.copy(
+                hintsUsedForStep = nextLevelNum,
+                assistanceType = updatedStepAssistance.name
+            )
+        )
         val updatedSession = session.copy(
             sessionState = SessionState.HINT_PROVIDED.name,
             hintsUsedCount = session.hintsUsedCount + 1,
@@ -1508,15 +1587,53 @@ class CognivaRepository(
             .takeLast(4)
             .map { "${it.role}: ${it.content}" }
 
-        return aiGateway.generateStepChoices(
+        val choices = aiGateway.generateStepChoices(
             problemText = session.confirmedProblemText.ifBlank { session.rawInputText },
             currentStep = currentStep,
             matchedKnowledge = matchedKc,
             recentDialogue = recentDialogue
         )
+        if (choices.options.isNotEmpty()) {
+            val updatedAssistance = AssistanceType.highest(
+                AssistanceType.fromStored(currentStep.assistanceType),
+                AssistanceType.CHOICE_SCAFFOLD
+            )
+            if (updatedAssistance.name != currentStep.assistanceType) {
+                dao.updateStep(currentStep.copy(assistanceType = updatedAssistance.name))
+            }
+        }
+        return choices
+    }
+
+    suspend fun setTutoringMode(sessionId: String, mode: TutoringMode) {
+        val session = dao.getSessionById(sessionId) ?: return
+        if (!TutoringFlowSupport.canSwitchTutoringMode(session)) return
+        if (session.tutoringMode == mode.name) return
+        val updated = session.copy(
+            tutoringMode = mode.name,
+            updatedAt = System.currentTimeMillis()
+        )
+        dao.updateSession(updated)
+        syncSessionRemote(updated)
+        dao.insertAuditLog(
+            AuditLogEntity(
+                category = "TUTORING_MODE",
+                eventName = "Tutoring Mode Changed",
+                verificationStatus = VerificationStatus.VERIFIED.name,
+                detail = "Session $sessionId switched to ${mode.label}."
+            )
+        )
     }
 
     suspend fun revealCurrentStep(sessionId: String) {
+        performAssistedStepReveal(sessionId = sessionId, misconceptionTag = "Step revealed")
+    }
+
+    suspend fun revealNextWorkedStep(sessionId: String) {
+        performAssistedStepReveal(sessionId = sessionId, misconceptionTag = "Worked step revealed")
+    }
+
+    private suspend fun performAssistedStepReveal(sessionId: String, misconceptionTag: String) {
         val session = dao.getSessionById(sessionId) ?: return
         if (session.sessionState == SessionState.SESSION_COMPLETED.name ||
             session.sessionState == SessionState.INPUT_VALIDATION.name ||
@@ -1526,12 +1643,14 @@ class CognivaRepository(
         val steps = dao.getStepsForSession(sessionId)
         val currentStep = steps.getOrNull(session.currentStepIndex) ?: return
         val matchedKc = currentStep.knowledgeComponentId?.let { dao.getKnowledgeComponentById(it) }
+        val formattedReveal = TutoringFlowSupport.formatRevealedStepContent(currentStep)
 
         dao.updateStep(
             currentStep.copy(
                 completed = true,
                 completedIndependently = false,
-                hintsUsedForStep = 5
+                hintsUsedForStep = 5,
+                assistanceType = AssistanceType.REVEALED.name
             )
         )
 
@@ -1540,7 +1659,7 @@ class CognivaRepository(
                 sessionId = sessionId,
                 stepIndex = currentStep.stepIndex,
                 hintLevel = HintLevel.FULL_EXPLANATION.level,
-                hintText = currentStep.fullExplanation,
+                hintText = formattedReveal,
                 knowledgeComponentId = currentStep.knowledgeComponentId
             )
         )
@@ -1557,7 +1676,8 @@ class CognivaRepository(
                 usedHint = true,
                 maxHintLevel = HintLevel.FULL_EXPLANATION.level,
                 clarificationRequested = false,
-                misconceptionTag = "Step revealed"
+                misconceptionTag = misconceptionTag,
+                assistanceType = AssistanceType.REVEALED.name
             )
         )
 
@@ -1566,7 +1686,7 @@ class CognivaRepository(
                 sessionId = sessionId,
                 role = DialogueRole.TUTOR.name,
                 messageType = DialogueMessageType.HINT.name,
-                content = "Step ${currentStep.stepIndex + 1} Revealed · ${currentStep.title}\n${currentStep.fullExplanation}",
+                content = formattedReveal,
                 classification = null,
                 stepIndex = currentStep.stepIndex,
                 knowledgeComponentId = currentStep.knowledgeComponentId,
@@ -1679,8 +1799,12 @@ class CognivaRepository(
         val kcById = kcs.associateBy { it.id }
         return attempts.groupBy { it.knowledgeComponentId }.map { (kcId, group) ->
             val kc = kcById[kcId]
-            val independent = group.filter { it.isEligibleIndependent }
-            val assisted = group.filter { !it.isEligibleIndependent }
+            val independent = group.filter {
+                it.isEligibleIndependent && AssistanceType.fromStored(it.assistanceType) == AssistanceType.NONE
+            }
+            val assisted = group.filter {
+                !it.isEligibleIndependent || AssistanceType.fromStored(it.assistanceType) != AssistanceType.NONE
+            }
             ConceptMasterySummary(
                 knowledgeComponentId = kcId,
                 conceptName = kc?.conceptName ?: group.first().conceptName,
@@ -1690,7 +1814,9 @@ class CognivaRepository(
                 independentlyCorrect = independent.count { it.isCorrect },
                 assistedAttempts = assisted.size,
                 assistedCorrect = assisted.count { it.isCorrect },
-                clarificationRequests = group.count { it.clarificationRequested },
+                clarificationRequests = group.count {
+                    it.clarificationRequested || AssistanceType.fromStored(it.assistanceType) == AssistanceType.CLARIFICATION
+                },
                 hintsRequested = group.sumOf { it.maxHintLevel }
             )
         }.sortedByDescending { it.eligibleIndependentAttempts + it.assistedAttempts }
@@ -1864,6 +1990,25 @@ class CognivaRepository(
             }
         }
 
+        // Automatically mark course skill as Mastered when a linked Recall Drill is answered correctly
+        if (evaluation.isCorrect && drill.knowledgeComponentId != null && courseRepository != null) {
+            val kc = dao.getKnowledgeComponentById(drill.knowledgeComponentId)
+            if (kc != null) {
+                val enrolledCourses = courseRepository.getAllCourses()
+                val matchingCourse = enrolledCourses.firstOrNull {
+                    it.courseTitle.equals(kc.course, ignoreCase = true) ||
+                        (kc.sourceReference.startsWith("Generated Course: ", ignoreCase = true) &&
+                            kc.sourceReference.contains(it.courseTitle, ignoreCase = true))
+                }
+                if (matchingCourse != null) {
+                    val matchingSkill = TutoringFlowSupport.findMatchingCourseSkill(matchingCourse, kc.conceptName)
+                    if (matchingSkill != null && matchingSkill.id !in matchingCourse.masteredSkillIds) {
+                        courseRepository.setSkillMastered(matchingCourse.id, matchingSkill.id, isMastered = true)
+                    }
+                }
+            }
+        }
+
         val chosenLabel = drill.options.firstOrNull { it.id == selectedOptionId }?.label ?: ""
         val studentTurnContent = listOfNotNull(chosenLabel.takeIf { it.isNotBlank() }, studentResponse.takeIf { it.isNotBlank() })
             .joinToString("\nReasoning: ")
@@ -2022,6 +2167,10 @@ class CognivaRepository(
 
     suspend fun toggleCourseSkillMastered(courseId: String, skillId: String): CognivaCourse? {
         return courseRepository?.toggleSkillMastered(courseId, skillId)
+    }
+
+    suspend fun setCourseSkillMastered(courseId: String, skillId: String, isMastered: Boolean = true): CognivaCourse? {
+        return courseRepository?.setSkillMastered(courseId, skillId, isMastered)
     }
 
     suspend fun generateOrLoadCourseSkillLesson(

@@ -64,7 +64,7 @@ class MathSegmentParserTest {
 
         assertTrue(plain.contains("mg sin(θ) = m ax"))
         assertTrue(plain.contains("g = 9.8 m/s2"))
-        assertTrue(plain.contains("√2⁄2"))
+        assertTrue(plain.contains("√2 / 2"))
         assertTrue(plain.contains("6.93 m/s2"))
         assertTrue(plain.contains("8 kg"))
 
@@ -297,5 +297,73 @@ class MathSegmentParserTest {
         assertEquals(2, parsed.steps.size)
         assertEquals("""\rho = 4\text{ kg/m}^3""", parsed.finalAnswerLatex)
         assertEquals("Therefore, the density is 4 kg/m³.", parsed.conclusion)
+    }
+
+    @Test
+    fun rendersScreenshotRevealedExplanationWithoutLeakingDollarsOrItalicizingBy() {
+        val raw = "Expressing 680 k\\Omega in base ohms gives \$680 \\times 10^3\\Omega\$. Dividing by \$10^6\$ to convert to Megohms yields 0.68 M\\Omega."
+        val formatted = formatAcademicMathText(raw)
+        val plain = formatted.text
+
+        assertEquals("No literal '$' should leak in '$plain'", false, plain.contains("$"))
+        assertTrue("Expected multiplication sign in '$plain'", plain.contains("×"))
+        assertTrue("Expected omega symbol in '$plain'", plain.contains("Ω"))
+        assertTrue("Expected 0.68 MΩ in '$plain'", plain.contains("0.68 MΩ"))
+
+        val byStart = plain.indexOf("Dividing by")
+        assertTrue("Expected 'Dividing by' in '$plain'", byStart >= 0)
+        val byWordStart = byStart + "Dividing ".length
+        assertEquals(
+            "Prose word 'by' must not be italicized",
+            false,
+            formatted.spanStyles.any {
+                it.start < byWordStart + 2 && it.end > byWordStart &&
+                    it.item.fontStyle == androidx.compose.ui.text.font.FontStyle.Italic
+            }
+        )
+    }
+
+    @Test
+    fun rendersScreenshotTutorPromptWithoutInvertedMathSpan() {
+        val raw = "If 680 k\\Omega is \$680 \\times 10^3\\Omega\$, how do you convert that amount into Megohms where \$1\\text{ M}\\Omega = 10^6\\Omega\$?"
+        val formatted = formatAcademicMathText(raw)
+        val plain = formatted.text
+
+        assertEquals("No literal '$' should leak in '$plain'", false, plain.contains("$"))
+        assertTrue("Expected '680 × 103Ω' in '$plain'", plain.contains("680 × 103Ω"))
+        assertTrue("Expected '1 MΩ = 106Ω' in '$plain'", plain.contains("1 MΩ = 106Ω"))
+
+        val phrase = "how do you"
+        val start = plain.indexOf(phrase)
+        assertTrue("Expected '$phrase' in '$plain'", start >= 0)
+        assertEquals(
+            "Prose phrase '$phrase' must stay upright",
+            false,
+            formatted.spanStyles.any {
+                it.start < start + phrase.length && it.end > start &&
+                    it.item.fontStyle == androidx.compose.ui.text.font.FontStyle.Italic
+            }
+        )
+    }
+
+    @Test
+    fun preservesCurrencyAmountsAndEscapedDollarLiterals() {
+        val currency = formatAcademicMathText("A circuit kit costs \$50 and a spare probe is \$30.")
+        assertTrue("Expected literal \$50 in '${currency.text}'", currency.text.contains("\$50"))
+        assertTrue("Expected literal \$30 in '${currency.text}'", currency.text.contains("\$30"))
+        val andIdx = currency.text.indexOf("and")
+        assertTrue(andIdx >= 0)
+        assertEquals(
+            "Prose word 'and' between currency amounts must stay upright",
+            false,
+            currency.spanStyles.any {
+                it.start < andIdx + 3 && it.end > andIdx &&
+                    it.item.fontStyle == androidx.compose.ui.text.font.FontStyle.Italic
+            }
+        )
+
+        val escaped = formatAcademicMathText("Price is \\\$15 total.")
+        assertTrue("Expected unescaped '\$15' in '${escaped.text}'", escaped.text.contains("\$15"))
+        assertEquals(false, escaped.text.contains("\\\$"))
     }
 }

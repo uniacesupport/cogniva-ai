@@ -71,6 +71,244 @@ private val RAW_JSON_N_LATEX_TAIL_PROSE = Regex(
 )
 
 /**
+ * Builds the live Gemini Socratic evaluation prompt using the full step context
+ * (including expectedKeywords and operationSummary), explicit acceptance of mathematically
+ * equivalent methods/shortcuts, separate method/calculation/unit diagnostics, and strict
+ * LaTeX delimiter hygiene.
+ */
+internal fun buildEvaluationPrompt(
+    step: ProblemStepEntity,
+    studentResponse: String,
+    problemText: String,
+    matchedKnowledge: KnowledgeComponentEntity?,
+    recentDialogue: List<String>,
+    unsatisfiedPrerequisites: List<ProblemStepEntity> = emptyList()
+): String {
+    val dialogueContext = if (recentDialogue.isEmpty()) {
+        "None yet."
+    } else {
+        recentDialogue.takeLast(6).joinToString("\n")
+    }
+    val keywords = step.expectedKeywords.trim().ifBlank { "None specified" }
+    val operation = step.operationSummary.trim().ifBlank { "None specified" }
+    val roleLine = step.stepRole.trim().takeIf { it.isNotBlank() }?.let { "Step Role: $it\n" }.orEmpty()
+    val objectiveLine = step.objective.trim().takeIf { it.isNotBlank() }?.let { "Step Objective: $it\n" }.orEmpty()
+    val validityLine = step.validityRationale.trim().takeIf { it.isNotBlank() }?.let { "Validity / Dependency Rationale (DO NOT spoil unless student earned it): $it\n" }.orEmpty()
+    val requiredOutputLine = step.requiredOutputSummary.trim().takeIf { it.isNotBlank() }?.let { "Required Step Output (feeds later steps): $it\n" }.orEmpty()
+    val prereqWarning = if (unsatisfiedPrerequisites.isNotEmpty()) {
+        val names = unsatisfiedPrerequisites.joinToString("; ") { "Step ${it.stepIndex + 1} (${it.title})" }
+        "UNSATISFIED PREREQUISITE STEPS: $names. Verify whether the student already established consistent quantities/units from these prerequisite(s) before accepting downstream calculations.\n"
+    } else ""
+
+    return """
+        Evaluate this university student's response to the current Socratic step.
+        Problem: $problemText
+        Current Step (${step.title}): ${step.promptQuestion}
+        ${roleLine}${objectiveLine}Operation Summary: $operation
+        Expected Principle: ${step.expectedPrinciple}
+        Expected Keywords / Concepts: $keywords
+        ${requiredOutputLine}${validityLine}${prereqWarning}Verified Knowledge Misconception Note: ${matchedKnowledge?.commonMisconceptions ?: "None"}
+
+        Recent Dialogue Context:
+        $dialogueContext
+
+        Latest Student Message:
+        $studentResponse
+
+        PEDAGOGICAL & EQUIVALENCE RULES (STRICT):
+        1. ACCEPT EQUIVALENT METHODS & SHORTCUTS: If the student uses a mathematically equivalent shortcut, algebraic rearrangement, or alternative representation that differs from the preferred multi-step derivation, accept it as valid! For example, converting 680 k\Omega to M\Omega by dividing directly by 10^3 (680 \div 10^3 = 0.68 M\Omega) is 100% mathematically equivalent to converting to base ohms first ((680 \times 10^3) / 10^6 = 0.68 M\Omega). NEVER reject or repeatedly challenge a valid shortcut just because it skips an intermediate base-unit step.
+        2. LOGICAL DEPENDENCIES & UNITS: Verify that prerequisite relationships hold — consistent quantities/units before substitution, and both units and physical meaning checked on final calculation/verification steps. Do NOT accept a final numerical answer on a CALCULATE/VERIFY step without verifying units and physical meaning when applicable.
+        3. SEPARATE DIAGNOSTICS: Evaluate independently:
+           - methodCorrect: Is the student's chosen method/principle/shortcut mathematically valid?
+           - calculationCorrect: Is any numerical arithmetic shown accurate? (Set null if no calculation was provided yet.)
+           - unitCorrect: Are units correct? (Set false only if units are wrong or omitted when explicitly required; null if not applicable yet.)
+           - missingInformation: If the method is valid but the final numerical result, unit, or physical meaning is still missing, name specifically what remains (e.g. "final numerical result and unit"); otherwise empty string.
+        4. CLASSIFY PRECISELY:
+           - CORRECT: Valid reasoning/method AND complete answer for what this step asks (or correct calculation, unit & meaning when required).
+           - PARTIALLY_CORRECT: Clearly state which part IS correct (e.g., valid method or shortcut) and which specific part is incomplete or wrong (e.g., missing calculation or wrong unit). NEVER pretend a valid method is incorrect!
+           - INCORRECT: Fundamental conceptual or mathematical error in the method/principle.
+           - UNCLEAR: Too vague to assess.
+           - NO_MEANINGFUL_ATTEMPT: Off-topic, blank, or refusal.
+        5. DO NOT REPEAT CHALLENGES: Check Recent Dialogue Context. If the student already correctly answered the underlying concept or valid shortcut in an earlier turn, explicitly affirm it and DO NOT repeat the same question challenging it.
+        6. PROGRESSION: Only set shouldAdvanceStep = true when classification is CORRECT, methodCorrect is not false, calculationCorrect is not false, unitCorrect is not false, and missingInformation is empty.
+        7. RESPONSE SHAPE:
+           - If shouldAdvanceStep is false: feedbackText MUST acknowledge any valid reasoning first, pinpoint the single remaining gap/error, and end with ONE targeted Socratic follow-up question.
+           - If shouldAdvanceStep is true: affirm specifically what the student reasoned well in 1-2 concise sentences with NO question mark, NO follow-up question, and NO preview/transition into the next step.
+        8. CLEAN LATEX DELIMITERS: Wrap ONLY pure math expressions/values in $...$ (or $$...$$ for display equations). NEVER put English prose words, commas, or periods spanning clauses inside $...$ (write e.g. "If $680\text{ k}\Omega$ equals $680 \times 10^3\,\Omega$, how do you convert to M$\Omega$ where $1\text{ M}\Omega = 10^6\,\Omega$?").
+    """.trimIndent()
+}
+
+internal fun sanitizePrerequisiteIndices(rawIndices: List<Int>, stepIndex: Int): String =
+    rawIndices
+        .filter { it in 0 until stepIndex }
+        .distinct()
+        .sorted()
+        .joinToString(",")
+
+internal fun buildGuidedPlanPrompt(
+    problemText: String,
+    selectedDiscipline: Discipline?,
+    matchedKnowledge: KnowledgeComponentEntity?
+): String {
+    val kcContext = matchedKnowledge?.let {
+        "Verified Knowledge Base Match:\nConcept: ${it.conceptName}\nFormula: ${it.formula}\n" +
+            "Conditions: ${it.applicableConditions}\nCommon Misconception: ${it.commonMisconceptions}\nSource: ${it.sourceReference}"
+    } ?: "No pre-seeded Knowledge Component matched directly; reason rigorously from first principles without inventing textbook citations."
+
+    return """
+        You are Cogniva AI, a patient, rigorous university Socratic tutor.
+        Decompose the following university problem into a LOGICALLY CONNECTED sequence of instructional steps matching its genuine conceptual and mathematical complexity (no artificial step cap — concise for direct questions, granular for multi-part derivations, unit conversions, circuits, or proofs).
+
+        INSTRUCTIONAL STEP ARCHITECTURE (every step MUST connect its output to the next step's input):
+        - Assign each step a dynamic stepRole: IDENTIFY (select law/principle/model), CONVERT (prepare consistent SI or compatible units/quantities), SETUP (establish equations/constraints/free-body/assumptions), SUBSTITUTE (insert known quantities into the relationship), CALCULATE (evaluate result with correct units & physical meaning), DERIVE (symbolic manipulation/proof step), ANALYZE (interpret case/algorithm/qualitative condition), or VERIFY (check units, sign, boundary condition, or physical meaning).
+        - objective: 1 concise sentence explaining WHAT this step accomplishes (safe to show in Socratic mode without spoiling the answer).
+        - promptQuestion: Single clear Socratic question asking the student to think, set up, or compute this step (NEVER reveal the answer or final formula here unless it is a given).
+        - validityRationale: Concise explanation of HOW the step is performed and WHY it is valid / necessary before proceeding (shown ONLY via hints or Reveal Step / Worked Solution).
+        - prerequisiteStepIndices: Exact 0-based indices of EARLIER steps (strictly less than this step's index) whose output feeds directly into this step. Example: Step 0 has [], Step 1 converting quantities may have [], Step 2 substituting may have [0, 1], Step 3 calculating may have [2].
+        - requiredOutputSummary: The exact concrete artifact, expression, quantity, unit, or conclusion this step produces for downstream steps.
+        - keyFormulaLatex: Pure LaTeX equation/expression representing the core result of this step (NO surrounding $ or $$ delimiters; empty string if purely qualitative). Shown ONLY when completed or revealed.
+        - hintLevel1..4: Progressive scaffolding moving from concept pointer -> principle -> problem application -> immediate next operation without finishing the problem.
+        - fullExplanation: Crisp, connected textbook-style explanation of this step (2-4 sentences) including the key operation, unit handling, and physical/mathematical meaning where applicable.
+
+        DEPENDENCY & LATEX RULES:
+        - NEVER dump the complete solution upfront in promptQuestion or objective.
+        - Make sure unit conversions happen BEFORE substitution when units are mixed, and final calculation steps check BOTH units and physical meaning/sign.
+        - Wrap ONLY pure math expressions inside $...$ (or $$...$$ for display equations) in prose fields; never put English clauses inside $...$.
+        - Selected discipline hint: ${selectedDiscipline?.label ?: "Auto-detect"}.
+        $kcContext
+
+        Problem:
+        $problemText
+    """.trimIndent()
+}
+
+internal fun parsePlannedStepBlueprints(
+    json: JSONObject,
+    matchedKnowledgeId: String?
+): List<PlannedStepBlueprint> {
+    val stepsArr = json.optJSONArray("steps") ?: return emptyList()
+    val result = mutableListOf<PlannedStepBlueprint>()
+    for (idx in 0 until stepsArr.length()) {
+        val obj = stepsArr.optJSONObject(idx) ?: continue
+        val rawPrereqs = obj.optJSONArray("prerequisiteStepIndices")
+        val prereqList = if (rawPrereqs != null) {
+            buildList {
+                for (p in 0 until rawPrereqs.length()) {
+                    val value = rawPrereqs.optInt(p, -1)
+                    if (value >= 0) add(value)
+                }
+            }
+        } else {
+            emptyList()
+        }
+        val cleanFormula = obj.optString("keyFormulaLatex", "")
+            .trim()
+            .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+            ?.removePrefix("$$")?.removeSuffix("$$")
+            ?.removePrefix("$")?.removeSuffix("$")
+            ?.trim()
+            .orEmpty()
+        val rawRole = obj.optString("stepRole", "")
+            .trim()
+            .uppercase(java.util.Locale.ROOT)
+            .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+            .orEmpty()
+        result.add(
+            PlannedStepBlueprint(
+                stepIndex = idx,
+                title = obj.optString("title", "Step ${idx + 1}").trim(),
+                promptQuestion = obj.optString("promptQuestion", "").trim(),
+                expectedKeywords = obj.optString("expectedKeywords", "").trim(),
+                expectedPrinciple = obj.optString("expectedPrinciple", "").trim(),
+                operationSummary = obj.optString("operationSummary", "").trim(),
+                hintLevel1 = obj.optString("hintLevel1", "").trim(),
+                hintLevel2 = obj.optString("hintLevel2", "").trim(),
+                hintLevel3 = obj.optString("hintLevel3", "").trim(),
+                hintLevel4 = obj.optString("hintLevel4", "").trim(),
+                fullExplanation = obj.optString("fullExplanation", "").trim(),
+                knowledgeComponentId = matchedKnowledgeId,
+                verificationStatus = if (matchedKnowledgeId != null) {
+                    VerificationStatus.VERIFIED
+                } else {
+                    VerificationStatus.PARTIALLY_VERIFIED
+                },
+                stepRole = rawRole,
+                objective = obj.optString("objective", "")
+                    .trim()
+                    .takeIf { !it.equals("null", ignoreCase = true) }
+                    .orEmpty(),
+                validityRationale = obj.optString("validityRationale", "")
+                    .trim()
+                    .takeIf { !it.equals("null", ignoreCase = true) }
+                    .orEmpty(),
+                prerequisiteStepIndices = sanitizePrerequisiteIndices(prereqList, idx),
+                requiredOutputSummary = obj.optString("requiredOutputSummary", "")
+                    .trim()
+                    .takeIf { !it.equals("null", ignoreCase = true) }
+                    .orEmpty(),
+                keyFormulaLatex = cleanFormula
+            )
+        )
+    }
+    return result
+}
+
+/**
+ * Parses the structured JSON evaluation from Gemini and deterministically reconciles
+ * classification, diagnostic flags, and shouldAdvanceStep so inconsistent model outputs
+ * can never prematurely advance a tutoring step.
+ */
+internal fun parseAndReconcileEvaluationJson(
+    rawJson: String,
+    hasMatchedKnowledge: Boolean
+): ReasoningEvaluation {
+    val json = parseAiJsonObject(rawJson)
+    val clsName = json.optString("classification", "UNCLEAR")
+    val rawClassification = ResponseClassification.entries.firstOrNull { it.name == clsName }
+        ?: ResponseClassification.UNCLEAR
+    val rawFeedback = json.getString("feedbackText")
+    val misconception = json.optString("diagnosedMisconception", "")
+        .takeIf { it.isNotBlank() && it != "null" }
+    val rawAdvance = json.optBoolean("shouldAdvanceStep", false)
+    val methodCorrect = if (json.has("methodCorrect") && !json.isNull("methodCorrect")) {
+        json.optBoolean("methodCorrect")
+    } else null
+    val calculationCorrect = if (json.has("calculationCorrect") && !json.isNull("calculationCorrect")) {
+        json.optBoolean("calculationCorrect")
+    } else null
+    val unitCorrect = if (json.has("unitCorrect") && !json.isNull("unitCorrect")) {
+        json.optBoolean("unitCorrect")
+    } else null
+    val missingInfo = json.optString("missingInformation", "")
+        .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+
+    val draft = ReasoningEvaluation(
+        classification = rawClassification,
+        feedbackText = rawFeedback,
+        diagnosedMisconception = misconception,
+        shouldAdvanceStep = rawAdvance,
+        verificationStatus = if (hasMatchedKnowledge) VerificationStatus.VERIFIED else VerificationStatus.PARTIALLY_VERIFIED,
+        isSampleGuidance = false,
+        methodCorrect = methodCorrect,
+        calculationCorrect = calculationCorrect,
+        unitCorrect = unitCorrect,
+        missingInformation = missingInfo
+    )
+    val reconciled = TutoringFlowSupport.reconcileEvaluationProgression(draft)
+    val feedback = if (reconciled.shouldAdvanceStep) {
+        TutoringFlowSupport.stripTrailingQuestionWhenAdvancing(rawFeedback)
+    } else {
+        rawFeedback
+    }
+
+    return draft.copy(
+        classification = reconciled.classification,
+        shouldAdvanceStep = reconciled.shouldAdvanceStep,
+        feedbackText = feedback
+    )
+}
+
+/**
  * Escapes single-backslash LaTeX commands inside Gemini JSON string literals (such as `\rho`, `\nu`,
  * `\theta`, `\frac`, `\beta`, `\gamma`, `\vec`) before [JSONObject] parses them so `\r`/`\n`/`\t`/`\f`/`\b`
  * are not silently converted into ASCII control characters or invalid JSON escapes.
@@ -243,18 +481,31 @@ class FirebaseAiGateway : CognivaAiGateway {
                 items = Schema.obj(
                     properties = mapOf(
                         "title" to Schema.string(description = "Short Socratic stage title"),
+                        "stepRole" to Schema.enumeration(
+                            listOf("IDENTIFY", "CONVERT", "SETUP", "SUBSTITUTE", "CALCULATE", "DERIVE", "ANALYZE", "VERIFY"),
+                            description = "Dynamic instructional role of this step"
+                        ),
+                        "objective" to Schema.string(description = "1 concise sentence explaining what this step accomplishes without spoiling the answer"),
                         "promptQuestion" to Schema.string(description = "Single Socratic question asking the student to think before revealing next step"),
                         "expectedKeywords" to Schema.string(description = "Comma-separated key concepts or tokens expected in sound student reasoning"),
                         "expectedPrinciple" to Schema.string(description = "Underlying theorem, law, or algebraic principle for this step"),
                         "operationSummary" to Schema.string(description = "Short summary of the operation for Why-did-we-do-that context"),
+                        "validityRationale" to Schema.string(description = "How this step is performed and why it is mathematically/physically valid (hidden until hinted or revealed)"),
+                        "prerequisiteStepIndices" to Schema.array(
+                            items = Schema.integer(description = "0-based index of an earlier step strictly less than this step's index"),
+                            description = "Earlier step indices whose outputs feed directly into this step"
+                        ),
+                        "requiredOutputSummary" to Schema.string(description = "Exact output, quantity, unit, or equation produced by this step for downstream steps"),
+                        "keyFormulaLatex" to Schema.string(description = "Core pure LaTeX equation or result for this step without surrounding $ or $$ delimiters, or empty string if qualitative", nullable = true),
                         "hintLevel1" to Schema.string(description = "Hint 1: Point toward the relevant concept"),
                         "hintLevel2" to Schema.string(description = "Hint 2: Suggest appropriate principle or formula"),
                         "hintLevel3" to Schema.string(description = "Hint 3: Explain how principle applies to current problem"),
                         "hintLevel4" to Schema.string(description = "Hint 4: Demonstrate immediate next operation without finishing problem"),
                         "fullExplanation" to Schema.string(description = "Accessible full step explanation if explicitly requested")
-                    )
+                    ),
+                    optionalProperties = listOf("keyFormulaLatex", "prerequisiteStepIndices")
                 ),
-                description = "Sequential progressive Socratic steps tailored dynamically to the problem's real complexity and sub-parts; never dump the complete solution upfront"
+                description = "Sequential logically connected Socratic steps tailored dynamically to the problem's real complexity and sub-parts; never dump the complete solution upfront"
             )
         )
     )
@@ -267,9 +518,19 @@ class FirebaseAiGateway : CognivaAiGateway {
             ),
             "feedbackText" to Schema.string(description = "Compassionate, rigorous Socratic response diagnosing any misconception without spoiling the full solution. When shouldAdvanceStep is true, write ONLY 1-2 affirming sentences with NO question and NO preview of the next step."),
             "diagnosedMisconception" to Schema.string(description = "Specific misconception name if incorrect, or empty string if none", nullable = true),
-            "shouldAdvanceStep" to Schema.boolean(description = "True only when student genuinely engaged and demonstrated sound reasoning for the current step")
+            "shouldAdvanceStep" to Schema.boolean(description = "True only when student genuinely engaged and demonstrated sound reasoning for the current step"),
+            "methodCorrect" to Schema.boolean(description = "True if the student's chosen method, principle, or mathematical shortcut is valid (even if different from the preferred worked method)", nullable = true),
+            "calculationCorrect" to Schema.boolean(description = "True if any numerical arithmetic shown is accurate; null if no calculation was requested or provided yet", nullable = true),
+            "unitCorrect" to Schema.boolean(description = "True if units are correct or not applicable; false if wrong or missing when explicitly required", nullable = true),
+            "missingInformation" to Schema.string(description = "Concise note of what is still missing if incomplete (e.g., final numerical result or unit), or empty string if complete", nullable = true)
         ),
-        optionalProperties = listOf("diagnosedMisconception")
+        optionalProperties = listOf(
+            "diagnosedMisconception",
+            "methodCorrect",
+            "calculationCorrect",
+            "unitCorrect",
+            "missingInformation"
+        )
     )
 
     private val clarificationSchema = Schema.obj(
@@ -344,18 +605,31 @@ class FirebaseAiGateway : CognivaAiGateway {
                 items = Schema.obj(
                     properties = mapOf(
                         "title" to Schema.string(description = "Short Socratic stage title"),
+                        "stepRole" to Schema.enumeration(
+                            listOf("IDENTIFY", "CONVERT", "SETUP", "SUBSTITUTE", "CALCULATE", "DERIVE", "ANALYZE", "VERIFY"),
+                            description = "Dynamic instructional role of this step"
+                        ),
+                        "objective" to Schema.string(description = "1 concise sentence explaining what this step accomplishes without spoiling the answer"),
                         "promptQuestion" to Schema.string(description = "Single Socratic question asking the student to think or fix this step"),
                         "expectedKeywords" to Schema.string(description = "Comma-separated key concepts or tokens expected in sound student reasoning"),
                         "expectedPrinciple" to Schema.string(description = "Underlying theorem, law, or algebraic principle for this step"),
                         "operationSummary" to Schema.string(description = "Short summary of the operation for Why-did-we-do-that context"),
+                        "validityRationale" to Schema.string(description = "How this step is performed and why it is valid (hidden until hinted or revealed)"),
+                        "prerequisiteStepIndices" to Schema.array(
+                            items = Schema.integer(description = "0-based index of an earlier step strictly less than this step's index"),
+                            description = "Earlier step indices whose outputs feed directly into this step"
+                        ),
+                        "requiredOutputSummary" to Schema.string(description = "Exact output, quantity, unit, or equation produced by this step for downstream steps"),
+                        "keyFormulaLatex" to Schema.string(description = "Core pure LaTeX equation or result for this step without surrounding $ or $$ delimiters, or empty string if qualitative", nullable = true),
                         "hintLevel1" to Schema.string(description = "Hint 1: Point toward the relevant concept"),
                         "hintLevel2" to Schema.string(description = "Hint 2: Suggest appropriate principle or formula"),
                         "hintLevel3" to Schema.string(description = "Hint 3: Explain how principle applies to current problem"),
                         "hintLevel4" to Schema.string(description = "Hint 4: Demonstrate immediate next operation without finishing problem"),
                         "fullExplanation" to Schema.string(description = "Accessible full step explanation if explicitly requested")
-                    )
+                    ),
+                    optionalProperties = listOf("keyFormulaLatex", "prerequisiteStepIndices")
                 ),
-                description = "2 to 4 progressive Socratic steps; never dump the complete solution upfront"
+                description = "Sequential logically connected Socratic steps matching the problem's real stages; never dump the complete solution upfront"
             )
         ),
         optionalProperties = listOf("diagnosedMisconception")
@@ -714,27 +988,13 @@ class FirebaseAiGateway : CognivaAiGateway {
         selectedDiscipline: Discipline?,
         matchedKnowledge: KnowledgeComponentEntity?
     ): GuidedProblemPlan {
-        val kcContext = matchedKnowledge?.let {
-            "Verified Knowledge Base Match:\nConcept: ${it.conceptName}\nFormula: ${it.formula}\n" +
-                "Conditions: ${it.applicableConditions}\nCommon Misconception: ${it.commonMisconceptions}\nSource: ${it.sourceReference}"
-        } ?: "No pre-seeded Knowledge Component matched directly; reason rigorously from first principles without inventing textbook citations."
-
         val prompt = content {
             text(
-                """
-                You are Cogniva AI, a patient, rigorous university Socratic tutor.
-                Decompose the following university problem into sequential Socratic steps matching its genuine conceptual and mathematical complexity (concise steps for a direct single-concept question, or as many granular steps as needed for multi-part derivations, circuits, or multi-stage proofs) without artificial step limits.
-                RULES:
-                - NEVER reveal the complete solution upfront.
-                - Step 1 must ask the student to define/identify the givens, variables, or governing conditions cleanly.
-                - Each step should read cleanly like a concise textbook step prompt (2-3 sentences max) and include 4 progressive hint levels + fullExplanation.
-                - Format math cleanly using standard LaTeX: keep simple inline terms concise (${'$'}F_1${'$'}, ${'$'}x^2${'$'}, \theta = 120^\circ), and put multi-part fractions (\frac), radicals (\sqrt), vectors (\vec), integrals (\int), or matrices inside $$...$$ display blocks when helpful.
-                - Selected discipline hint: ${selectedDiscipline?.label ?: "Auto-detect"}.
-                $kcContext
-
-                Problem:
-                $problemText
-                """.trimIndent()
+                buildGuidedPlanPrompt(
+                    problemText = problemText,
+                    selectedDiscipline = selectedDiscipline,
+                    matchedKnowledge = matchedKnowledge
+                )
             )
         }
 
@@ -743,25 +1003,7 @@ class FirebaseAiGateway : CognivaAiGateway {
                 streamJson(model, prompt)
             }
             val json = parseAiJsonObject(rawJson)
-            val stepsArr = json.getJSONArray("steps")
-            val steps = (0 until stepsArr.length()).map { idx ->
-                val obj = stepsArr.getJSONObject(idx)
-                PlannedStepBlueprint(
-                    stepIndex = idx,
-                    title = obj.getString("title"),
-                    promptQuestion = obj.getString("promptQuestion"),
-                    expectedKeywords = obj.optString("expectedKeywords", ""),
-                    expectedPrinciple = obj.getString("expectedPrinciple"),
-                    operationSummary = obj.getString("operationSummary"),
-                    hintLevel1 = obj.getString("hintLevel1"),
-                    hintLevel2 = obj.getString("hintLevel2"),
-                    hintLevel3 = obj.getString("hintLevel3"),
-                    hintLevel4 = obj.getString("hintLevel4"),
-                    fullExplanation = obj.getString("fullExplanation"),
-                    knowledgeComponentId = matchedKnowledge?.id,
-                    verificationStatus = if (matchedKnowledge != null) VerificationStatus.VERIFIED else VerificationStatus.PARTIALLY_VERIFIED
-                )
-            }
+            val steps = parsePlannedStepBlueprints(json, matchedKnowledge?.id)
             val discLabel = json.optString("discipline", selectedDiscipline?.label ?: "Mathematics")
             val resolvedDisc = selectedDiscipline
                 ?: Discipline.entries.firstOrNull { discLabel.contains(it.label, ignoreCase = true) }
@@ -838,8 +1080,8 @@ class FirebaseAiGateway : CognivaAiGateway {
             text(
                 """
                 You are Cogniva AI in "Check My Work" Socratic mode for university students.
-                1. Decompose the problem dynamically into sequential Socratic steps matching its genuine mathematical stages (as few or as many steps as the problem naturally requires, with no artificial step cap).
-                2. Carefully inspect the student's submitted working line by line against those steps.
+                1. Decompose the problem dynamically into a LOGICALLY CONNECTED sequence of instructional steps matching its genuine mathematical stages (no artificial step cap). For each step, populate stepRole (IDENTIFY, CONVERT, SETUP, SUBSTITUTE, CALCULATE, DERIVE, ANALYZE, VERIFY), objective, validityRationale, prerequisiteStepIndices (0-based indices strictly less than the current step index), requiredOutputSummary, and keyFormulaLatex (pure LaTeX without $$/$ delimiters, empty if qualitative).
+                2. Carefully inspect the student's submitted working line by line against those connected steps.
                 3. Set preCompletedStepCount to the exact count of consecutive initial steps (starting from Step 1, value from 0 up to steps.size) that the student ALREADY completed accurately without error.
                    - If Step 1 has an error, preCompletedStepCount = 0.
                    - If Step 1 is valid and Step 2 contains an error or is incomplete, preCompletedStepCount = 1.
@@ -849,7 +1091,7 @@ class FirebaseAiGateway : CognivaAiGateway {
                    - If a mistake or gap exists, pinpoint the EXACT step/line where reasoning drifted and ask ONE focused Socratic question to guide them past it WITHOUT giving away the final numerical answer.
                    - If everything is already sound, congratulate them concisely on completing the reasoning cleanly and invite them to finalize verification.
                 5. Set diagnosedMisconception if a conceptual or sign/algebraic slip occurred, or empty string if none.
-                6. Format math cleanly using standard LaTeX: keep inline terms concise (${'$'}F_1${'$'}, ${'$'}x^2${'$'}, \theta = 120^\circ) and use $$...$$ display blocks for key fractions, roots, vectors, or multi-step equations.
+                6. Format math cleanly using standard LaTeX: wrap ONLY pure math expressions inside $...$ (or $$...$$ for display blocks); never put English clauses inside $...$.
                 Selected discipline hint: ${selectedDiscipline?.label ?: "Auto-detect"}.
                 $kcContext
 
@@ -867,25 +1109,8 @@ class FirebaseAiGateway : CognivaAiGateway {
                 streamJson(model, prompt)
             }
             val json = parseAiJsonObject(rawJson)
-            val stepsArr = json.getJSONArray("steps")
-            val steps = (0 until stepsArr.length()).map { idx ->
-                val obj = stepsArr.getJSONObject(idx)
-                PlannedStepBlueprint(
-                    stepIndex = idx,
-                    title = obj.getString("title"),
-                    promptQuestion = obj.getString("promptQuestion"),
-                    expectedKeywords = obj.optString("expectedKeywords", ""),
-                    expectedPrinciple = obj.getString("expectedPrinciple"),
-                    operationSummary = obj.getString("operationSummary"),
-                    hintLevel1 = obj.getString("hintLevel1"),
-                    hintLevel2 = obj.getString("hintLevel2"),
-                    hintLevel3 = obj.getString("hintLevel3"),
-                    hintLevel4 = obj.getString("hintLevel4"),
-                    fullExplanation = obj.getString("fullExplanation"),
-                    knowledgeComponentId = matchedKnowledge?.id,
-                    verificationStatus = if (matchedKnowledge != null) VerificationStatus.VERIFIED else VerificationStatus.PARTIALLY_VERIFIED
-                )
-            }.ifEmpty { throw IllegalStateException("Empty steps returned") }
+            val steps = parsePlannedStepBlueprints(json, matchedKnowledge?.id)
+                .ifEmpty { throw IllegalStateException("Empty steps returned") }
 
             val discLabel = json.optString("discipline", selectedDiscipline?.label ?: "Mathematics")
             val resolvedDisc = selectedDiscipline
@@ -1260,66 +1485,24 @@ class FirebaseAiGateway : CognivaAiGateway {
         studentResponse: String,
         problemText: String,
         matchedKnowledge: KnowledgeComponentEntity?,
-        recentDialogue: List<String>
+        recentDialogue: List<String>,
+        unsatisfiedPrerequisites: List<ProblemStepEntity>
     ): ReasoningEvaluation {
-        val dialogueContext = if (recentDialogue.isEmpty()) {
-            "None yet."
-        } else {
-            recentDialogue.takeLast(6).joinToString("\n")
-        }
-
-        val prompt = content {
-            text(
-                """
-                Evaluate this university student's response to the current Socratic step.
-                Problem: $problemText
-                Current Step (${step.title}): ${step.promptQuestion}
-                Expected Principle: ${step.expectedPrinciple}
-                Verified Knowledge Misconception Note: ${matchedKnowledge?.commonMisconceptions ?: "None"}
-
-                Recent Dialogue Context:
-                $dialogueContext
-
-                Latest Student Message:
-                $studentResponse
-
-                RULES:
-                - Classify accurately as CORRECT, PARTIALLY_CORRECT, INCORRECT, UNCLEAR, or NO_MEANINGFUL_ATTEMPT.
-                - Respond directly to what the student actually wrote/asked, grounded in this specific problem. Never use generic boilerplate.
-                - Never shame or overwhelm the student.
-                - Only set shouldAdvanceStep = true if the student demonstrated genuine understanding of this step.
-                - If shouldAdvanceStep is false, feedbackText MUST include ONE natural, targeted Socratic follow-up question tailored to the student's message and this specific problem (since nothing else will append a question after your text).
-                - If shouldAdvanceStep is true, affirm specifically what the student reasoned well in 1-2 concise sentences. Do NOT include any question mark, follow-up question, or transition phrase into the next step (e.g. never write "Now, ..." or "Next, ..."), because the app immediately displays the next step's own card and question.
-                - Use standard LaTeX ($...$ inline, $$...$$ for complex equations/fractions/vectors) cleanly when writing formulas.
-                """.trimIndent()
-            )
-        }
+        val promptText = buildEvaluationPrompt(
+            step = step,
+            studentResponse = studentResponse,
+            problemText = problemText,
+            matchedKnowledge = matchedKnowledge,
+            recentDialogue = recentDialogue,
+            unsatisfiedPrerequisites = unsatisfiedPrerequisites
+        )
+        val prompt = content { text(promptText) }
 
         return try {
             val rawJson = runWithFallback(primaryEvalModel, fallbackEvalModel) { model ->
                 streamJson(model, prompt)
             }
-            val json = parseAiJsonObject(rawJson)
-            val clsName = json.optString("classification", "UNCLEAR")
-            val classification = ResponseClassification.entries.firstOrNull { it.name == clsName }
-                ?: ResponseClassification.UNCLEAR
-            val rawFeedback = json.getString("feedbackText")
-            val misconception = json.optString("diagnosedMisconception", "").takeIf { it.isNotBlank() && it != "null" }
-            val advance = json.optBoolean("shouldAdvanceStep", false)
-            val feedback = if (advance) {
-                TutoringFlowSupport.stripTrailingQuestionWhenAdvancing(rawFeedback)
-            } else {
-                rawFeedback
-            }
-
-            ReasoningEvaluation(
-                classification = classification,
-                feedbackText = feedback,
-                diagnosedMisconception = misconception,
-                shouldAdvanceStep = advance,
-                verificationStatus = if (matchedKnowledge != null) VerificationStatus.VERIFIED else VerificationStatus.PARTIALLY_VERIFIED,
-                isSampleGuidance = false
-            )
+            parseAndReconcileEvaluationJson(rawJson, matchedKnowledge != null)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1355,7 +1538,7 @@ class FirebaseAiGateway : CognivaAiGateway {
                 $kcBlock
 
                 Provide:
-                1. A concise, intuitive explanation of WHY this specific operation is valid and helpful here (without jumping ahead or solving the rest of the problem). Use standard LaTeX ($...$ inline, $$...$$ for key equations).
+                1. A concise, intuitive explanation of WHY this specific operation is valid and helpful here (without jumping ahead or solving the rest of the problem). Wrap ONLY pure math expressions/values in $...$ (or $$...$$ for display equations) — never include English prose words, commas, or periods across clauses inside $...$.
                 2. One short comprehension check question to verify understanding before returning to the paused step.
                 """.trimIndent()
             )
@@ -2147,10 +2330,15 @@ class FirebaseAiGateway : CognivaAiGateway {
                 1. `whyItMatters`: One sharp sentence explaining why this concept matters in practice, theory, or the rest of $courseTitle. NEVER start with "In this lesson, you will learn…".
                 2. `prerequisites`: 0 to 3 short prerequisite names the learner genuinely needs first (empty list if self-contained).
                 3. ZERO DUPLICATION: Define each equation, symbol, term, or distinction ONCE in the single best section. Do not repeat the same formula breakdown inside both `CONCEPT` and `REFERENCE`.
-                4. Formatting inside `body`: Use short paragraphs (1–3 sentences), spaced bullet lists, and clean `###` subheadings where helpful. Use standard LaTeX (`${'$'}...${'$'}` inline, `$$...$$` display, double-escaped backslashes inside JSON) ONLY when math/chemistry/symbolic notation belongs. Never dump unbroken walls of text.
+                4. Textbook-grade formatting inside `body` (ADAPTIVE TO DISCIPLINE):
+                   - Keep every paragraph crisp and airy: **1–2 sentences max** per paragraph (never dump 4+ sentence blocks). Separate paragraphs with blank lines.
+                   - Whenever a section presents **3 or more laws, formulas, properties, symbols/units, cases, or side-by-side comparisons**, format them as a clean **Markdown table** (`| Col 1 | Col 2 | Col 3 |` with `| --- | --- | --- |` separator). Inside math table cells, put ONLY pure inline LaTeX wrapped in single `${'$'}...${'$'}` (e.g. `${'$'}\lim_{x\to a} f(x)${'$'}`). Escape literal pipes inside cells as `\|`. Do NOT force tables onto pure qualitative narrative prose when bullets or short paragraphs read better.
+                   - Put every key standalone equation, limit, fraction, integral, matrix, or piecewise definition (`\begin{cases}...\end{cases}`) on its own **display math** block (`$$...$$`, separated by blank lines, double-escaped backslashes in JSON). Avoid cramming tall fractions or limits inline inside dense sentences.
+                   - Use short `###` micro-subheadings (e.g. `### Core Idea`, `### Assumptions & Premises`, `### Key Takeaways`) and numbered items (`1.`, `2.`, `3.`) for sequential derivations, proofs, mechanisms, or algorithmic steps.
                 5. Applied Example (`exampleLabel`, `workedExampleProblem`, `workedExampleSteps`, `workedExampleFinalAnswer`, `workedExampleConclusion`):
                    - Give `exampleLabel` an authentic title matching ${discipline.label} and this skill (e.g. "Derivation & Proof", "Worked Engineering Problem", "Reaction Mechanism", "Algorithm Trace", "Biological Case", "Market Case Study", "Primary Source Analysis").
-                   - Break the walkthrough into 2 to 5 crisp `workedExampleSteps`. Keep each `explanation` to 1–2 short sentences. Put display LaTeX inside `equationsLatex` (empty list for qualitative/analytical steps).
+                   - In `workedExampleProblem`, place any multi-line, piecewise (`\begin{cases}`), fractional, or limit expression on its own `$$...$$` display block so it renders cleanly like a printed textbook problem.
+                   - Break the walkthrough into 2 to 5 crisp `workedExampleSteps`. Keep each `explanation` to 1–2 short sentences (no "Step N:" prefix in the title). Put pure display LaTeX inside `equationsLatex` (empty list for qualitative/analytical steps).
                    - Only populate `workedExampleFinalAnswer` when there is a crisp final expression/value; leave empty for essays, analyses, or qualitative explanations.
                    - If an applied example genuinely does not fit the skill, leave `workedExampleProblem` and `workedExampleSteps` empty rather than forcing one.
                 6. `quickTakeaways`: 2–3 crisp exam-ready memory points (leave empty if you already included a `TAKEAWAYS` section in `sections`).
