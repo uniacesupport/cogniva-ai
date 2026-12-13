@@ -2342,7 +2342,7 @@ class FirebaseAiGateway : CognivaAiGateway {
                    - Only populate `workedExampleFinalAnswer` when there is a crisp final expression/value; leave empty for essays, analyses, or qualitative explanations.
                    - If an applied example genuinely does not fit the skill, leave `workedExampleProblem` and `workedExampleSteps` empty rather than forcing one.
                 6. `quickTakeaways`: 2–3 crisp exam-ready memory points (leave empty if you already included a `TAKEAWAYS` section in `sections`).
-                7. `quickCheckQuestion` / `quickCheckChoices` (4 distinct options) / `correctChoiceIndex` / `quickCheckExplanation`: One focused conceptual check testing real comprehension of this specific lesson.
+                7. `quickCheckQuestion` / `quickCheckChoices` (4 distinct options) / `correctChoiceIndex` / `quickCheckExplanation`: One focused conceptual check testing real comprehension of this specific lesson. If `quickCheckQuestion` contains a limit, fraction, integral, sum, or piecewise expression, place it on its own `$$...$$` display block rather than inline inside the sentence.
                 8. Never invent missing syllabus content, textbook citations, or unverified facts.
                 """.trimIndent()
             )

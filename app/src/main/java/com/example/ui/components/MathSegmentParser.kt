@@ -6,7 +6,11 @@ sealed interface MathSegment {
 }
 
 private val STRUCTURAL_LATEX_REGEX = Regex(
-    """\\(?:[dt]?frac|sqrt|int|iint|iiint|oint|sum|prod|lim|begin|binom|xrightarrow|rightleftharpoons|ce|matrix|pmatrix|bmatrix|cases)\b"""
+    """\\(?:[dt]?frac|sqrt|int|iint|iiint|oint|sum|prod|lim|begin|binom|xrightarrow|rightleftharpoons|ce|matrix|pmatrix|bmatrix|cases)(?![A-Za-z])"""
+)
+
+private val STRONG_ELEVATE_LATEX_REGEX = Regex(
+    """\\(?:[dt]?frac|int|iint|iiint|oint|sum|prod|lim|begin|binom|matrix|pmatrix|bmatrix|cases)(?![A-Za-z])"""
 )
 
 private val DISPLAY_BLOCK_REGEX = Regex(
@@ -120,7 +124,7 @@ fun hasDisplayMath(raw: String): Boolean =
  * - [MathSegment.Prose] rendered inline by native Compose Text with unified STIX math runs
  * - [MathSegment.DisplayMath] rendered by the bundled offline KaTeX engine for block equations
  */
-fun splitMathSegments(raw: String): List<MathSegment> {
+fun splitMathSegments(raw: String, elevateInlineStructuralMath: Boolean = false): List<MathSegment> {
     if (raw.isBlank()) return emptyList()
     val source = repairBrokenLatexControlChars(raw)
 
@@ -142,9 +146,17 @@ fun splitMathSegments(raw: String): List<MathSegment> {
         appendLineAwareProse(source.substring(cursor), rawSegments)
     }
 
+    val expanded = if (elevateInlineStructuralMath) {
+        rawSegments.flatMap { seg ->
+            if (seg is MathSegment.Prose) elevateEmbeddedStructuralInlineMath(seg.text) else listOf(seg)
+        }
+    } else {
+        rawSegments
+    }
+
     // Merge consecutive prose chunks cleanly
     val merged = mutableListOf<MathSegment>()
-    for (seg in rawSegments) {
+    for (seg in expanded) {
         when (seg) {
             is MathSegment.DisplayMath -> merged.add(seg)
             is MathSegment.Prose -> {
@@ -161,6 +173,71 @@ fun splitMathSegments(raw: String): List<MathSegment> {
         }
     }
     return merged
+}
+
+private fun elevateEmbeddedStructuralInlineMath(text: String): List<MathSegment> {
+    if (!STRONG_ELEVATE_LATEX_REGEX.containsMatchIn(text) && !text.contains("\\sqrt")) {
+        return listOf(MathSegment.Prose(text))
+    }
+    val out = mutableListOf<MathSegment>()
+    val buf = StringBuilder()
+    var i = 0
+    val len = text.length
+
+    while (i < len) {
+        val openLen: Int
+        val closeToken: String?
+        when {
+            text.startsWith("\\(", i) -> {
+                openLen = 2
+                closeToken = "\\)"
+            }
+            text[i] == '$' && (i == 0 || text[i - 1] != '\\') && !isCurrencyToken(text, i) -> {
+                openLen = 1
+                closeToken = "$"
+            }
+            else -> {
+                openLen = 0
+                closeToken = null
+            }
+        }
+
+        if (closeToken != null) {
+            val closeIdx = if (closeToken == "$") {
+                findClosingDollar(text, i + openLen)
+            } else {
+                text.indexOf(closeToken, i + openLen)
+            }
+            if (closeIdx > i + openLen) {
+                val inner = text.substring(i + openLen, closeIdx).trim()
+                val shouldElevate = STRONG_ELEVATE_LATEX_REGEX.containsMatchIn(inner) ||
+                    (inner.contains("\\sqrt") && (inner.contains("/") || inner.contains("=")))
+                if (shouldElevate) {
+                    val afterRaw = text.substring(closeIdx + closeToken.length).trim()
+                    val tailIsPurePunctuation = afterRaw.isNotEmpty() && afterRaw.all { it in ".,;:!?)(" }
+                    if (!tailIsPurePunctuation) {
+                        val lead = buf.toString().trimEnd(' ', '\t')
+                        if (lead.isNotBlank()) {
+                            out.add(MathSegment.Prose(lead))
+                        }
+                        buf.setLength(0)
+                        out.add(MathSegment.DisplayMath(inner))
+                        i = closeIdx + closeToken.length
+                        while (i < len && text[i] == ' ') i++
+                        continue
+                    }
+                }
+            }
+        }
+        buf.append(text[i])
+        i++
+    }
+
+    val tail = buf.toString().trim()
+    if (tail.isNotBlank()) {
+        out.add(MathSegment.Prose(tail))
+    }
+    return if (out.isEmpty()) listOf(MathSegment.Prose(text)) else out
 }
 
 private val INLINE_MATH_SIGNAL_REGEX = Regex(

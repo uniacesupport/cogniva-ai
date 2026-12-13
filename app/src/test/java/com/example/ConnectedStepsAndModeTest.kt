@@ -216,4 +216,36 @@ class ConnectedStepsAndModeTest {
         assertFalse(TutoringFlowSupport.canSwitchTutoringMode(makeSession(SessionState.SESSION_COMPLETED)))
         assertFalse(TutoringFlowSupport.canSwitchTutoringMode(makeSession(SessionState.INPUT_VALIDATION)))
     }
+
+    @Test
+    fun parseRevealedStepContent_extractsStructuredSlotsAndDeduplicatesPrompt() {
+        val raw = """
+            Step 1 Revealed · Convert Given Quantities to SI Units
+            **Goal:** Express the plate separation and dielectric strength in base SI units.
+
+            Convert the plate separation from millimeters to meters: d = 3 mm = 3 × 10^-3 m. Similarly, convert the dielectric strength: E_max = 3 MV/m = 3 × 10^6 V/m.
+
+            **Why this is valid:** Consistent SI units prevent factor-of-10 errors.
+
+            $$
+            d = 3 \times 10^{-3}\text{ m}, \quad E_{\max} = 3 \times 10^6\text{ V/m}
+            $$
+
+            **Result:** d = 3 × 10^-3 m and E_max = 3 × 10^6 V/m.
+        """.trimIndent()
+
+        val parsed = com.example.ui.components.parseRevealedStepContent(raw, stepPrompt = "How do you convert d and E_max?")
+        assertEquals("Express the plate separation and dielectric strength in base SI units.", parsed.goal)
+        assertTrue(parsed.explanation.contains("\n\nSimilarly,"))
+        assertEquals("Consistent SI units prevent factor-of-10 errors.", parsed.whyValid)
+        assertEquals(1, parsed.equationsLatex.size)
+        assertTrue(parsed.equationsLatex.single().contains("10^{-3}"))
+        assertEquals("d = 3 × 10^-3 m and E_max = 3 × 10^6 V/m.", parsed.result)
+
+        val deduped = com.example.ui.components.parseRevealedStepContent(
+            raw,
+            stepPrompt = "Express the plate separation and dielectric strength in base SI units."
+        )
+        assertEquals("", deduped.goal)
+    }
 }

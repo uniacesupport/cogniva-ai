@@ -285,13 +285,15 @@ fun RoadmapStepItem(
                                 MathFormattedText(
                                     text = step.promptQuestion,
                                     style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    elevateStructuralInlineMath = true
                                 )
                                 StepDialogueList(
                                     turns = turnsForStep,
                                     isProcessing = isProcessing,
                                     onRetryAttempt = onRetryAttempt,
-                                    isReadOnly = isReadOnly || isCompleted
+                                    isReadOnly = isReadOnly || isCompleted,
+                                    stepPrompt = step.promptQuestion
                                 )
                                 if (!hasRevealedTurn && cleanFormula.isNotBlank()) {
                                     Surface(
@@ -425,7 +427,8 @@ fun RoadmapStepItem(
                             MathFormattedText(
                                 text = step.promptQuestion,
                                 style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp),
-                                color = MaterialTheme.colorScheme.onSurface
+                                color = MaterialTheme.colorScheme.onSurface,
+                                elevateStructuralInlineMath = true
                             )
                         }
 
@@ -437,7 +440,8 @@ fun RoadmapStepItem(
                                 isPlanFailed = isPlanFailed,
                                 onRetryAttempt = onRetryAttempt,
                                 onRetryPlan = onRetryPlan,
-                                isReadOnly = isReadOnly
+                                isReadOnly = isReadOnly,
+                                stepPrompt = step.promptQuestion
                             )
                         } else if (!isReadOnly && isPhaseActive && isPlanFailed) {
                             OutlinedButton(
@@ -667,7 +671,8 @@ fun StepDialogueList(
     isPlanFailed: Boolean = false,
     onRetryAttempt: (String) -> Unit,
     onRetryPlan: () -> Unit = {},
-    isReadOnly: Boolean = false
+    isReadOnly: Boolean = false,
+    stepPrompt: String = ""
 ) {
     val lastStudentContent = turns.lastOrNull {
         it.role == DialogueRole.STUDENT.name
@@ -735,84 +740,89 @@ fun StepDialogueList(
                         }
                     } else {
                         val isRevealedTurn = msgType == DialogueMessageType.HINT &&
-                            turn.content.contains("Revealed ·")
-                        val bgColor = when {
-                            status == VerificationStatus.FAILED ->
-                                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
-                            isRevealedTurn ->
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
-                            msgType == DialogueMessageType.HINT ->
-                                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.36f)
-                            msgType == DialogueMessageType.CLARIFICATION_EXPLANATION ->
-                                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.28f)
-                            else ->
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.24f)
-                        }
-                        val labelColor = when {
-                            status == VerificationStatus.FAILED -> MaterialTheme.colorScheme.error
-                            !isRevealedTurn && (
-                                msgType == DialogueMessageType.HINT ||
-                                    msgType == DialogueMessageType.CLARIFICATION_EXPLANATION
-                                ) -> MaterialTheme.colorScheme.secondary
-                            else -> MaterialTheme.colorScheme.primary
-                        }
-
-                        Surface(
-                            color = bgColor,
-                            shape = RoundedCornerShape(14.dp),
-                            border = if (status == VerificationStatus.FAILED) {
-                                BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.42f))
-                            } else {
-                                null
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .animateContentSize(animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing))
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    val label = when {
-                                        status == VerificationStatus.FAILED -> "AI Connection Notice"
-                                        msgType == DialogueMessageType.CLARIFICATION_EXPLANATION -> "Why Did We Do That?"
-                                        isRevealedTurn -> "Revealed Explanation"
-                                        msgType == DialogueMessageType.HINT -> "Guided Hint"
-                                        msgType == DialogueMessageType.INDEPENDENT_VERIFICATION -> "Independent Check"
-                                        else -> "Cogniva Tutor"
-                                    }
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = labelColor,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    if (status == VerificationStatus.FAILED || status == VerificationStatus.UNAVAILABLE) {
-                                        VerificationBadge(status = status)
-                                    }
-                                }
-
-                                val displayContent = when {
-                                    msgType == DialogueMessageType.HINT &&
-                                        turn.content.contains("Revealed ·") &&
-                                        turn.content.contains("\n") -> turn.content.substringAfter("\n")
-                                    msgType == DialogueMessageType.INDEPENDENT_VERIFICATION ->
-                                        turn.content
-                                            .replace("Stage 6 · Independent Verification:\n", "")
-                                            .replace("Stage 6 · Independent Verification:", "")
-                                            .trim()
-                                    else -> turn.content
-                                }
-                                SmartMathContent(
-                                    text = displayContent,
-                                    style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 21.sp),
-                                    color = MaterialTheme.colorScheme.onSurface
+                            turn.content.contains("Revealed ·") &&
+                            status != VerificationStatus.FAILED
+                        if (isRevealedTurn) {
+                            val parsedRevealed = remember(turn.content, stepPrompt) {
+                                parseRevealedStepContent(turn.content, stepPrompt)
+                            }
+                            RevealedStepBlock(
+                                parsed = parsedRevealed,
+                                modifier = Modifier.animateContentSize(
+                                    animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
                                 )
+                            )
+                        } else {
+                            val bgColor = when {
+                                status == VerificationStatus.FAILED ->
+                                    MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
+                                msgType == DialogueMessageType.HINT ->
+                                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.36f)
+                                msgType == DialogueMessageType.CLARIFICATION_EXPLANATION ->
+                                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.28f)
+                                else ->
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.24f)
+                            }
+                            val labelColor = when {
+                                status == VerificationStatus.FAILED -> MaterialTheme.colorScheme.error
+                                msgType == DialogueMessageType.HINT ||
+                                    msgType == DialogueMessageType.CLARIFICATION_EXPLANATION ->
+                                    MaterialTheme.colorScheme.secondary
+                                else -> MaterialTheme.colorScheme.primary
+                            }
+
+                            Surface(
+                                color = bgColor,
+                                shape = RoundedCornerShape(14.dp),
+                                border = if (status == VerificationStatus.FAILED) {
+                                    BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.42f))
+                                } else {
+                                    null
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .animateContentSize(animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing))
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        val label = when {
+                                            status == VerificationStatus.FAILED -> "AI Connection Notice"
+                                            msgType == DialogueMessageType.CLARIFICATION_EXPLANATION -> "Why Did We Do That?"
+                                            msgType == DialogueMessageType.HINT -> "Guided Hint"
+                                            msgType == DialogueMessageType.INDEPENDENT_VERIFICATION -> "Independent Check"
+                                            else -> "Cogniva Tutor"
+                                        }
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = labelColor,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        if (status == VerificationStatus.FAILED || status == VerificationStatus.UNAVAILABLE) {
+                                            VerificationBadge(status = status)
+                                        }
+                                    }
+
+                                    val displayContent = when (msgType) {
+                                        DialogueMessageType.INDEPENDENT_VERIFICATION ->
+                                            turn.content
+                                                .replace("Stage 6 · Independent Verification:\n", "")
+                                                .replace("Stage 6 · Independent Verification:", "")
+                                                .trim()
+                                        else -> turn.content
+                                    }
+                                    SmartMathContent(
+                                        text = displayContent,
+                                        style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 21.sp),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
 
                                 if (!isReadOnly && status == VerificationStatus.FAILED && index == turns.lastIndex) {
                                     if (!lastStudentContent.isNullOrBlank()) {
@@ -844,6 +854,7 @@ fun StepDialogueList(
                                     }
                                 }
                             }
+                        }
                         }
                     }
                 }

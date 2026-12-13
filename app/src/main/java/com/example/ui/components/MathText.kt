@@ -173,6 +173,20 @@ private val SUBSCRIPT_BASELINE = BaselineShift(-0.16f)
 private val SUPERSCRIPT_BASELINE = BaselineShift(0.28f)
 private val FRAC_NUM_BASELINE = BaselineShift(0.14f)
 private val FRAC_DEN_BASELINE = BaselineShift(-0.08f)
+private val ITALIC_MATH_LETTER_SPACING = 0.04.em
+
+private val NUMERIC_UNIT_BIND_REGEX = Regex(
+    """(\d(?:[.,]\d+)?(?:\s*[×x·]\s*10(?:\^\{?[+\-−]?\d+\}?|[⁺⁻⁰¹²³⁴⁵⁶⁷⁸⁹]+))?)\s+(?=(?:kV/m|MV/m|mV/m|V/m|m/s²|m/s\^2|m/s|km/h|J/kg|N/m|kPa|MPa|GPa|Pa|kHz|MHz|GHz|Hz|kΩ|MΩ|GΩ|mΩ|Ω|mW|kW|MW|GW|TW|mV|kV|MV|mA|uA|μA|mL|uL|kg|mg|ug|cm|mm|km|um|nm|ms|us|ns|pF|nF|uF|μF|mF|eV|keV|MeV|mol|mmol|rad|deg|dB|Wb|atm|bar|kcal|cal|mph|fps|rpm|m|s|g|N|J|W|V|A|K|C|L|h|F)\b)"""
+)
+
+/**
+ * Binds numeric values (including scientific notation like `3 × 10^-3`) to their following SI unit
+ * with a non-breaking space so units never orphan onto the next line in UI rendering.
+ */
+internal fun bindNumericUnitsForDisplay(text: String): String {
+    if (text.isEmpty() || !text.contains(' ')) return text
+    return NUMERIC_UNIT_BIND_REGEX.replace(text) { m -> "${m.groupValues[1]}\u00A0" }
+}
 
 private data class InlineRun(
     val text: String,
@@ -650,7 +664,13 @@ private fun AnnotatedString.Builder.appendFormattedLoop(
                         (if (inMathMode) baseLettersOnly.length <= 3 else baseLettersOnly.length <= 2)
 
                     if (shouldItalicizeBase) {
-                        withStyle(SpanStyle(fontFamily = StixTwoMathFontFamily, fontStyle = FontStyle.Italic)) {
+                        withStyle(
+                            SpanStyle(
+                                fontFamily = StixTwoMathFontFamily,
+                                fontStyle = FontStyle.Italic,
+                                letterSpacing = ITALIC_MATH_LETTER_SPACING
+                            )
+                        ) {
                             append(base)
                         }
                     } else if (baseLettersOnly in MATH_FUNCTION_NAMES || isBaseUnit || forcedUpright || inMathMode) {
@@ -666,6 +686,7 @@ private fun AnnotatedString.Builder.appendFormattedLoop(
                     } else {
                         val cleanArg = argText.replace(UPRIGHT_START.toString(), "")
                             .replace(UPRIGHT_END.toString(), "")
+                            .let { s -> if (!isSub && s.startsWith("-")) "−" + s.substring(1) else s }
                         val hasUprightMarker = argText.contains(UPRIGHT_START)
                         val argItalic = !forcedUpright && !hasUprightMarker &&
                             cleanArg.length == 1 && (cleanArg[0] in 'a'..'z' || cleanArg[0] in 'A'..'Z')
@@ -745,7 +766,8 @@ private fun AnnotatedString.Builder.appendFormattedLoop(
             withStyle(
                 SpanStyle(
                     fontFamily = StixTwoMathFontFamily,
-                    fontStyle = if (keepUpright) FontStyle.Normal else FontStyle.Italic
+                    fontStyle = if (keepUpright) FontStyle.Normal else FontStyle.Italic,
+                    letterSpacing = if (keepUpright) TextStyle.Default.letterSpacing else ITALIC_MATH_LETTER_SPACING
                 )
             ) {
                 append(token)
@@ -761,7 +783,13 @@ private fun AnnotatedString.Builder.appendFormattedLoop(
             (i + 2 >= len || !text[i + 2].isLetterOrDigit()) &&
             !isUnitToken(text, i, i + 2)
         ) {
-            withStyle(SpanStyle(fontFamily = StixTwoMathFontFamily, fontStyle = FontStyle.Italic)) {
+            withStyle(
+                SpanStyle(
+                    fontFamily = StixTwoMathFontFamily,
+                    fontStyle = FontStyle.Italic,
+                    letterSpacing = ITALIC_MATH_LETTER_SPACING
+                )
+            ) {
                 append(curr)
                 append(text[i + 1])
             }
@@ -771,7 +799,13 @@ private fun AnnotatedString.Builder.appendFormattedLoop(
 
         // Prose mode: standalone single-letter math variable (excluding SI units like 9.8 m/s² or 8 kg)
         if (!inMathMode && !forcedUpright && curr.isLetter() && isStandaloneMathVariable(text, i)) {
-            withStyle(SpanStyle(fontFamily = StixTwoMathFontFamily, fontStyle = FontStyle.Italic)) {
+            withStyle(
+                SpanStyle(
+                    fontFamily = StixTwoMathFontFamily,
+                    fontStyle = FontStyle.Italic,
+                    letterSpacing = ITALIC_MATH_LETTER_SPACING
+                )
+            ) {
                 append(curr)
             }
             i++
@@ -857,7 +891,12 @@ private fun readScriptArgument(text: String, startIndex: Int): Pair<String, Int>
         }
     } else {
         var end = startIndex
-        if (text[startIndex].isDigit()) {
+        if (text[startIndex] in setOf('-', '+', '−') &&
+            startIndex + 1 < text.length && text[startIndex + 1].isLetterOrDigit()
+        ) {
+            end++
+        }
+        if (end < text.length && text[end].isDigit()) {
             while (end < text.length && text[end].isDigit()) {
                 end++
             }
@@ -926,12 +965,15 @@ fun MathFormattedText(
     color: Color = Color.Unspecified,
     maxLines: Int = Int.MAX_VALUE,
     overflow: TextOverflow = TextOverflow.Clip,
+    elevateStructuralInlineMath: Boolean = false,
     onTextLayout: (TextLayoutResult) -> Unit = {}
 ) {
+    val displaySource = remember(text) { bindNumericUnitsForDisplay(text) }
+
     // Bounded single-block previews (such as collapsed headers and formula chips) stay strictly native Text
     // so maxLines, TextOverflow.Ellipsis, and onTextLayout remain deterministic.
     if (maxLines != Int.MAX_VALUE) {
-        val formatted = remember(text) { formatAcademicMathText(text) }
+        val formatted = remember(displaySource) { formatAcademicMathText(displaySource) }
         Text(
             text = formatted,
             modifier = modifier,
@@ -944,11 +986,13 @@ fun MathFormattedText(
         return
     }
 
-    val segments = remember(text) { splitMathSegments(text) }
+    val segments = remember(displaySource, elevateStructuralInlineMath) {
+        splitMathSegments(displaySource, elevateInlineStructuralMath = elevateStructuralInlineMath)
+    }
     val hasDisplayMath = segments.any { it is MathSegment.DisplayMath }
 
     if (!hasDisplayMath) {
-        val formatted = remember(text) { formatAcademicMathText(text) }
+        val formatted = remember(displaySource) { formatAcademicMathText(displaySource) }
         Text(
             text = formatted,
             modifier = modifier,

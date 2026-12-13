@@ -366,4 +366,47 @@ class MathSegmentParserTest {
         assertTrue("Expected unescaped '\$15' in '${escaped.text}'", escaped.text.contains("\$15"))
         assertEquals(false, escaped.text.contains("\\\$"))
     }
+
+    @Test
+    fun formatsUnbracedNegativeExponentsAndBindsNumericUnits() {
+        val result = formatAcademicMathText("d = 3 × 10^-3 m and E = 1.5 × 10^5 V/m")
+        assertEquals("Raw caret must not leak", false, result.text.contains("^-3"))
+        assertTrue("Negative exponent should use typographic minus", result.text.contains("10−3"))
+        assertTrue("Positive exponent should be formatted", result.text.contains("105"))
+
+        val bound = com.example.ui.components.bindNumericUnitsForDisplay("d = 3 × 10^-3 m and V = 450 V, Emax = 3 MV/m.")
+        assertTrue(bound.contains("3 × 10^-3\u00A0m"))
+        assertTrue(bound.contains("450\u00A0V"))
+        assertTrue(bound.contains("3\u00A0MV/m"))
+    }
+
+    @Test
+    fun elevatesEmbeddedStructuralMathInsideQuickCheckQuestionsOnlyWhenRequested() {
+        val d = '$'
+        val question =
+            "When evaluating ${d}\\lim_{x \\to 9} \\frac{\\sqrt{x} - 3}{x - 9}${d} by rationalization, what is the simplified expression?"
+
+        val defaultSegments = com.example.ui.components.splitMathSegments(question)
+        assertEquals(1, defaultSegments.size)
+        assertTrue(defaultSegments.single() is com.example.ui.components.MathSegment.Prose)
+
+        val elevated = com.example.ui.components.splitMathSegments(question, elevateInlineStructuralMath = true)
+        assertEquals(3, elevated.size)
+        assertEquals(
+            com.example.ui.components.MathSegment.Prose("When evaluating"),
+            elevated[0]
+        )
+        assertEquals(
+            com.example.ui.components.MathSegment.DisplayMath("""\lim_{x \to 9} \frac{\sqrt{x} - 3}{x - 9}"""),
+            elevated[1]
+        )
+        assertEquals(
+            com.example.ui.components.MathSegment.Prose("by rationalization, what is the simplified expression?"),
+            elevated[2]
+        )
+
+        val trailingPunct = "Is the answer ${d}\\frac{1}{2}${d}?"
+        val keptInline = com.example.ui.components.splitMathSegments(trailingPunct, elevateInlineStructuralMath = true)
+        assertEquals(1, keptInline.size)
+    }
 }

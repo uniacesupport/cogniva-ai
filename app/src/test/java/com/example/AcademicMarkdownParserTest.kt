@@ -4,12 +4,16 @@ import com.example.domain.model.Discipline
 import com.example.domain.ai.LessonSectionRole
 import com.example.ui.components.AcademicMarkdownBlock
 import com.example.ui.components.compactJumpLabel
+import com.example.ui.components.computeTableColumnWeights
+import com.example.ui.components.extractFormulaLatex
 import com.example.ui.components.extractStructuralMathForCell
 import com.example.ui.components.hasMarkdownBlockSyntax
+import com.example.ui.components.isMathColumn
 import com.example.ui.components.parseAcademicMarkdownBlocks
+import com.example.ui.components.sectionEyebrow
+import com.example.ui.components.shouldStackTableRows
 import com.example.ui.components.splitMarkdownTableRow
 import com.example.ui.components.splitParagraphForReadability
-import com.example.ui.components.sectionEyebrow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -138,5 +142,30 @@ class AcademicMarkdownParserTest {
         assertEquals("CORE CONCEPT & FRAMING", sectionEyebrow(LessonSectionRole.CONCEPT, Discipline.HUMANITIES))
         assertEquals("KEY REFERENCE", sectionEyebrow(LessonSectionRole.REFERENCE, Discipline.ECONOMICS))
         assertEquals("MECHANISM & PROCESS", sectionEyebrow(LessonSectionRole.PROCESS, Discipline.BIOLOGY))
+    }
+
+    @Test
+    fun tablesAdaptToWidthAndDetectUniformMathColumns() {
+        val d = '$'
+        val headers = listOf("Identity Name", "Algebraic Form", "Primary Use")
+        val rows = listOf(
+            listOf("Difference of Squares", "${d}a^2 - b^2 = (a-b)(a+b)${d}", "Factoring quadratics"),
+            listOf("Difference of Cubes", "${d}a^3 - b^3 = (a-b)(a^2+ab+b^2)${d}", "Factoring cubics"),
+            listOf("Radical Conjugate", "${d}(\\sqrt{u}-v)(\\sqrt{u}+v) = u - v^2${d}", "Rationalizing numerators")
+        )
+
+        assertTrue(shouldStackTableRows(headers, rows, availableWidthDp = 372f))
+        assertFalse(shouldStackTableRows(headers, rows, availableWidthDp = 720f))
+        assertFalse(shouldStackTableRows(listOf("Symbol", "Meaning"), listOf(listOf("m", "Mass")), availableWidthDp = 372f))
+
+        assertFalse(isMathColumn(rows, 0))
+        assertTrue(isMathColumn(rows, 1))
+        assertFalse(isMathColumn(rows, 2))
+        assertEquals("a^2 - b^2 = (a-b)(a+b)", extractFormulaLatex(rows[0][1]))
+        assertNull(extractFormulaLatex("Factoring quadratics"))
+
+        val weights = computeTableColumnWeights(headers, rows)
+        assertEquals(3, weights.size)
+        assertTrue("Formula column should get more weight than short name", weights[1] >= weights[0])
     }
 }

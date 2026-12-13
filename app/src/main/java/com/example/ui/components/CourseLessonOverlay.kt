@@ -923,8 +923,12 @@ fun CourseLessonOverlay(
 
                                         MathFormattedText(
                                             text = lesson.quickCheckQuestion,
-                                            style = bodyMediumStyle.copy(fontWeight = FontWeight.SemiBold),
-                                            color = MaterialTheme.colorScheme.onSurface
+                                            style = bodyMediumStyle.copy(
+                                                fontWeight = FontWeight.SemiBold,
+                                                lineHeight = 23.sp
+                                            ),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            elevateStructuralInlineMath = true
                                         )
 
                                         lesson.quickCheckChoices.forEachIndexed { idx, choice ->
