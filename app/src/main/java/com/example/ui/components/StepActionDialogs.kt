@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.FactCheck
 import androidx.compose.material.icons.outlined.HelpOutline
+import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Verified
@@ -67,12 +68,14 @@ fun StepOverflowMenuButton(
     onClarify: (() -> Unit)?,
     onDispute: (() -> Unit)?,
     onRegenerate: (() -> Unit)?,
+    onSpeak: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val showClarify = onClarify != null
     val showDispute = !isReadOnly && onDispute != null
     val showRegenerate = !isReadOnly && onRegenerate != null
-    if (!showClarify && !showDispute && !showRegenerate) return
+    val showSpeak = onSpeak != null
+    if (!showClarify && !showDispute && !showRegenerate && !showSpeak) return
 
     var expanded by remember(stepIndex) { mutableStateOf(false) }
 
@@ -160,6 +163,28 @@ fun StepOverflowMenuButton(
                         onRegenerate?.invoke()
                     },
                     modifier = Modifier.testTag("step_menu_regenerate_$stepIndex")
+                )
+            }
+            if (showSpeak) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = "Read step aloud",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Outlined.VolumeUp,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    onClick = {
+                        expanded = false
+                        onSpeak?.invoke()
+                    },
+                    modifier = Modifier.testTag("step_menu_speak_$stepIndex")
                 )
             }
         }

@@ -89,6 +89,8 @@ import androidx.compose.ui.unit.dp
 import com.example.domain.ai.CourseCurriculumSkill
 import com.example.domain.ai.CourseCurriculumUnit
 import com.example.domain.ai.CourseOutlinePlan
+import com.example.domain.ai.CourseUnitScope
+import com.example.domain.ai.CurriculumDepth
 import com.example.domain.model.CatalogCourse
 import com.example.domain.model.CatalogFaculty
 import com.example.domain.model.CatalogSearchEngine
@@ -124,7 +126,7 @@ fun AdminStudioOverlay(
     onArchiveCourse: suspend (courseId: String, archived: Boolean) -> Result<Unit>,
     onSetCoursePublished: suspend (CatalogCourse, publish: Boolean) -> Result<Unit>,
     onLoadCurriculumVersions: suspend (courseId: String) -> Result<List<CurriculumVersion>>,
-    onGenerateDraftCurriculum: suspend (CatalogCourse) -> CourseOutlinePlan,
+    onGenerateDraftCurriculum: suspend (CatalogCourse, CurriculumDepth, CourseUnitScope, String?) -> CourseOutlinePlan,
     onSaveDraftCurriculum: suspend (
         courseId: String,
         versionId: String?,
@@ -1072,7 +1074,7 @@ private fun AdminCurriculumInspectorTab(
     initialCourseId: String?,
     isAiAvailable: Boolean,
     onLoadVersions: suspend (courseId: String) -> Result<List<CurriculumVersion>>,
-    onGenerateDraft: suspend (CatalogCourse) -> CourseOutlinePlan,
+    onGenerateDraft: suspend (CatalogCourse, CurriculumDepth, CourseUnitScope, String?) -> CourseOutlinePlan,
     onSaveDraft: suspend (
         courseId: String,
         versionId: String?,
@@ -1104,6 +1106,10 @@ private fun AdminCurriculumInspectorTab(
     var activeVersionNumber by remember(selectedCourseId) { mutableIntStateOf(1) }
     var activeGeneratedBy by remember(selectedCourseId) { mutableStateOf("admin") }
     var editableModules by remember(selectedCourseId) { mutableStateOf<List<CourseCurriculumUnit>>(emptyList()) }
+    var selectedDepth by remember(selectedCourseId) { mutableStateOf(CurriculumDepth.BALANCED) }
+    var selectedUnitScope by remember(selectedCourseId) { mutableStateOf(CourseUnitScope.AUTO) }
+    var lastGeneratedDepth by remember(selectedCourseId) { mutableStateOf<CurriculumDepth?>(null) }
+    var lastGeneratedScope by remember(selectedCourseId) { mutableStateOf<CourseUnitScope?>(null) }
     var isLoadingVersions by remember { mutableStateOf(false) }
     var isBusy by remember { mutableStateOf(false) }
 
@@ -1219,6 +1225,89 @@ private fun AdminCurriculumInspectorTab(
         }
 
         item {
+            val hasCoreTopics = selectedCourse?.coreTopics?.isNotEmpty() == true
+            val hasExistingModules = editableModules.isNotEmpty()
+            val hasPendingAdminSizeChange = hasExistingModules && (
+                (lastGeneratedDepth != null && selectedDepth != lastGeneratedDepth) ||
+                    (lastGeneratedScope != null && !hasCoreTopics && selectedUnitScope != lastGeneratedScope) ||
+                    lastGeneratedDepth == null
+                )
+
+            fun triggerAdminGenerate(useExistingOutline: Boolean) {
+                val course = selectedCourse ?: return
+                val outlineContext = if (useExistingOutline && editableModules.isNotEmpty()) {
+                    editableModules.joinToString("\n") { unit ->
+                        "Unit ${unit.unitNumber}: ${unit.title} (${unit.skills.size} skills)"
+                    }
+                } else {
+                    null
+                }
+                scope.launch {
+                    isBusy = true
+                    val plan = onGenerateDraft(course, selectedDepth, selectedUnitScope, outlineContext)
+                    if (plan.aiStatus == VerificationStatus.VERIFIED && plan.units.isNotEmpty()) {
+                        val nextVer = (versions.maxOfOrNull { it.versionNumber } ?: 0) + 1
+                        activeVersionId = null
+                        activeVersionNumber = nextVer
+                        activeGeneratedBy = "gemini"
+                        editableModules = plan.units
+                        lastGeneratedDepth = selectedDepth
+                        lastGeneratedScope = selectedUnitScope
+                        onFeedback(
+                            "Generated Gemini draft v$nextVer (${selectedDepth.label} · ${selectedUnitScope.label}). Review modules below before saving or publishing.",
+                            false
+                        )
+                    } else {
+                        onFeedback(plan.errorMessage ?: "Gemini could not generate a curriculum draft.", true)
+                    }
+                    isBusy = false
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    CourseSizeControlCard(
+                        selectedDepth = selectedDepth,
+                        onDepthSelected = { selectedDepth = it },
+                        selectedUnitScope = selectedUnitScope,
+                        onUnitScopeSelected = { selectedUnitScope = it },
+                        showUnitScope = !hasCoreTopics,
+                        preservedUnitCount = if (hasCoreTopics) selectedCourse?.coreTopics?.size else null,
+                        enabled = !isBusy && isAiAvailable && selectedCourse != null,
+                        requireApplyConfirmation = hasExistingModules && lastGeneratedDepth != null,
+                        hasPendingChange = hasPendingAdminSizeChange,
+                        onApply = { triggerAdminGenerate(useExistingOutline = true) },
+                        onReset = {
+                            lastGeneratedDepth?.let { selectedDepth = it }
+                            lastGeneratedScope?.let { selectedUnitScope = it }
+                        },
+                        title = "Draft Course Size",
+                        testTagPrefix = "admin_course_size"
+                    )
+                    if (lastGeneratedDepth != null && lastGeneratedScope != null) {
+                        Text(
+                            text = "Last generated in this session: ${lastGeneratedDepth!!.label} · ${lastGeneratedScope!!.label}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else if (hasExistingModules) {
+                        Text(
+                            text = "Existing draft loaded (size not recorded). Adjust slider and regenerate to update.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1226,24 +1315,7 @@ private fun AdminCurriculumInspectorTab(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Button(
-                    onClick = {
-                        val course = selectedCourse ?: return@Button
-                        scope.launch {
-                            isBusy = true
-                            val plan = onGenerateDraft(course)
-                            if (plan.aiStatus == VerificationStatus.VERIFIED && plan.units.isNotEmpty()) {
-                                val nextVer = (versions.maxOfOrNull { it.versionNumber } ?: 0) + 1
-                                activeVersionId = null
-                                activeVersionNumber = nextVer
-                                activeGeneratedBy = "gemini"
-                                editableModules = plan.units
-                                onFeedback("Generated Gemini draft v$nextVer. Review modules below before saving or publishing.", false)
-                            } else {
-                                onFeedback(plan.errorMessage ?: "Gemini could not generate a curriculum draft.", true)
-                            }
-                            isBusy = false
-                        }
-                    },
+                    onClick = { triggerAdminGenerate(useExistingOutline = false) },
                     enabled = !isBusy && isAiAvailable && selectedCourse != null,
                     modifier = Modifier
                         .defaultMinSize(minHeight = 48.dp)
@@ -1251,7 +1323,7 @@ private fun AdminCurriculumInspectorTab(
                 ) {
                     Icon(Icons.Outlined.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Generate Draft with Gemini")
+                    Text("Generate Draft (${selectedDepth.label})")
                 }
 
                 OutlinedButton(

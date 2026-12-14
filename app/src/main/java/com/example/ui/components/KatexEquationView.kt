@@ -356,26 +356,27 @@ private val TEXT_MODE_COMMANDS = setOf("\\text", "\\textrm", "\\textsf", "\\text
  * instead of failing with `Undefined control sequence`.
  */
 internal fun sanitizeKatexLatex(rawLatex: String): String {
-    if (!rawLatex.contains('\\')) return rawLatex
-    val out = StringBuilder(rawLatex.length)
+    val cleaned = com.example.domain.math.MathDelimiterSanitizer.sanitizeDisplayLatex(rawLatex)
+    if (!cleaned.contains('\\')) return cleaned
+    val out = StringBuilder(cleaned.length)
     var i = 0
-    val len = rawLatex.length
+    val len = cleaned.length
     while (i < len) {
-        val matchedCmd = if (rawLatex[i] == '\\') {
+        val matchedCmd = if (cleaned[i] == '\\') {
             TEXT_MODE_COMMANDS.firstOrNull { cmd ->
-                rawLatex.startsWith(cmd, i) &&
-                    rawLatex.getOrNull(i + cmd.length)?.let { !it.isLetter() } != false
+                cleaned.startsWith(cmd, i) &&
+                    cleaned.getOrNull(i + cmd.length)?.let { !it.isLetter() } != false
             }
         } else {
             null
         }
         if (matchedCmd != null) {
             var cursor = i + matchedCmd.length
-            while (cursor < len && rawLatex[cursor] == ' ') cursor++
-            if (cursor < len && rawLatex[cursor] == '{') {
-                val close = findKatexMatchingBrace(rawLatex, cursor)
+            while (cursor < len && cleaned[cursor] == ' ') cursor++
+            if (cursor < len && cleaned[cursor] == '{') {
+                val close = findKatexMatchingBrace(cleaned, cursor)
                 if (close > cursor) {
-                    val inner = rawLatex.substring(cursor + 1, close)
+                    val inner = cleaned.substring(cursor + 1, close)
                     var sanitizedInner = inner
                     for ((cmd, sym) in TEXT_MODE_MATH_COMMANDS) {
                         sanitizedInner = Regex("""${Regex.escape(cmd)}(?![A-Za-z])""").replace(sanitizedInner, sym)
@@ -387,7 +388,7 @@ internal fun sanitizeKatexLatex(rawLatex: String): String {
                 }
             }
         }
-        out.append(rawLatex[i])
+        out.append(cleaned[i])
         i++
     }
     return out.toString()

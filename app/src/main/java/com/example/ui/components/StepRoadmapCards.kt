@@ -105,6 +105,10 @@ fun RoadmapStepItem(
     onRetryPlan: () -> Unit = {},
     isReadOnly: Boolean = false,
     isRegenerating: Boolean = false,
+    isSpeaking: Boolean = false,
+    onSpeakStep: (() -> Unit)? = null,
+    onSpeakRevealedTurn: ((turnId: Long, content: String) -> Unit)? = null,
+    speakingTurnId: Long? = null,
     onClarifyStep: (() -> Unit)? = null,
     onDisputeStep: (() -> Unit)? = null,
     onRegenerateStep: (() -> Unit)? = null,
@@ -251,13 +255,21 @@ fun RoadmapStepItem(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
+                                if (onSpeakStep != null) {
+                                    StepSpeakerButton(
+                                        isPlayingThis = isSpeaking,
+                                        onSpeak = onSpeakStep,
+                                        contentDescription = "Read Step ${step.stepIndex + 1} aloud"
+                                    )
+                                }
                                 StepOverflowMenuButton(
                                     stepIndex = step.stepIndex,
                                     isReadOnly = isReadOnly,
                                     enabled = !isProcessing && !isRegenerating,
                                     onClarify = onClarifyStep,
                                     onDispute = onDisputeStep,
-                                    onRegenerate = onRegenerateStep
+                                    onRegenerate = onRegenerateStep,
+                                    onSpeak = onSpeakStep
                                 )
                                 Icon(
                                     imageVector = Icons.Outlined.ExpandMore,
@@ -323,7 +335,9 @@ fun RoadmapStepItem(
                                     isProcessing = isProcessing,
                                     onRetryAttempt = onRetryAttempt,
                                     isReadOnly = isReadOnly || isCompleted,
-                                    stepPrompt = step.promptQuestion
+                                    stepPrompt = step.promptQuestion,
+                                    onSpeakRevealedTurn = onSpeakRevealedTurn,
+                                    speakingTurnId = speakingTurnId
                                 )
                                 if (!hasRevealedTurn && cleanFormula.isNotBlank()) {
                                     Surface(
@@ -416,7 +430,7 @@ fun RoadmapStepItem(
                                     it.verificationStatus != VerificationStatus.FAILED.name
                             }
                             val showActiveOverflowMenu = hasActiveRevealedTurn &&
-                                (onClarifyStep != null || (!isReadOnly && (onDisputeStep != null || onRegenerateStep != null)))
+                                (onClarifyStep != null || onSpeakStep != null || (!isReadOnly && (onDisputeStep != null || onRegenerateStep != null)))
 
                             AnimatedContent(
                                 targetState = Triple(isPhaseActive && (isProcessing || isRegenerating), showActiveOverflowMenu, step.stepIndex),
@@ -428,14 +442,27 @@ fun RoadmapStepItem(
                                 if (showPulse) {
                                     PulsingDotsIndicator(tint = accentBlue)
                                 } else if (showMenu) {
-                                    StepOverflowMenuButton(
-                                        stepIndex = step.stepIndex,
-                                        isReadOnly = isReadOnly,
-                                        enabled = !isProcessing && !isRegenerating,
-                                        onClarify = onClarifyStep,
-                                        onDispute = onDisputeStep,
-                                        onRegenerate = onRegenerateStep
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        if (onSpeakStep != null) {
+                                            StepSpeakerButton(
+                                                isPlayingThis = isSpeaking,
+                                                onSpeak = onSpeakStep,
+                                                contentDescription = "Read Step ${step.stepIndex + 1} aloud"
+                                            )
+                                        }
+                                        StepOverflowMenuButton(
+                                            stepIndex = step.stepIndex,
+                                            isReadOnly = isReadOnly,
+                                            enabled = !isProcessing && !isRegenerating,
+                                            onClarify = onClarifyStep,
+                                            onDispute = onDisputeStep,
+                                            onRegenerate = onRegenerateStep,
+                                            onSpeak = onSpeakStep
+                                        )
+                                    }
                                 } else {
                                     Icon(
                                         imageVector = Icons.Rounded.MoreHoriz,
@@ -501,7 +528,9 @@ fun RoadmapStepItem(
                                 onRetryAttempt = onRetryAttempt,
                                 onRetryPlan = onRetryPlan,
                                 isReadOnly = isReadOnly,
-                                stepPrompt = step.promptQuestion
+                                stepPrompt = step.promptQuestion,
+                                onSpeakRevealedTurn = onSpeakRevealedTurn,
+                                speakingTurnId = speakingTurnId
                             )
                         } else if (!isReadOnly && isPhaseActive && isPlanFailed) {
                             OutlinedButton(
@@ -732,7 +761,9 @@ fun StepDialogueList(
     onRetryAttempt: (String) -> Unit,
     onRetryPlan: () -> Unit = {},
     isReadOnly: Boolean = false,
-    stepPrompt: String = ""
+    stepPrompt: String = "",
+    onSpeakRevealedTurn: ((turnId: Long, content: String) -> Unit)? = null,
+    speakingTurnId: Long? = null
 ) {
     val lastStudentContent = turns.lastOrNull {
         it.role == DialogueRole.STUDENT.name
@@ -810,7 +841,11 @@ fun StepDialogueList(
                                 parsed = parsedRevealed,
                                 modifier = Modifier.animateContentSize(
                                     animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
-                                )
+                                ),
+                                onSpeakStep = if (onSpeakRevealedTurn != null) {
+                                    { onSpeakRevealedTurn(turn.id, turn.content) }
+                                } else null,
+                                isSpeaking = speakingTurnId == turn.id
                             )
                         } else {
                             val bgColor = when {

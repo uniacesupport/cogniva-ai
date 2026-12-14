@@ -168,4 +168,85 @@ class AcademicMarkdownParserTest {
         assertEquals(3, weights.size)
         assertTrue("Formula column should get more weight than short name", weights[1] >= weights[0])
     }
+
+    @Test
+    fun repairsMalformedSingleDollarCloseAndPipeWithoutSwallowingFollowingTable() {
+        val d = '$'
+        val sample = """
+            Power is defined as the instantaneous rate of energy transfer.
+
+            ${d}${d}p(t) = v(t)i(t)${d}|
+
+            | Quantity | Symbol | Standard Unit |
+            | --- | --- | --- |
+            | Power | ${d}p${d} | Watts (W) |
+            | Voltage | ${d}v${d} | Volts (V) |
+            | Current | ${d}i${d} | Amperes (A) |
+        """.trimIndent()
+
+        val blocks = parseAcademicMarkdownBlocks(sample)
+        assertEquals(3, blocks.size)
+        assertTrue(blocks[0] is AcademicMarkdownBlock.Paragraph)
+        assertEquals(AcademicMarkdownBlock.DisplayMath("p(t) = v(t)i(t)"), blocks[1])
+        val table = blocks[2] as AcademicMarkdownBlock.Table
+        assertEquals(listOf("Quantity", "Symbol", "Standard Unit"), table.headers)
+        assertEquals(3, table.rows.size)
+        assertEquals(listOf("Power", "${d}p${d}", "Watts (W)"), table.rows[0])
+    }
+
+    @Test
+    fun unclosedDisplayMathStopsBeforeMarkdownTableAndHeadingAndPreservesAbsoluteValueBars() {
+        val d = '$'
+        val sample = """
+            ${d}${d}E = \frac{1}{2}CV^2
+            | Quantity | Meaning |
+            | --- | --- |
+            | E | Stored Energy |
+
+            ### Next Concept
+            Closing note.
+        """.trimIndent()
+
+        val blocks = parseAcademicMarkdownBlocks(sample)
+        assertEquals(AcademicMarkdownBlock.DisplayMath("""E = \frac{1}{2}CV^2"""), blocks[0])
+        assertTrue(blocks[1] is AcademicMarkdownBlock.Table)
+        assertEquals(AcademicMarkdownBlock.Heading(3, "Next Concept"), blocks[2])
+        assertEquals(AcademicMarkdownBlock.Paragraph("Closing note."), blocks[3])
+
+        // Matched absolute-value bars must remain intact
+        val absSanitized = com.example.domain.math.MathDelimiterSanitizer.sanitizeDisplayLatex("""$$|v(t)| = 5$$""")
+        assertEquals("|v(t)| = 5", absSanitized)
+
+        // Trailing unmatched pipe after single-$ close must be stripped
+        val pipeSanitized = com.example.domain.math.MathDelimiterSanitizer.sanitizeDisplayLatex("""p(t) = v(t)i(t)$|""")
+        assertEquals("p(t) = v(t)i(t)", pipeSanitized)
+    }
+
+    @Test
+    fun repairsGluedTableOnSameLineAndFeedsCleanOutputToMathSegmentParserAndTts() {
+        val d = '$'
+        val glued = """${d}${d}p(t) = v(t)i(t)${d}| Quantity | Symbol |"""
+        val normalized = com.example.domain.math.MathDelimiterSanitizer.normalizeDisplayMathDelimiters(glued)
+        assertEquals("${d}${d}p(t) = v(t)i(t)${d}${d}\n\n| Quantity | Symbol |", normalized)
+
+        val brokenWithTable = """
+            ${d}${d}p(t) = v(t)i(t)${d}|
+
+            | Quantity | Symbol | Standard Unit |
+            | --- | --- | --- |
+            | Power | ${d}p${d} | Watts (W) |
+        """.trimIndent()
+
+        val segments = com.example.ui.components.splitMathSegments(brokenWithTable)
+        assertEquals(
+            com.example.ui.components.MathSegment.DisplayMath("p(t) = v(t)i(t)"),
+            segments.first()
+        )
+        assertTrue(segments.any { it is com.example.ui.components.MathSegment.Prose && it.text.contains("Quantity") })
+
+        val spoken = com.example.domain.tts.MathSpeechNormalizer.normalizeForSpeech(brokenWithTable)
+        assertTrue("Expected Table narration in '$spoken'", spoken.contains("Table:"))
+        assertFalse("Pipes must not leak into TTS '$spoken'", spoken.contains("|"))
+        assertFalse("Stray dollar must not leak into TTS '$spoken'", spoken.contains("$"))
+    }
 }

@@ -2185,6 +2185,7 @@ class FirebaseAiGateway : CognivaAiGateway {
         sourceText: String,
         attachmentInfo: AttachmentInfo?,
         depth: CurriculumDepth,
+        unitScope: CourseUnitScope,
         refinementInstructions: String?,
         selectedDiscipline: Discipline?,
         currentOutlineContext: String?
@@ -2203,6 +2204,7 @@ class FirebaseAiGateway : CognivaAiGateway {
                     units = emptyList(),
                     aiStatus = VerificationStatus.FAILED,
                     depth = depth,
+                    unitScope = unitScope,
                     errorMessage = "Unable to read attachment '${attachmentInfo.displayName}' because Android context is unavailable."
                 )
             }
@@ -2229,6 +2231,7 @@ class FirebaseAiGateway : CognivaAiGateway {
                             units = emptyList(),
                             aiStatus = VerificationStatus.FAILED,
                             depth = depth,
+                            unitScope = unitScope,
                             errorMessage = "Could not render PDF pages from '${attachmentInfo.displayName}'. Please check the file or paste the outline text."
                         )
                     }
@@ -2250,6 +2253,7 @@ class FirebaseAiGateway : CognivaAiGateway {
                             units = emptyList(),
                             aiStatus = VerificationStatus.FAILED,
                             depth = depth,
+                            unitScope = unitScope,
                             errorMessage = "Could not read text from '${attachmentInfo.displayName}'. It may be empty or inaccessible."
                         )
                     }
@@ -2271,6 +2275,7 @@ class FirebaseAiGateway : CognivaAiGateway {
                             units = emptyList(),
                             aiStatus = VerificationStatus.FAILED,
                             depth = depth,
+                            unitScope = unitScope,
                             errorMessage = "Could not decode image '${attachmentInfo.displayName}'. Please choose a clearer photo or paste the outline text."
                         )
                     }
@@ -2307,7 +2312,7 @@ class FirebaseAiGateway : CognivaAiGateway {
             append("   - If any line is genuinely illegible, do NOT invent a topic — explicitly note it in sourceNotes.\n")
             append("2. If NO explicit outline is provided (only a course code or broad subject title like 'GET205' or 'Calculus III'):\n")
             append("   - Set coverageMode = \"AUTO_SCOPED\".\n")
-            append("   - Derive the natural university-level sequence of units warranted by the subject (no arbitrary 3-unit or 4-unit cap).\n")
+            append("   - ${unitScope.promptGuideline}\n")
             append("   - Set detectedTopicCount equal to the number of derived units.\n\n")
             append("STUDY DEPTH SETTING (controls skill detail per topic, NEVER drops topics):\n")
             append("${depth.promptGuideline}\n\n")
@@ -2340,6 +2345,7 @@ class FirebaseAiGateway : CognivaAiGateway {
                 units = emptyList(),
                 aiStatus = VerificationStatus.FAILED,
                 depth = depth,
+                unitScope = unitScope,
                 errorMessage = "Live AI curriculum generation timed out. Please check your connection and try again."
             )
         } catch (e: CancellationException) {
@@ -2354,6 +2360,7 @@ class FirebaseAiGateway : CognivaAiGateway {
                 units = emptyList(),
                 aiStatus = VerificationStatus.FAILED,
                 depth = depth,
+                unitScope = unitScope,
                 errorMessage = e.localizedMessage ?: "Live AI curriculum generation failed."
             )
         }
@@ -2368,6 +2375,7 @@ class FirebaseAiGateway : CognivaAiGateway {
                 units = emptyList(),
                 aiStatus = VerificationStatus.FAILED,
                 depth = depth,
+                unitScope = unitScope,
                 errorMessage = "Live AI curriculum generation returned no output. ZeroMock policy prohibits fabricating a course outline."
             )
         }
@@ -2449,6 +2457,7 @@ class FirebaseAiGateway : CognivaAiGateway {
                     coverageMode = coverageMode,
                     detectedTopicCount = 0,
                     depth = depth,
+                    unitScope = unitScope,
                     sourceNotes = combinedNotes,
                     errorMessage = "Gemini was unable to extract valid units and skills from the provided input."
                 )
@@ -2469,6 +2478,7 @@ class FirebaseAiGateway : CognivaAiGateway {
                     coverageMode = coverageMode,
                     detectedTopicCount = detectedTopicCount,
                     depth = depth,
+                    unitScope = unitScope,
                     sourceNotes = finalNotes
                 )
             }
@@ -2484,6 +2494,7 @@ class FirebaseAiGateway : CognivaAiGateway {
                 units = emptyList(),
                 aiStatus = VerificationStatus.FAILED,
                 depth = depth,
+                unitScope = unitScope,
                 errorMessage = e.localizedMessage ?: "Failed to parse course outline JSON."
             )
         }
@@ -2530,7 +2541,7 @@ class FirebaseAiGateway : CognivaAiGateway {
                 4. Textbook-grade formatting inside `body` (ADAPTIVE TO DISCIPLINE):
                    - Keep every paragraph crisp and airy: **1–2 sentences max** per paragraph (never dump 4+ sentence blocks). Separate paragraphs with blank lines.
                    - Whenever a section presents **3 or more laws, formulas, properties, symbols/units, cases, or side-by-side comparisons**, format them as a clean **Markdown table** (`| Col 1 | Col 2 | Col 3 |` with `| --- | --- | --- |` separator). Inside math table cells, put ONLY pure inline LaTeX wrapped in single `${'$'}...${'$'}` (e.g. `${'$'}\lim_{x\to a} f(x)${'$'}`). Escape literal pipes inside cells as `\|`. Do NOT force tables onto pure qualitative narrative prose when bullets or short paragraphs read better.
-                   - Put every key standalone equation, limit, fraction, integral, matrix, or piecewise definition (`\begin{cases}...\end{cases}`) on its own **display math** block (`${'$'}${'$'}...${'$'}${'$'}`, separated by blank lines, double-escaped backslashes in JSON). Avoid cramming tall fractions or limits inline inside dense sentences. Inside `\text{...}`, NEVER put math-mode commands like `\Omega`, `\mu`, `\Delta`, or `\times` (write `\,\Omega` or `\text{ }\Omega`).
+                   - Put every key standalone equation, limit, fraction, integral, matrix, or piecewise definition (`\begin{cases}...\end{cases}`) on its own **display math** block (`${'$'}${'$'}...${'$'}${'$'}`, separated by blank lines, double-escaped backslashes in JSON). Always close display math with BOTH dollar signs (`${'$'}${'$'}` — never a single `${'$'}`), never append `|` after `${'$'}${'$'}`, and leave a blank line before any Markdown table. Avoid cramming tall fractions or limits inline inside dense sentences. Inside `\text{...}`, NEVER put math-mode commands like `\Omega`, `\mu`, `\Delta`, or `\times` (write `\,\Omega` or `\text{ }\Omega`).
                    - Use short `###` micro-subheadings (e.g. `### Core Idea`, `### Assumptions & Premises`, `### Key Takeaways`) and numbered items (`1.`, `2.`, `3.`) for sequential derivations, proofs, mechanisms, or algorithmic steps.
                 5. Applied Example (`exampleLabel`, `workedExampleProblem`, `workedExampleSteps`, `workedExampleFinalAnswer`, `workedExampleConclusion`):
                    - Give `exampleLabel` an authentic title matching ${discipline.label} and this skill (e.g. "Derivation & Proof", "Worked Engineering Problem", "Reaction Mechanism", "Algorithm Trace", "Biological Case", "Market Case Study", "Primary Source Analysis").

@@ -28,6 +28,8 @@ import com.example.domain.ai.CourseCurriculumSkill
 import com.example.domain.ai.CourseCurriculumUnit
 import com.example.domain.ai.CourseFlashcard
 import com.example.domain.ai.CourseOutlinePlan
+import com.example.domain.ai.CourseUnitScope
+import com.example.domain.ai.CurriculumCoverageMode
 import com.example.domain.ai.CurriculumDepth
 import com.example.domain.ai.DrillEvaluationResult
 import com.example.domain.ai.DrillQuestion
@@ -152,11 +154,13 @@ sealed class CourseGenerationFlowState {
         val initialInput: String = "",
         val attachment: AttachmentInfo? = null,
         val depth: CurriculumDepth = CurriculumDepth.BALANCED,
+        val unitScope: CourseUnitScope = CourseUnitScope.AUTO,
         val errorMessage: String? = null
     ) : CourseGenerationFlowState()
     data class Generating(
         val promptSnippet: String,
         val depth: CurriculumDepth,
+        val unitScope: CourseUnitScope = CourseUnitScope.AUTO,
         val hasAttachment: Boolean = false,
         val isRefining: Boolean = false
     ) : CourseGenerationFlowState()
@@ -165,6 +169,7 @@ sealed class CourseGenerationFlowState {
         val originalPrompt: String,
         val attachment: AttachmentInfo?,
         val currentDepth: CurriculumDepth,
+        val currentUnitScope: CourseUnitScope = CourseUnitScope.AUTO,
         val refinementText: String = "",
         val isRefiningInProgress: Boolean = false,
         val errorMessage: String? = null
@@ -1643,7 +1648,15 @@ class CognivaViewModel(
         return catalogRepository.loadCurriculumVersions(courseId, includeDrafts = true)
     }
 
-    suspend fun adminGenerateDraftCurriculum(course: CatalogCourse): CourseOutlinePlan {
+    private var lastChosenCourseDepth: CurriculumDepth = CurriculumDepth.BALANCED
+    private var lastChosenUnitScope: CourseUnitScope = CourseUnitScope.AUTO
+
+    suspend fun adminGenerateDraftCurriculum(
+        course: CatalogCourse,
+        depth: CurriculumDepth,
+        unitScope: CourseUnitScope,
+        existingOutlineContext: String? = null
+    ): CourseOutlinePlan {
         val facultyName = catalogFaculties.value.firstOrNull { it.id == course.facultyId }?.name.orEmpty()
         val prompt = buildString {
             append("Course: ${course.title}")
@@ -1655,13 +1668,24 @@ class CognivaViewModel(
             if (course.learningObjectives.isNotEmpty()) append("\nObjectives:\n- ${course.learningObjectives.joinToString("\n- ")}")
             if (course.coreTopics.isNotEmpty()) append("\nCore Topics: ${course.coreTopics.joinToString(", ")}")
         }
+        val preserveExisting = !existingOutlineContext.isNullOrBlank() &&
+            (course.coreTopics.isNotEmpty() || unitScope == CourseUnitScope.AUTO)
+        val refinementNote = if (!existingOutlineContext.isNullOrBlank()) {
+            if (preserveExisting) {
+                "Adjust skill detail per unit to ${depth.label} depth (${depth.shortHint}). Keep ALL existing modules and order intact — do not drop or merge topics."
+            } else {
+                "Regenerate draft curriculum at ${depth.label} depth (${depth.shortHint}) and ${unitScope.label} unit scope (${unitScope.shortHint})."
+            }
+        } else null
         return repository.aiGateway.generateCourseCurriculum(
             context = null,
             sourceText = prompt,
             attachmentInfo = null,
-            depth = CurriculumDepth.BALANCED,
-            refinementInstructions = null,
-            selectedDiscipline = CatalogSearchEngine.mapFacultyToDiscipline(course.facultyId, facultyName)
+            depth = depth,
+            unitScope = unitScope,
+            refinementInstructions = refinementNote,
+            selectedDiscipline = CatalogSearchEngine.mapFacultyToDiscipline(course.facultyId, facultyName),
+            currentOutlineContext = if (preserveExisting) existingOutlineContext else null
         )
     }
 
@@ -1696,7 +1720,8 @@ class CognivaViewModel(
         _courseFlowState.value = CourseGenerationFlowState.PromptInput(
             initialInput = prefillInput,
             attachment = attachment ?: _pendingAttachment.value,
-            depth = CurriculumDepth.BALANCED
+            depth = lastChosenCourseDepth,
+            unitScope = lastChosenUnitScope
         )
     }
 
@@ -1710,8 +1735,11 @@ class CognivaViewModel(
         context: Context,
         promptText: String,
         attachment: AttachmentInfo? = null,
-        depth: CurriculumDepth = CurriculumDepth.BALANCED
+        depth: CurriculumDepth = lastChosenCourseDepth,
+        unitScope: CourseUnitScope = lastChosenUnitScope
     ) {
+        lastChosenCourseDepth = depth
+        lastChosenUnitScope = unitScope
         val trimmed = promptText.trim()
         val effectiveAttachment = attachment ?: (_courseFlowState.value as? CourseGenerationFlowState.PromptInput)?.attachment
         if (trimmed.isEmpty() && effectiveAttachment == null) {
@@ -1719,6 +1747,7 @@ class CognivaViewModel(
                 initialInput = promptText,
                 attachment = effectiveAttachment,
                 depth = depth,
+                unitScope = unitScope,
                 errorMessage = "Please enter a course topic, paste a syllabus, or attach course material."
             )
             return
@@ -1727,6 +1756,7 @@ class CognivaViewModel(
         _courseFlowState.value = CourseGenerationFlowState.Generating(
             promptSnippet = if (trimmed.isNotEmpty()) trimmed.take(80) else (effectiveAttachment?.displayName ?: "Course Material"),
             depth = depth,
+            unitScope = unitScope,
             hasAttachment = effectiveAttachment != null,
             isRefining = false
         )
@@ -1737,6 +1767,7 @@ class CognivaViewModel(
                 sourceText = trimmed,
                 attachmentInfo = effectiveAttachment,
                 depth = depth,
+                unitScope = unitScope,
                 refinementInstructions = null,
                 selectedDiscipline = null
             )
@@ -1745,26 +1776,45 @@ class CognivaViewModel(
                     plan = plan,
                     originalPrompt = trimmed,
                     attachment = effectiveAttachment,
-                    currentDepth = depth
+                    currentDepth = depth,
+                    currentUnitScope = unitScope
                 )
             } else {
                 _courseFlowState.value = CourseGenerationFlowState.PromptInput(
                     initialInput = trimmed,
                     attachment = effectiveAttachment,
                     depth = depth,
+                    unitScope = unitScope,
                     errorMessage = plan.errorMessage ?: "Failed to generate course outline. Please check your connection and try again."
                 )
             }
         }
     }
 
-    fun changeCourseDepth(context: Context, newDepth: CurriculumDepth) {
+    fun changeCourseSize(
+        context: Context,
+        newDepth: CurriculumDepth,
+        newUnitScope: CourseUnitScope
+    ) {
         val current = _courseFlowState.value as? CourseGenerationFlowState.ReviewOutline ?: return
-        if (current.currentDepth == newDepth || current.isRefiningInProgress) return
+        val depthChanged = current.currentDepth != newDepth
+        val scopeChanged = current.currentUnitScope != newUnitScope &&
+            current.plan.coverageMode == CurriculumCoverageMode.AUTO_SCOPED
+        if ((!depthChanged && !scopeChanged) || current.isRefiningInProgress) return
 
-        val outlineSummary = buildOutlineContextSummary(current.plan)
+        val previousDepth = current.currentDepth
+        val previousScope = current.currentUnitScope
+        val preserveExistingUnits = current.plan.coverageMode == CurriculumCoverageMode.PRESERVED_OUTLINE || !scopeChanged
+        val outlineSummary = if (preserveExistingUnits) buildOutlineContextSummary(current.plan) else null
+        val adjustmentNote = if (preserveExistingUnits) {
+            "Adjust skill detail per unit to ${newDepth.label} depth (${newDepth.shortHint}). Keep ALL existing units and their order intact — do not drop or merge any topics."
+        } else {
+            "Re-scope the syllabus to ${newUnitScope.label} (${newUnitScope.shortHint}) at ${newDepth.label} depth (${newDepth.shortHint})."
+        }
+
+        lastChosenCourseDepth = newDepth
+        lastChosenUnitScope = newUnitScope
         _courseFlowState.value = current.copy(
-            currentDepth = newDepth,
             isRefiningInProgress = true,
             errorMessage = null
         )
@@ -1775,7 +1825,8 @@ class CognivaViewModel(
                 sourceText = current.originalPrompt,
                 attachmentInfo = current.attachment,
                 depth = newDepth,
-                refinementInstructions = "Adjust skill detail per unit to ${newDepth.label} depth (${newDepth.shortHint}). Keep ALL existing units and their order intact — do not drop or merge any topics.",
+                unitScope = newUnitScope,
+                refinementInstructions = adjustmentNote,
                 selectedDiscipline = current.plan.detectedDiscipline,
                 currentOutlineContext = outlineSummary
             )
@@ -1784,17 +1835,24 @@ class CognivaViewModel(
                 _courseFlowState.value = latest.copy(
                     plan = plan,
                     currentDepth = newDepth,
+                    currentUnitScope = newUnitScope,
                     isRefiningInProgress = false,
                     errorMessage = null
                 )
             } else {
                 _courseFlowState.value = latest.copy(
-                    currentDepth = current.currentDepth,
+                    currentDepth = previousDepth,
+                    currentUnitScope = previousScope,
                     isRefiningInProgress = false,
-                    errorMessage = plan.errorMessage ?: "Could not adjust study depth."
+                    errorMessage = plan.errorMessage ?: "Could not adjust course size."
                 )
             }
         }
+    }
+
+    fun changeCourseDepth(context: Context, newDepth: CurriculumDepth) {
+        val current = _courseFlowState.value as? CourseGenerationFlowState.ReviewOutline ?: return
+        changeCourseSize(context, newDepth, current.currentUnitScope)
     }
 
     fun toggleCurriculumSkill(unitIndex: Int, skillIndex: Int) {
@@ -1879,6 +1937,7 @@ class CognivaViewModel(
                 sourceText = current.originalPrompt,
                 attachmentInfo = current.attachment,
                 depth = current.currentDepth,
+                unitScope = current.currentUnitScope,
                 refinementInstructions = trimmed,
                 selectedDiscipline = current.plan.detectedDiscipline,
                 currentOutlineContext = outlineSummary

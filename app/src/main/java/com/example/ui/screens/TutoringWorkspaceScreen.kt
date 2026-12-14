@@ -130,6 +130,13 @@ import com.example.ui.theme.StatusUnavailableContainer
 import com.example.ui.theme.StatusUnavailableCrimson
 import com.example.ui.theme.StatusVerifiedGreen
 import com.example.ui.viewmodel.PendingTutorSessionState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.domain.tts.CognivaTtsManager
+import com.example.domain.tts.TtsPlaybackState
+import com.example.domain.tts.TtsTrackItem
+import com.example.ui.components.TtsMiniPlayerBar
+import com.example.ui.components.parseRevealedStepContent
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -169,6 +176,7 @@ fun TutoringWorkspaceScreen(
     onOpenSession: (sessionId: String) -> Unit = {},
     onNewProblem: () -> Unit = onNavigateToStudy,
     onViewMastery: () -> Unit = onNavigateToProgress,
+    ttsManager: CognivaTtsManager? = null,
     modifier: Modifier = Modifier
 ) {
     val activeLaunchState = pendingLaunch
@@ -211,6 +219,7 @@ fun TutoringWorkspaceScreen(
     var showWhyDialog by remember { mutableStateOf(false) }
     var customWhyQuestion by remember { mutableStateOf("") }
     val coroutineScope = rememberCoroutineScope()
+    val ttsState by (ttsManager?.state ?: remember { MutableStateFlow(TtsPlaybackState()) }).collectAsStateWithLifecycle()
     var clarifyTargetStep by remember(session.id) { mutableStateOf<ProblemStepEntity?>(null) }
     var disputeTargetStep by remember(session.id) { mutableStateOf<ProblemStepEntity?>(null) }
     var regeneratingStepIndex by remember(session.id) { mutableStateOf<Int?>(null) }
@@ -423,6 +432,79 @@ fun TutoringWorkspaceScreen(
                     Text("OK")
                 }
             }
+        )
+    }
+
+    fun speakStep(step: ProblemStepEntity) {
+        val manager = ttsManager ?: return
+        if (ttsState.isPlaying && ttsState.currentTrack?.id == "tutor_step_${step.stepIndex}") {
+            manager.pause()
+            return
+        }
+        val stepTurns = stepTurnsMap[step.stepIndex].orEmpty()
+        val revealedTurn = stepTurns.lastOrNull {
+            it.messageType == DialogueMessageType.HINT.name && it.content.contains("Revealed ·")
+        }
+        val contentToSpeak = if (revealedTurn != null) {
+            val parsed = parseRevealedStepContent(revealedTurn.content, step.promptQuestion)
+            buildString {
+                append("Step ${step.stepIndex + 1}. ")
+                if (step.title.isNotBlank()) append(step.title + ". ")
+                if (parsed.goal.isNotBlank()) append("Goal: " + parsed.goal + ". ")
+                if (parsed.explanation.isNotBlank()) append(parsed.explanation + ". ")
+                if (parsed.equationsLatex.isNotEmpty()) {
+                    parsed.equationsLatex.forEach { eq ->
+                        append(eq + ". ")
+                    }
+                }
+                if (parsed.whyValid.isNotBlank()) append("Why this works: " + parsed.whyValid + ". ")
+                if (parsed.result.isNotBlank()) append("Result: " + parsed.result + ". ")
+            }
+        } else {
+            buildString {
+                append("Step ${step.stepIndex + 1}. ")
+                if (step.title.isNotBlank()) append(step.title + ". ")
+                append(step.promptQuestion + ". ")
+                if (step.keyFormulaLatex.isNotBlank()) append("Key formula: " + step.keyFormulaLatex + ". ")
+                if (step.requiredOutputSummary.isNotBlank()) append("Result: " + step.requiredOutputSummary + ". ")
+            }
+        }
+        manager.playSingle(
+            TtsTrackItem(
+                id = "tutor_step_${step.stepIndex}",
+                title = "Step ${step.stepIndex + 1}: ${step.title.ifBlank { "Reasoning" }}",
+                subtitle = session.discipline,
+                rawContent = contentToSpeak
+            )
+        )
+    }
+
+    fun speakRevealedTurn(turnId: Long, content: String, stepIndex: Int) {
+        val manager = ttsManager ?: return
+        if (ttsState.isPlaying && ttsState.currentTrack?.id == "turn_$turnId") {
+            manager.pause()
+            return
+        }
+        val parsed = parseRevealedStepContent(content)
+        val contentToSpeak = buildString {
+            append("Step ${stepIndex + 1}. ")
+            if (parsed.goal.isNotBlank()) append("Goal: " + parsed.goal + ". ")
+            if (parsed.explanation.isNotBlank()) append(parsed.explanation + ". ")
+            if (parsed.equationsLatex.isNotEmpty()) {
+                parsed.equationsLatex.forEach { eq ->
+                    append(eq + ". ")
+                }
+            }
+            if (parsed.whyValid.isNotBlank()) append("Why this works: " + parsed.whyValid + ". ")
+            if (parsed.result.isNotBlank()) append("Result: " + parsed.result + ". ")
+        }
+        manager.playSingle(
+            TtsTrackItem(
+                id = "turn_$turnId",
+                title = "Step ${stepIndex + 1} Walkthrough",
+                subtitle = "Revealed Step",
+                rawContent = contentToSpeak
+            )
         )
     }
 
@@ -809,6 +891,14 @@ fun TutoringWorkspaceScreen(
                                         },
                                         isReadOnly = isReadOnlySession,
                                         isRegenerating = regeneratingStepIndex == step.stepIndex,
+                                        isSpeaking = ttsState.isPlaying && (ttsState.activeHighlightId == "tutor_step_${step.stepIndex}" || ttsState.currentTrack?.id == "tutor_step_${step.stepIndex}"),
+                                        onSpeakStep = if (ttsManager != null) {
+                                            { speakStep(step) }
+                                        } else null,
+                                        onSpeakRevealedTurn = if (ttsManager != null) {
+                                            { turnId, content -> speakRevealedTurn(turnId, content, step.stepIndex) }
+                                        } else null,
+                                        speakingTurnId = if (ttsState.isPlaying) ttsState.activeHighlightId?.removePrefix("turn_")?.toLongOrNull() else null,
                                         onClarifyStep = if (onClarifySpecificStep != null) {
                                             { clarifyTargetStep = step }
                                         } else {
@@ -872,6 +962,14 @@ fun TutoringWorkspaceScreen(
                             }
                         }
                     }
+
+                // Voice Narration Mini Player (in Tutor Workspace)
+                if (ttsManager != null) {
+                    TtsMiniPlayerBar(
+                        state = ttsState,
+                        manager = ttsManager
+                    )
+                }
 
                 // Bottom Action Pills + Sleek Pill Input Bar
                 if (state != SessionState.SESSION_COMPLETED) {

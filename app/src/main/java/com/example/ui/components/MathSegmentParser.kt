@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import com.example.domain.math.MathDelimiterSanitizer
+
 sealed interface MathSegment {
     data class Prose(val text: String) : MathSegment
     data class DisplayMath(val latex: String) : MathSegment
@@ -126,7 +128,9 @@ fun hasDisplayMath(raw: String): Boolean =
  */
 fun splitMathSegments(raw: String, elevateInlineStructuralMath: Boolean = false): List<MathSegment> {
     if (raw.isBlank()) return emptyList()
-    val source = repairBrokenLatexControlChars(raw)
+    val source = MathDelimiterSanitizer.normalizeDisplayMathDelimiters(
+        repairBrokenLatexControlChars(raw)
+    )
 
     val rawSegments = mutableListOf<MathSegment>()
     var cursor = 0
@@ -135,7 +139,7 @@ fun splitMathSegments(raw: String, elevateInlineStructuralMath: Boolean = false)
         if (match.range.first > cursor) {
             appendLineAwareProse(source.substring(cursor, match.range.first), rawSegments)
         }
-        val latex = (match.groupValues[1].ifBlank { match.groupValues[2] }).trim()
+        val latex = MathDelimiterSanitizer.sanitizeDisplayLatex(match.groupValues[1].ifBlank { match.groupValues[2] })
         if (latex.isNotEmpty()) {
             rawSegments.add(MathSegment.DisplayMath(latex))
         }
@@ -346,12 +350,21 @@ private fun appendLineAwareProse(chunk: String, out: MutableList<MathSegment>) {
     }
 }
 
-private fun stripMathDelimiters(trimmed: String): String = trimmed
-    .removePrefix("$$").removeSuffix("$$")
-    .removePrefix("$").removeSuffix("$")
-    .removePrefix("\\[").removeSuffix("\\]")
-    .removePrefix("\\(").removeSuffix("\\)")
-    .trim()
+private fun stripMathDelimiters(trimmed: String): String {
+    val unwrapped = trimmed
+        .removePrefix("$$").removeSuffix("$$")
+        .removePrefix("\\[").removeSuffix("\\]")
+        .removePrefix("\\(").removeSuffix("\\)")
+        .trim()
+        .let { s ->
+            if (s.startsWith("$") && !s.startsWith("\\$") && s.endsWith("$") && !s.endsWith("\\$") && s.length > 2) {
+                s.substring(1, s.length - 1).trim()
+            } else {
+                s.removePrefix("$").trim()
+            }
+        }
+    return MathDelimiterSanitizer.sanitizeDisplayLatex(unwrapped)
+}
 
 private fun isStandaloneStructuralMathLine(line: String): Boolean {
     if (line.isEmpty() || !STRUCTURAL_LATEX_REGEX.containsMatchIn(line)) return false

@@ -336,6 +336,7 @@ interface CognivaAiGateway {
         sourceText: String,
         attachmentInfo: AttachmentInfo? = null,
         depth: CurriculumDepth = CurriculumDepth.BALANCED,
+        unitScope: CourseUnitScope = CourseUnitScope.AUTO,
         refinementInstructions: String? = null,
         selectedDiscipline: Discipline? = null,
         currentOutlineContext: String? = null
@@ -495,19 +496,60 @@ enum class CurriculumDepth(
 ) {
     OVERVIEW(
         label = "Overview",
-        shortHint = "1–2 skills/topic",
+        shortHint = "1–2 skills/unit",
         promptGuideline = "Depth: OVERVIEW — generate 1 to 2 crisp, high-yield actionable skills per unit (concise exam-prep focus). NEVER drop or shorten topics from an uploaded/pasted outline."
     ),
     BALANCED(
         label = "Balanced",
-        shortHint = "2–3 skills/topic",
+        shortHint = "2–3 skills/unit",
         promptGuideline = "Depth: BALANCED — generate 2 to 3 well-scoped actionable skills per unit (standard university mastery depth). NEVER drop or shorten topics from an uploaded/pasted outline."
     ),
     DEEP_DIVE(
         label = "Deep Dive",
-        shortHint = "3–5 skills/topic",
+        shortHint = "3–5 skills/unit",
         promptGuideline = "Depth: DEEP DIVE — generate 3 to 5 thorough actionable skills per unit covering derivations, proofs, edge cases, and applications. NEVER drop or shorten topics from an uploaded/pasted outline."
-    )
+    );
+
+    val stopIndex: Int get() = ordinal
+
+    companion object {
+        fun fromIndex(index: Int): CurriculumDepth =
+            entries[index.coerceIn(0, entries.lastIndex)]
+    }
+}
+
+enum class CourseUnitScope(
+    val label: String,
+    val shortHint: String,
+    val promptGuideline: String
+) {
+    AUTO(
+        label = "Auto",
+        shortHint = "Natural fit",
+        promptGuideline = "Scope: AUTO — derive the natural university-level sequence of units warranted by the subject (no arbitrary 3-unit or 4-unit cap)."
+    ),
+    COMPACT(
+        label = "Compact",
+        shortHint = "3–4 units",
+        promptGuideline = "Scope: COMPACT — when NO explicit syllabus/outline is provided, organize the subject into 3 to 4 essential high-yield units. NEVER drop topics if an explicit syllabus/outline is supplied."
+    ),
+    STANDARD(
+        label = "Standard",
+        shortHint = "5–6 units",
+        promptGuideline = "Scope: STANDARD — when NO explicit syllabus/outline is provided, organize the subject into 5 to 6 well-paced university units. NEVER drop topics if an explicit syllabus/outline is supplied."
+    ),
+    FULL_COURSE(
+        label = "Full Course",
+        shortHint = "7–9 units",
+        promptGuideline = "Scope: FULL COURSE — when NO explicit syllabus/outline is provided, organize the subject into 7 to 9 comprehensive semester-length units. NEVER drop topics if an explicit syllabus/outline is supplied."
+    );
+
+    val stopIndex: Int get() = ordinal
+
+    companion object {
+        fun fromIndex(index: Int): CourseUnitScope =
+            entries[index.coerceIn(0, entries.lastIndex)]
+    }
 }
 
 enum class CurriculumCoverageMode(val label: String) {
@@ -527,6 +569,7 @@ data class CourseOutlinePlan(
     val coverageMode: CurriculumCoverageMode = CurriculumCoverageMode.AUTO_SCOPED,
     val detectedTopicCount: Int = totalUnits,
     val depth: CurriculumDepth = CurriculumDepth.BALANCED,
+    val unitScope: CourseUnitScope = CourseUnitScope.AUTO,
     val sourceNotes: List<String> = emptyList()
 )
 

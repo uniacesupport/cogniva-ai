@@ -34,6 +34,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.domain.math.MathDelimiterSanitizer
 import com.example.ui.theme.ScholarCobalt
 
 sealed interface AcademicMarkdownBlock {
@@ -224,7 +225,9 @@ internal fun splitParagraphForReadability(text: String): List<String> {
 fun parseAcademicMarkdownBlocks(raw: String): List<AcademicMarkdownBlock> {
     if (raw.isBlank()) return emptyList()
 
-    val normalized = raw.replace("\r\n", "\n").replace("\r", "\n")
+    val normalized = MathDelimiterSanitizer.normalizeDisplayMathDelimiters(
+        raw.replace("\r\n", "\n").replace("\r", "\n")
+    )
     val lines = normalized.split('\n')
     val blocks = mutableListOf<AcademicMarkdownBlock>()
     val paragraphBuffer = mutableListOf<String>()
@@ -304,7 +307,7 @@ fun parseAcademicMarkdownBlocks(raw: String): List<AcademicMarkdownBlock> {
             continue
         }
 
-        // Multi-line $$ ... $$ display equation
+        // Multi-line $$ ... $$ display equation (with structural boundary guard)
         if (trimmed.startsWith("$$")) {
             flushParagraph()
             val mathBuf = mutableListOf<String>()
@@ -318,12 +321,14 @@ fun parseAcademicMarkdownBlocks(raw: String): List<AcademicMarkdownBlock> {
                     if (lastPart.isNotEmpty()) mathBuf.add(lastPart)
                     i++
                     break
+                } else if (MathDelimiterSanitizer.isHardMarkdownBoundary(lines, i)) {
+                    break
                 } else {
                     mathBuf.add(mLine)
                     i++
                 }
             }
-            val latex = mathBuf.joinToString("\n").trim()
+            val latex = MathDelimiterSanitizer.sanitizeDisplayLatex(mathBuf.joinToString("\n"))
             if (latex.isNotEmpty()) {
                 blocks.add(AcademicMarkdownBlock.DisplayMath(latex))
             }

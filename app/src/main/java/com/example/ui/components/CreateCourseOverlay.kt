@@ -104,6 +104,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.domain.ai.CourseUnitScope
 import com.example.domain.ai.CurriculumCoverageMode
 import com.example.domain.ai.CurriculumDepth
 import com.example.domain.engine.DocumentAttachmentProcessor
@@ -115,8 +116,8 @@ import com.example.ui.viewmodel.CourseGenerationFlowState
 fun CreateCourseOverlay(
     state: CourseGenerationFlowState,
     onClose: () -> Unit,
-    onSubmitPrompt: (context: Context, prompt: String, attachment: AttachmentInfo?, depth: CurriculumDepth) -> Unit,
-    onChangeCourseDepth: (context: Context, newDepth: CurriculumDepth) -> Unit,
+    onSubmitPrompt: (context: Context, prompt: String, attachment: AttachmentInfo?, depth: CurriculumDepth, unitScope: CourseUnitScope) -> Unit,
+    onChangeCourseSize: (context: Context, newDepth: CurriculumDepth, newUnitScope: CourseUnitScope) -> Unit,
     onToggleSkill: (unitIndex: Int, skillIndex: Int) -> Unit,
     onToggleUnit: (unitIndex: Int) -> Unit,
     onRenameUnit: (unitIndex: Int, newTitle: String) -> Unit,
@@ -159,7 +160,7 @@ fun CreateCourseOverlay(
                 CourseOutlineReviewStage(
                     state = state,
                     onBack = onClose,
-                    onChangeCourseDepth = onChangeCourseDepth,
+                    onChangeCourseSize = onChangeCourseSize,
                     onToggleSkill = onToggleSkill,
                     onToggleUnit = onToggleUnit,
                     onRenameUnit = onRenameUnit,
@@ -189,13 +190,14 @@ private fun looksLikeExplicitOutline(input: String): Boolean {
 private fun CoursePromptInputStage(
     state: CourseGenerationFlowState.PromptInput,
     onClose: () -> Unit,
-    onSubmit: (context: Context, prompt: String, attachment: AttachmentInfo?, depth: CurriculumDepth) -> Unit
+    onSubmit: (context: Context, prompt: String, attachment: AttachmentInfo?, depth: CurriculumDepth, unitScope: CourseUnitScope) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var inputText by remember { mutableStateOf(state.initialInput) }
     var selectedAttachment by remember { mutableStateOf(state.attachment) }
     var chosenDepth by remember { mutableStateOf(state.depth) }
+    var chosenUnitScope by remember { mutableStateOf(state.unitScope) }
     var attachmentError by remember { mutableStateOf<String?>(null) }
 
     val hasOutlineSource = selectedAttachment != null || looksLikeExplicitOutline(inputText)
@@ -462,39 +464,22 @@ private fun CoursePromptInputStage(
             )
         }
 
-        // Adaptive Study Depth selection (controls detail per topic — never truncates outlines)
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                text = "STUDY DEPTH",
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                CurriculumDepth.entries.forEach { depthOption ->
-                    StudyDepthChip(
-                        label = depthOption.label,
-                        hint = depthOption.shortHint,
-                        selected = chosenDepth == depthOption,
-                        onClick = { chosenDepth = depthOption },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("study_depth_${depthOption.name.lowercase()}")
-                    )
-                }
-            }
-            Text(
-                text = if (hasOutlineSource) {
-                    "Outline detected — every topic will be preserved intact."
-                } else {
-                    "Units adapt naturally to your topic or syllabus — never capped."
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = if (hasOutlineSource) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.animateContentSize()
+        // Unified Course Size slider + dynamic Unit Scope (only when no outline is detected)
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            CourseSizeControlCard(
+                selectedDepth = chosenDepth,
+                onDepthSelected = { chosenDepth = it },
+                selectedUnitScope = chosenUnitScope,
+                onUnitScopeSelected = { chosenUnitScope = it },
+                showUnitScope = !hasOutlineSource,
+                title = "Course Size",
+                testTagPrefix = "prompt_course_size",
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
             )
         }
 
@@ -532,7 +517,7 @@ private fun CoursePromptInputStage(
         // Submit button
         Button(
             onClick = {
-                onSubmit(context, inputText, selectedAttachment, chosenDepth)
+                onSubmit(context, inputText, selectedAttachment, chosenDepth, chosenUnitScope)
             },
             enabled = inputText.isNotBlank() || selectedAttachment != null,
             modifier = Modifier
@@ -758,7 +743,7 @@ private fun CourseGeneratingStage(
 private fun CourseOutlineReviewStage(
     state: CourseGenerationFlowState.ReviewOutline,
     onBack: () -> Unit,
-    onChangeCourseDepth: (context: Context, newDepth: CurriculumDepth) -> Unit,
+    onChangeCourseSize: (context: Context, newDepth: CurriculumDepth, newUnitScope: CourseUnitScope) -> Unit,
     onToggleSkill: (unitIndex: Int, skillIndex: Int) -> Unit,
     onToggleUnit: (unitIndex: Int) -> Unit,
     onRenameUnit: (unitIndex: Int, newTitle: String) -> Unit,
@@ -769,6 +754,8 @@ private fun CourseOutlineReviewStage(
 ) {
     val context = LocalContext.current
     val plan = state.plan
+    var pendingDepth by remember(state.currentDepth) { mutableStateOf(state.currentDepth) }
+    var pendingUnitScope by remember(state.currentUnitScope) { mutableStateOf(state.currentUnitScope) }
     var refinementText by remember { mutableStateOf("") }
     var editingCourseTitle by remember { mutableStateOf(false) }
     var courseTitleDraft by remember(plan.courseTitle) { mutableStateOf(plan.courseTitle) }
@@ -1012,7 +999,7 @@ private fun CourseOutlineReviewStage(
                                 text = if (plan.coverageMode == CurriculumCoverageMode.PRESERVED_OUTLINE) {
                                     "Detected ${plan.detectedTopicCount} topics — full outline preserved (${state.currentDepth.label} depth)"
                                 } else {
-                                    "Auto-scoped into ${plan.units.size} units from your topic (${state.currentDepth.label} depth)"
+                                    "Auto-scoped into ${plan.units.size} units (${state.currentDepth.label} · ${state.currentUnitScope.label})"
                                 },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurface,
@@ -1260,45 +1247,28 @@ private fun CourseOutlineReviewStage(
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Study Depth",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "Detail per topic · keeps all units",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                val isAutoScoped = plan.coverageMode == CurriculumCoverageMode.AUTO_SCOPED
+                val hasPendingSizeChange = pendingDepth != state.currentDepth ||
+                    (isAutoScoped && pendingUnitScope != state.currentUnitScope)
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    CurriculumDepth.entries.forEach { depthOption ->
-                        StudyDepthChip(
-                            label = depthOption.label,
-                            hint = null,
-                            selected = state.currentDepth == depthOption,
-                            enabled = !state.isRefiningInProgress,
-                            onClick = {
-                                if (depthOption != state.currentDepth) {
-                                    onChangeCourseDepth(context, depthOption)
-                                }
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("review_depth_${depthOption.name.lowercase()}")
-                        )
-                    }
-                }
+                CourseSizeControlCard(
+                    selectedDepth = pendingDepth,
+                    onDepthSelected = { pendingDepth = it },
+                    selectedUnitScope = pendingUnitScope,
+                    onUnitScopeSelected = { pendingUnitScope = it },
+                    showUnitScope = isAutoScoped,
+                    preservedUnitCount = if (!isAutoScoped) plan.units.size else null,
+                    enabled = !state.isRefiningInProgress,
+                    requireApplyConfirmation = true,
+                    hasPendingChange = hasPendingSizeChange,
+                    onApply = { onChangeCourseSize(context, pendingDepth, pendingUnitScope) },
+                    onReset = {
+                        pendingDepth = state.currentDepth
+                        pendingUnitScope = state.currentUnitScope
+                    },
+                    title = "Course Size",
+                    testTagPrefix = "review_course_size"
+                )
 
                 // Refine this Course Input Field
                 Row(

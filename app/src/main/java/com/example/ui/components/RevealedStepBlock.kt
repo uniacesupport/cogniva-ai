@@ -17,6 +17,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -24,6 +25,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.domain.math.MathDelimiterSanitizer
 import com.example.ui.theme.ScholarCobalt
 import com.example.ui.theme.StatusVerifiedGreen
 
@@ -53,13 +55,17 @@ internal fun parseRevealedStepContent(
     rawContent: String,
     stepPrompt: String = ""
 ): ParsedRevealedStep {
-    val withoutHeader = rawContent.trim()
-        .replace(REVEALED_HEADER_REGEX, "")
-        .trim()
+    val withoutHeader = MathDelimiterSanitizer.normalizeDisplayMathDelimiters(
+        rawContent.trim()
+            .replace(REVEALED_HEADER_REGEX, "")
+            .trim()
+    )
 
     val equations = mutableListOf<String>()
     val withoutDisplayMath = REVEALED_DISPLAY_MATH_REGEX.replace(withoutHeader) { match ->
-        val latex = (match.groupValues[1].ifBlank { match.groupValues[2] }).trim()
+        val latex = MathDelimiterSanitizer.sanitizeDisplayLatex(
+            match.groupValues[1].ifBlank { match.groupValues[2] }
+        )
         if (latex.isNotEmpty() && equations.none { it == latex }) {
             equations.add(latex)
         }
@@ -140,7 +146,9 @@ internal fun parseRevealedStepContent(
 @Composable
 internal fun RevealedStepBlock(
     parsed: ParsedRevealedStep,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onSpeakStep: (() -> Unit)? = null,
+    isSpeaking: Boolean = false
 ) {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val accent = if (isDark) Color(0xFF93C5FD) else ScholarCobalt
@@ -172,13 +180,26 @@ internal fun RevealedStepBlock(
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(
-                text = "REVEALED STEP",
-                style = MaterialTheme.typography.labelSmall,
-                color = accent,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.9.sp
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "REVEALED STEP",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = accent,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.9.sp
+                )
+                if (onSpeakStep != null) {
+                    StepSpeakerButton(
+                        isPlayingThis = isSpeaking,
+                        onSpeak = onSpeakStep,
+                        contentDescription = "Read revealed step aloud"
+                    )
+                }
+            }
 
             if (parsed.goal.isNotBlank()) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {

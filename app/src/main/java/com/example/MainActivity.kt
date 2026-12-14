@@ -7,6 +7,15 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -40,11 +49,14 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import com.example.domain.tts.CognivaTtsManager
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -283,6 +295,12 @@ fun CognivaAppRoot(
     val pendingTutorSession by viewModel.pendingTutorSession.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
+    val ttsManager = remember(context) { CognivaTtsManager(context) }
+    DisposableEffect(ttsManager) {
+        onDispose {
+            ttsManager.shutdown()
+        }
+    }
 
     LaunchedEffect(statusMessage) {
         statusMessage?.let { msg ->
@@ -292,6 +310,7 @@ fun CognivaAppRoot(
     }
 
     fun navigateToTab(route: String) {
+        ttsManager.stop(hideBar = true)
         navController.navigate(route) {
             popUpTo(navController.graph.findStartDestination().id) {
                 saveState = true
@@ -350,7 +369,19 @@ fun CognivaAppRoot(
             ),
             snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
             bottomBar = {
-                if (!useRail && !hideChromeBars) {
+                AnimatedVisibility(
+                    visible = !useRail && !hideChromeBars,
+                    enter = fadeIn(tween(durationMillis = AcademicMotion.ENTER_DURATION_MS)) +
+                        expandVertically(
+                            expandFrom = Alignment.Bottom,
+                            animationSpec = tween(durationMillis = AcademicMotion.ENTER_DURATION_MS, easing = FastOutSlowInEasing)
+                        ),
+                    exit = fadeOut(tween(durationMillis = AcademicMotion.EXIT_DURATION_MS)) +
+                        shrinkVertically(
+                            shrinkTowards = Alignment.Bottom,
+                            animationSpec = tween(durationMillis = AcademicMotion.EXIT_DURATION_MS, easing = FastOutSlowInEasing)
+                        )
+                ) {
                     NavigationBar(windowInsets = WindowInsets.navigationBars) {
                         NAV_ITEMS.forEach { item ->
                             val selected = currentRoute == item.route
@@ -379,7 +410,19 @@ fun CognivaAppRoot(
                     .consumeWindowInsets(innerPadding)
                     .imePadding()
             ) {
-                if (useRail) {
+                AnimatedVisibility(
+                    visible = useRail,
+                    enter = fadeIn(tween(durationMillis = AcademicMotion.ENTER_DURATION_MS)) +
+                        expandHorizontally(
+                            expandFrom = Alignment.Start,
+                            animationSpec = tween(durationMillis = AcademicMotion.ENTER_DURATION_MS, easing = FastOutSlowInEasing)
+                        ),
+                    exit = fadeOut(tween(durationMillis = AcademicMotion.EXIT_DURATION_MS)) +
+                        shrinkHorizontally(
+                            shrinkTowards = Alignment.Start,
+                            animationSpec = tween(durationMillis = AcademicMotion.EXIT_DURATION_MS, easing = FastOutSlowInEasing)
+                        )
+                ) {
                     NavigationRail(modifier = Modifier.fillMaxHeight()) {
                         NAV_ITEMS.forEach { item ->
                             val selected = currentRoute == item.route
@@ -404,10 +447,42 @@ fun CognivaAppRoot(
                     NavHost(
                         navController = navController,
                         startDestination = CognivaRoutes.STUDY,
-                        enterTransition = { AcademicMotion.tabEnterTransition() },
-                        exitTransition = { AcademicMotion.tabExitTransition() },
-                        popEnterTransition = { AcademicMotion.tabEnterTransition() },
-                        popExitTransition = { AcademicMotion.tabExitTransition() }
+                        enterTransition = {
+                            val fromIdx = NAV_ITEMS.indexOfFirst { it.route == initialState.destination.route }
+                            val toIdx = NAV_ITEMS.indexOfFirst { it.route == targetState.destination.route }
+                            if (fromIdx != -1 && toIdx != -1 && fromIdx != toIdx) {
+                                AcademicMotion.directionalTabEnterTransition(forward = toIdx > fromIdx)
+                            } else {
+                                AcademicMotion.tabEnterTransition()
+                            }
+                        },
+                        exitTransition = {
+                            val fromIdx = NAV_ITEMS.indexOfFirst { it.route == initialState.destination.route }
+                            val toIdx = NAV_ITEMS.indexOfFirst { it.route == targetState.destination.route }
+                            if (fromIdx != -1 && toIdx != -1 && fromIdx != toIdx) {
+                                AcademicMotion.directionalTabExitTransition(forward = toIdx > fromIdx)
+                            } else {
+                                AcademicMotion.tabExitTransition()
+                            }
+                        },
+                        popEnterTransition = {
+                            val fromIdx = NAV_ITEMS.indexOfFirst { it.route == initialState.destination.route }
+                            val toIdx = NAV_ITEMS.indexOfFirst { it.route == targetState.destination.route }
+                            if (fromIdx != -1 && toIdx != -1 && fromIdx != toIdx) {
+                                AcademicMotion.directionalTabEnterTransition(forward = toIdx > fromIdx)
+                            } else {
+                                AcademicMotion.tabEnterTransition()
+                            }
+                        },
+                        popExitTransition = {
+                            val fromIdx = NAV_ITEMS.indexOfFirst { it.route == initialState.destination.route }
+                            val toIdx = NAV_ITEMS.indexOfFirst { it.route == targetState.destination.route }
+                            if (fromIdx != -1 && toIdx != -1 && fromIdx != toIdx) {
+                                AcademicMotion.directionalTabExitTransition(forward = toIdx > fromIdx)
+                            } else {
+                                AcademicMotion.tabExitTransition()
+                            }
+                        }
                     ) {
                         composable(CognivaRoutes.STUDY) {
                             StudyWorkspaceScreen(
@@ -560,16 +635,22 @@ fun CognivaAppRoot(
                                 onNavigateToStudy = { navigateToTab(CognivaRoutes.STUDY) },
                                 onNavigateToProgress = { navigateToTab(CognivaRoutes.PROGRESS) },
                                 sessions = sessions,
-                                onCloseSession = { viewModel.closeActiveSession() },
+                                onCloseSession = {
+                                    ttsManager.stop(hideBar = true)
+                                    viewModel.closeActiveSession()
+                                },
                                 onOpenSession = { sessionId -> viewModel.openSession(sessionId) },
                                 onNewProblem = {
+                                    ttsManager.stop(hideBar = true)
                                     viewModel.closeActiveSession()
                                     navigateToTab(CognivaRoutes.STUDY)
                                 },
                                 onViewMastery = {
+                                    ttsManager.stop(hideBar = true)
                                     viewModel.closeActiveSession()
                                     navigateToTab(CognivaRoutes.PROGRESS)
-                                }
+                                },
+                                ttsManager = ttsManager
                             )
                         }
 
@@ -830,11 +911,11 @@ fun CognivaAppRoot(
         CreateCourseOverlay(
             state = courseFlowState,
             onClose = { viewModel.closeCourseFlow() },
-            onSubmitPrompt = { ctx, prompt, attachment, depth ->
-                viewModel.submitCoursePrompt(ctx, prompt, attachment, depth)
+            onSubmitPrompt = { ctx, prompt, attachment, depth, unitScope ->
+                viewModel.submitCoursePrompt(ctx, prompt, attachment, depth, unitScope)
             },
-            onChangeCourseDepth = { ctx, newDepth ->
-                viewModel.changeCourseDepth(ctx, newDepth)
+            onChangeCourseSize = { ctx, newDepth, newUnitScope ->
+                viewModel.changeCourseSize(ctx, newDepth, newUnitScope)
             },
             onToggleSkill = { uIdx, sIdx ->
                 viewModel.toggleCurriculumSkill(uIdx, sIdx)
@@ -941,8 +1022,14 @@ fun CognivaAppRoot(
                         onStopLessonChat = { viewModel.stopLessonChatStreaming() },
                         onClearLessonChat = { viewModel.clearLessonChat(activeSkillId) },
                         onRetryLessonChat = { viewModel.retryLastLessonChatMessage() },
-                        onBack = { viewModel.backFromLessonReader() },
-                        onNavigateSkill = { delta -> viewModel.navigateLessonSkill(delta) },
+                        onBack = {
+                            ttsManager.stop(hideBar = true)
+                            viewModel.backFromLessonReader()
+                        },
+                        onNavigateSkill = { delta ->
+                            ttsManager.stop(hideBar = true)
+                            viewModel.navigateLessonSkill(delta)
+                        },
                         onRetryLesson = { viewModel.retryOrRegenerateCourseSkillLesson(forceRegenerate = false) },
                         onRegenerateLesson = { viewModel.retryOrRegenerateCourseSkillLesson(forceRegenerate = true) },
                         onToggleMastery = { courseId, skillId ->
@@ -963,13 +1050,15 @@ fun CognivaAppRoot(
                             val resolvedKcId = knowledgeComponents.firstOrNull {
                                 it.conceptName.equals(skillTitle, ignoreCase = true)
                             }?.id
+                            ttsManager.stop(hideBar = true)
                             viewModel.closeCourseFlow()
                             viewModel.startDrill(
                                 drillType = DrillType.ACTIVE_RECALL,
                                 knowledgeComponentId = resolvedKcId,
                                 discipline = discipline
                             )
-                        }
+                        },
+                        ttsManager = ttsManager
                     )
                 }
                 is CourseGenerationFlowState.FlashcardReview -> {
@@ -1036,7 +1125,9 @@ fun CognivaAppRoot(
                             onArchiveCourse = { id, archived -> viewModel.adminArchiveCourse(id, archived) },
                             onSetCoursePublished = { course, publish -> viewModel.adminSetCoursePublished(course, publish) },
                             onLoadCurriculumVersions = { courseId -> viewModel.adminLoadCurriculumVersions(courseId) },
-                            onGenerateDraftCurriculum = { course -> viewModel.adminGenerateDraftCurriculum(course) },
+                            onGenerateDraftCurriculum = { course, depth, unitScope, existingOutlineContext ->
+                                viewModel.adminGenerateDraftCurriculum(course, depth, unitScope, existingOutlineContext)
+                            },
                             onSaveDraftCurriculum = { courseId, verId, verNum, modules, by ->
                                 viewModel.adminSaveDraftCurriculum(courseId, verId, verNum, modules, by)
                             },

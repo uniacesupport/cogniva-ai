@@ -1,11 +1,15 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,6 +27,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Psychology
+import androidx.compose.material.icons.outlined.VolumeUp
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -103,6 +109,10 @@ fun StructuredSolutionView(
     color: Color = MaterialTheme.colorScheme.onSurface,
     enableProgressiveReveal: Boolean = false,
     resetKey: Any? = solution,
+    ttsActiveHighlightId: String? = null,
+    isPlayingAll: Boolean = false,
+    onSpeakStep: ((ParsedSolutionStep) -> Unit)? = null,
+    onTogglePlayAll: (() -> Unit)? = null,
     onPracticeExample: (() -> Unit)? = null
 ) {
     val resolvedColor = if (color == Color.Unspecified) MaterialTheme.colorScheme.onSurface else color
@@ -135,47 +145,77 @@ fun StructuredSolutionView(
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
         }
 
-        // Progressive Reveal Mode Switcher (All Steps vs Step-by-Step)
-        if (enableProgressiveReveal && totalSteps > 1) {
+        // Progressive Reveal & Audio Mode Switcher
+        if ((enableProgressiveReveal && totalSteps > 1) || onTogglePlayAll != null) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                FilterChip(
-                    selected = !stepByStepMode,
-                    onClick = { stepByStepMode = false },
-                    label = { Text("All Steps", style = MaterialTheme.typography.labelMedium) },
-                    modifier = Modifier.testTag("solution_mode_all_chip")
-                )
-                FilterChip(
-                    selected = stepByStepMode,
-                    onClick = {
-                        stepByStepMode = true
-                        revealedStepCount = 1
-                    },
-                    label = { Text("Step-by-Step", style = MaterialTheme.typography.labelMedium) },
-                    modifier = Modifier.testTag("solution_mode_progressive_chip")
-                )
+                if (enableProgressiveReveal && totalSteps > 1) {
+                    FilterChip(
+                        selected = !stepByStepMode,
+                        onClick = { stepByStepMode = false },
+                        label = { Text("All Steps", style = MaterialTheme.typography.labelMedium) },
+                        modifier = Modifier.testTag("solution_mode_all_chip")
+                    )
+                    FilterChip(
+                        selected = stepByStepMode,
+                        onClick = {
+                            stepByStepMode = true
+                            revealedStepCount = 1
+                        },
+                        label = { Text("Step-by-Step", style = MaterialTheme.typography.labelMedium) },
+                        modifier = Modifier.testTag("solution_mode_progressive_chip")
+                    )
+                }
+                if (onTogglePlayAll != null && totalSteps > 0) {
+                    FilterChip(
+                        selected = isPlayingAll,
+                        onClick = onTogglePlayAll,
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (isPlayingAll) Icons.Rounded.Pause else Icons.Outlined.VolumeUp,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        label = {
+                            Text(
+                                if (isPlayingAll) "Pause Voice" else "Listen to All",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        },
+                        modifier = Modifier.testTag("solution_listen_all_chip")
+                    )
+                }
             }
         }
 
         // Steps
         solution.steps.take(visibleCount).forEachIndexed { idx, step ->
+            StaggeredCardEntrance(index = if (stepByStepMode) 0 else idx) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Step Header Row with clean circular numbered badge
+                val isThisStepSpeaking = ttsActiveHighlightId == "sol_step_${step.stepNumber}"
+                val badgeBgColor by animateColorAsState(
+                    targetValue = if (isThisStepSpeaking) stepAccent.copy(alpha = 0.28f) else stepAccent.copy(alpha = if (isDark) 0.18f else 0.12f),
+                    animationSpec = tween(durationMillis = AcademicMotion.FAST_DURATION_MS),
+                    label = "solution_step_badge_bg_${step.stepNumber}"
+                )
+
+                // Step Header Row with clean circular numbered badge and speaker
                 Row(
-                    verticalAlignment = Alignment.Top,
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Surface(
-                        color = stepAccent.copy(alpha = if (isDark) 0.18f else 0.12f),
+                        color = badgeBgColor,
                         shape = CircleShape,
-                        border = BorderStroke(1.dp, stepAccent.copy(alpha = 0.4f)),
+                        border = BorderStroke(1.dp, stepAccent.copy(alpha = if (isThisStepSpeaking) 0.85f else 0.4f)),
                         modifier = Modifier
                             .padding(top = 1.dp)
                             .size(26.dp)
@@ -201,6 +241,14 @@ fun StructuredSolutionView(
                             .weight(1f)
                             .padding(top = 2.dp)
                     )
+
+                    if (onSpeakStep != null) {
+                        StepSpeakerButton(
+                            isPlayingThis = isThisStepSpeaking,
+                            onSpeak = { onSpeakStep(step) },
+                            contentDescription = "Read Step ${step.stepNumber} aloud"
+                        )
+                    }
                 }
 
                 // Step Body Blocks (Prose + Spacious Centered Display Equations)
@@ -236,18 +284,23 @@ fun StructuredSolutionView(
                         }
                     }
                 }
-            }
 
-            if (idx < visibleCount - 1) {
-                HorizontalDivider(
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
-                    modifier = Modifier.padding(vertical = 4.dp)
-                )
+                if (idx < visibleCount - 1) {
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
+                        modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
+                    )
+                }
+            }
             }
         }
 
         // Next Step Reveal Button when in progressive mode
-        if (enableProgressiveReveal && stepByStepMode && !allStepsVisible) {
+        AnimatedVisibility(
+            visible = enableProgressiveReveal && stepByStepMode && !allStepsVisible,
+            enter = fadeIn(tween(180)) + expandVertically(tween(220, easing = FastOutSlowInEasing)),
+            exit = fadeOut(tween(140)) + shrinkVertically(tween(180, easing = FastOutSlowInEasing))
+        ) {
             FilledTonalButton(
                 onClick = { revealedStepCount = (revealedStepCount + 1).coerceAtMost(totalSteps) },
                 shape = RoundedCornerShape(10.dp),
@@ -269,7 +322,9 @@ fun StructuredSolutionView(
         // Boxed Final Result & Concluding Summary (only once all steps are visible)
         AnimatedVisibility(
             visible = allStepsVisible && (!solution.finalAnswerLatex.isNullOrBlank() || !solution.conclusion.isNullOrBlank()),
-            enter = fadeIn(tween(220)) + expandVertically(tween(240))
+            enter = fadeIn(tween(220)) +
+                expandVertically(tween(240, easing = FastOutSlowInEasing)) +
+                slideInVertically(tween(240, easing = FastOutSlowInEasing)) { it / 6 }
         ) {
             val resultBg = if (isDark) {
                 StatusVerifiedGreen.copy(alpha = 0.14f)
@@ -347,25 +402,30 @@ fun StructuredSolutionView(
         }
 
         // Optional Practice-Like-This shortcut right under the completed Worked Example
-        if (allStepsVisible && onPracticeExample != null) {
-            OutlinedButton(
-                onClick = onPracticeExample,
-                shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    contentColor = MaterialTheme.colorScheme.primary
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .defaultMinSize(minHeight = 48.dp)
-                    .testTag("worked_example_practice_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Psychology,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(Modifier.width(6.dp))
-                Text("Practice a Problem Like This in Tutor")
+        AnimatedVisibility(
+            visible = allStepsVisible && onPracticeExample != null,
+            enter = fadeIn(tween(220)) + expandVertically(tween(220, easing = FastOutSlowInEasing))
+        ) {
+            onPracticeExample?.let { practiceAction ->
+                OutlinedButton(
+                    onClick = practiceAction,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = MaterialTheme.colorScheme.primary
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("worked_example_practice_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Psychology,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Practice a Problem Like This in Tutor")
+                }
             }
         }
     }

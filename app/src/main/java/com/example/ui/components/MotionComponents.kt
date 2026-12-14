@@ -145,6 +145,48 @@ object AcademicMotion {
             )).togetherWith(
             fadeOut(tween(durationMillis = 160, easing = FastOutSlowInEasing))
         )
+
+    fun directionalTabEnterTransition(forward: Boolean): EnterTransition {
+        val dir = if (forward) 1 else -1
+        return fadeIn(tween(durationMillis = ENTER_DURATION_MS, easing = FastOutSlowInEasing)) +
+            slideInHorizontally(
+                animationSpec = tween(durationMillis = ENTER_DURATION_MS, easing = FastOutSlowInEasing),
+                initialOffsetX = { fullWidth -> dir * (fullWidth * 0.04f).toInt().coerceIn(-36, 36) }
+            )
+    }
+
+    fun directionalTabExitTransition(forward: Boolean): ExitTransition {
+        val dir = if (forward) -1 else 1
+        return fadeOut(tween(durationMillis = EXIT_DURATION_MS, easing = FastOutSlowInEasing)) +
+            slideOutHorizontally(
+                animationSpec = tween(durationMillis = EXIT_DURATION_MS, easing = FastOutSlowInEasing),
+                targetOffsetX = { fullWidth -> dir * (fullWidth * 0.03f).toInt().coerceIn(-24, 24) }
+            )
+    }
+
+    fun lessonSlideTransform(forward: Boolean): ContentTransform {
+        val dir = if (forward) 1 else -1
+        return (fadeIn(tween(durationMillis = 240, easing = FastOutSlowInEasing)) +
+            slideInHorizontally(
+                animationSpec = tween(durationMillis = 250, easing = FastOutSlowInEasing),
+                initialOffsetX = { fullWidth -> dir * (fullWidth * 0.06f).toInt().coerceIn(-48, 48) }
+            )).togetherWith(
+            fadeOut(tween(durationMillis = 150, easing = FastOutSlowInEasing)) +
+                slideOutHorizontally(
+                    animationSpec = tween(durationMillis = 160, easing = FastOutSlowInEasing),
+                    targetOffsetX = { fullWidth -> -dir * (fullWidth * 0.04f).toInt().coerceIn(-32, 32) }
+                )
+        )
+    }
+
+    fun choiceFeedbackTransform(): ContentTransform =
+        (fadeIn(tween(durationMillis = 210, easing = FastOutSlowInEasing)) +
+            slideInVertically(
+                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+                initialOffsetY = { height -> (height * 0.14f).toInt().coerceAtMost(24) }
+            )).togetherWith(
+            fadeOut(tween(durationMillis = 120, easing = FastOutSlowInEasing))
+        )
 }
 
 @Immutable
