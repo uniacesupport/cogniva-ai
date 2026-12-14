@@ -8,7 +8,7 @@ package com.example.domain.math
 object MathDelimiterSanitizer {
 
     private val TABLE_SEPARATOR_REGEX = Regex(
-        """^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$"""
+        """^\s*(?:\|\s*)*(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?(?:\s*\|)*\s*$"""
     )
     private val HEADING_REGEX = Regex("""^\s{0,3}#{1,6}\s+\S""")
     private val DIVIDER_REGEX = Regex("""^\s*(?:---+|\*\*\*+|___+)\s*$""")
@@ -185,6 +185,31 @@ object MathDelimiterSanitizer {
 
     fun isMarkdownTableSeparator(line: String): Boolean =
         TABLE_SEPARATOR_REGEX.matches(line)
+
+    /**
+     * Strips one or more accidental leading/trailing unescaped Markdown table pipes (`|`, `||`, `| |`)
+     * while preserving escaped pipes (`\|`).
+     */
+    fun stripOuterTablePipes(rowLine: String): String {
+        var s = rowLine.trim()
+        while (s.startsWith("|")) {
+            s = s.substring(1).trimStart()
+        }
+        while (s.endsWith("|") && !isEscapedCharAt(s, s.lastIndex)) {
+            s = s.substring(0, s.lastIndex).trimEnd()
+        }
+        return s
+    }
+
+    private fun isEscapedCharAt(text: String, index: Int): Boolean {
+        var backslashes = 0
+        var k = index - 1
+        while (k >= 0 && text[k] == '\\') {
+            backslashes++
+            k--
+        }
+        return backslashes % 2 == 1
+    }
 
     fun isHardMarkdownBoundary(lines: List<String>, index: Int): Boolean {
         if (index !in lines.indices) return true

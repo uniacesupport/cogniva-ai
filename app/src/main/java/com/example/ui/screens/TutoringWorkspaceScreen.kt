@@ -1,7 +1,11 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -45,6 +49,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.outlined.Analytics
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
 import androidx.compose.material.icons.outlined.ErrorOutline
@@ -58,6 +64,8 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.Functions
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -76,6 +84,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -88,9 +97,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.core.content.ContextCompat
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -131,6 +143,8 @@ import com.example.ui.theme.StatusUnavailableCrimson
 import com.example.ui.theme.StatusVerifiedGreen
 import com.example.ui.viewmodel.PendingTutorSessionState
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.domain.speech.TutoringSpeechController
+import com.example.domain.speech.mergeDictatedText
 import com.example.domain.tts.CognivaTtsManager
 import com.example.domain.tts.TtsPlaybackState
 import com.example.domain.tts.TtsTrackItem
@@ -212,14 +226,45 @@ fun TutoringWorkspaceScreen(
     val currentStep = steps.getOrNull(session.currentStepIndex)
     val listState = rememberLazyListState()
 
+    val context = LocalContext.current
     var studentInput by rememberSaveable(session.id) { mutableStateOf("") }
     var showMathSymbols by rememberSaveable(session.id) { mutableStateOf(false) }
+    var autoSpeakReplies by rememberSaveable(session.id) { mutableStateOf(false) }
+    var lastAutoSpokenTurnId by remember(session.id) {
+        mutableStateOf(dialogue.maxOfOrNull { it.id } ?: 0L)
+    }
+    var micNotice by remember(session.id) { mutableStateOf<String?>(null) }
     var problemExpanded by rememberSaveable(session.id) { mutableStateOf(false) }
     var hasTruncatedProblem by remember(session.id) { mutableStateOf(false) }
     var showWhyDialog by remember { mutableStateOf(false) }
     var customWhyQuestion by remember { mutableStateOf("") }
     val coroutineScope = rememberCoroutineScope()
     val ttsState by (ttsManager?.state ?: remember { MutableStateFlow(TtsPlaybackState()) }).collectAsStateWithLifecycle()
+    val speechController = remember(context, session.id) {
+        TutoringSpeechController(context) { transcript ->
+            studentInput = mergeDictatedText(studentInput, transcript)
+            micNotice = null
+        }
+    }
+    val speechState by speechController.state.collectAsStateWithLifecycle()
+    val micPermissionRationale = stringResource(R.string.tutor_mic_rationale)
+    val micUnavailableText = stringResource(R.string.tutor_mic_unavailable)
+    val recordAudioLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            micNotice = null
+            if (ttsState.isPlaying) {
+                ttsManager?.pause()
+            }
+            speechController.startListening()
+        } else {
+            micNotice = micPermissionRationale
+        }
+    }
+    DisposableEffect(speechController) {
+        onDispose { speechController.release() }
+    }
     var clarifyTargetStep by remember(session.id) { mutableStateOf<ProblemStepEntity?>(null) }
     var disputeTargetStep by remember(session.id) { mutableStateOf<ProblemStepEntity?>(null) }
     var regeneratingStepIndex by remember(session.id) { mutableStateOf<Int?>(null) }
@@ -506,6 +551,29 @@ fun TutoringWorkspaceScreen(
                 rawContent = contentToSpeak
             )
         )
+    }
+
+    LaunchedEffect(dialogue.lastOrNull()?.id, autoSpeakReplies) {
+        val newest = dialogue.lastOrNull() ?: return@LaunchedEffect
+        if (newest.id <= lastAutoSpokenTurnId) return@LaunchedEffect
+        val isTutorExplanation = newest.role == DialogueRole.TUTOR.name &&
+            newest.messageType != DialogueMessageType.PROBLEM_SUBMISSION.name &&
+            newest.content.isNotBlank()
+        lastAutoSpokenTurnId = newest.id
+        if (autoSpeakReplies && isTutorExplanation && ttsManager != null) {
+            if (newest.content.contains("Revealed ·")) {
+                speakRevealedTurn(newest.id, newest.content, newest.stepIndex ?: session.currentStepIndex)
+            } else {
+                ttsManager.playSingle(
+                    TtsTrackItem(
+                        id = "turn_${newest.id}",
+                        title = newest.stepIndex?.let { "Step ${it + 1} Tutor Explanation" } ?: "Tutor Explanation",
+                        subtitle = session.discipline,
+                        rawContent = newest.content
+                    )
+                )
+            }
+        }
     }
 
     val accentBlue = if (MaterialTheme.colorScheme.background == NightScholarBg) {
@@ -1185,11 +1253,105 @@ fun TutoringWorkspaceScreen(
                                     MathSymbolBar(onInsertSymbol = { sym -> studentInput += sym })
                                 }
 
+                                val activeVoiceNotice = speechState.errorText ?: micNotice
+                                AnimatedVisibility(
+                                    visible = speechState.isListening || !activeVoiceNotice.isNullOrBlank(),
+                                    enter = fadeIn(tween(AcademicMotion.ENTER_DURATION_MS)) + expandVertically(),
+                                    exit = fadeOut(tween(AcademicMotion.EXIT_DURATION_MS)) + shrinkVertically()
+                                ) {
+                                    val pulseScale by animateFloatAsState(
+                                        targetValue = if (speechState.isListening) 1f + (speechState.level * 0.35f) else 1f,
+                                        animationSpec = tween(durationMillis = 120),
+                                        label = "mic_level_pulse"
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = if (speechState.isListening) {
+                                            accentBlue.copy(alpha = 0.1f)
+                                        } else {
+                                            StatusUnavailableContainer
+                                        },
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (speechState.isListening) accentBlue.copy(alpha = 0.35f)
+                                            else StatusUnavailableCrimson.copy(alpha = 0.35f)
+                                        ),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            if (speechState.isListening) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(10.dp)
+                                                        .graphicsLayer {
+                                                            scaleX = pulseScale
+                                                            scaleY = pulseScale
+                                                        }
+                                                        .clip(CircleShape)
+                                                        .background(accentBlue)
+                                                )
+                                                Text(
+                                                    text = speechState.partialText.ifBlank { "Listening… speak your answer" },
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                TextButton(
+                                                    onClick = { speechController.cancelListening() },
+                                                    modifier = Modifier
+                                                        .defaultMinSize(minHeight = 48.dp)
+                                                        .testTag("cancel_voice_input_button")
+                                                ) {
+                                                    Text("Cancel")
+                                                }
+                                            } else {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.ErrorOutline,
+                                                    contentDescription = null,
+                                                    tint = StatusUnavailableCrimson,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Text(
+                                                    text = activeVoiceNotice.orEmpty(),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = StatusUnavailableCrimson,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                IconButton(
+                                                    onClick = {
+                                                        speechController.clearError()
+                                                        micNotice = null
+                                                    },
+                                                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Close,
+                                                        contentDescription = "Dismiss voice notice",
+                                                        tint = StatusUnavailableCrimson,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
                                 // Sleek Pill Composer ("Answer or ask a question")
                                 Surface(
                                     shape = RoundedCornerShape(28.dp),
                                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (speechState.isListening) accentBlue else MaterialTheme.colorScheme.outlineVariant
+                                    ),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Row(
@@ -1216,9 +1378,10 @@ fun TutoringWorkspaceScreen(
                                             onValueChange = { studentInput = it },
                                             placeholder = {
                                                 Text(
-                                                    text = when (state) {
-                                                        SessionState.CLARIFICATION_REQUESTED -> "Answer the comprehension check…"
-                                                        SessionState.INDEPENDENT_CHECK -> "Explain why the method worked…"
+                                                    text = when {
+                                                        speechState.isListening -> "Listening…"
+                                                        state == SessionState.CLARIFICATION_REQUESTED -> "Answer the comprehension check…"
+                                                        state == SessionState.INDEPENDENT_CHECK -> "Explain why the method worked…"
                                                         else -> "Answer or ask a question"
                                                     },
                                                     maxLines = 1,
@@ -1239,8 +1402,87 @@ fun TutoringWorkspaceScreen(
                                                 .testTag("student_reasoning_input")
                                         )
 
+                                        if (ttsManager != null) {
+                                            IconButton(
+                                                onClick = {
+                                                    autoSpeakReplies = !autoSpeakReplies
+                                                    if (!autoSpeakReplies && ttsState.isPlaying) {
+                                                        ttsManager.pause()
+                                                    }
+                                                },
+                                                modifier = Modifier
+                                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                                    .testTag("toggle_auto_speak_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (autoSpeakReplies) {
+                                                        Icons.AutoMirrored.Rounded.VolumeUp
+                                                    } else {
+                                                        Icons.AutoMirrored.Rounded.VolumeOff
+                                                    },
+                                                    contentDescription = stringResource(
+                                                        if (autoSpeakReplies) R.string.tutor_auto_speak_on
+                                                        else R.string.tutor_auto_speak_off
+                                                    ),
+                                                    tint = if (autoSpeakReplies) accentBlue else MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+
                                         IconButton(
                                             onClick = {
+                                                if (speechState.isListening) {
+                                                    speechController.stopListening()
+                                                } else {
+                                                    speechController.clearError()
+                                                    micNotice = null
+                                                    if (!speechController.refreshAvailability()) {
+                                                        micNotice = micUnavailableText
+                                                    } else {
+                                                        val granted = ContextCompat.checkSelfPermission(
+                                                            context,
+                                                            Manifest.permission.RECORD_AUDIO
+                                                        ) == PackageManager.PERMISSION_GRANTED
+                                                        if (granted) {
+                                                            if (ttsState.isPlaying) {
+                                                                ttsManager?.pause()
+                                                            }
+                                                            speechController.startListening()
+                                                        } else {
+                                                            recordAudioLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                            enabled = !isProcessing,
+                                            modifier = Modifier
+                                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    if (speechState.isListening) accentBlue.copy(alpha = 0.14f)
+                                                    else Color.Transparent
+                                                )
+                                                .testTag("voice_input_mic_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = if (speechState.isListening) {
+                                                    Icons.Rounded.Stop
+                                                } else {
+                                                    Icons.Rounded.Mic
+                                                },
+                                                contentDescription = stringResource(
+                                                    if (speechState.isListening) R.string.tutor_mic_stop
+                                                    else R.string.tutor_mic_start
+                                                ),
+                                                tint = if (speechState.isListening) accentBlue else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+
+                                        IconButton(
+                                            onClick = {
+                                                if (speechState.isListening) {
+                                                    speechController.stopListening()
+                                                }
                                                 pendingRevealStepIndex = null
                                                 pendingCompletedStepFocus = null
                                                 val payload = studentInput

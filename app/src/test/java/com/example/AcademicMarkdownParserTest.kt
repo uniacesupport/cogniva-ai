@@ -4,6 +4,7 @@ import com.example.domain.model.Discipline
 import com.example.domain.ai.LessonSectionRole
 import com.example.ui.components.AcademicMarkdownBlock
 import com.example.ui.components.compactJumpLabel
+import com.example.ui.components.computeDynamicColumnMetrics
 import com.example.ui.components.computeTableColumnWeights
 import com.example.ui.components.extractFormulaLatex
 import com.example.ui.components.extractStructuralMathForCell
@@ -170,6 +171,33 @@ class AcademicMarkdownParserTest {
     }
 
     @Test
+    fun referenceTablesWithShortSymbolsAndUnitsDoNotStackOnMobile() {
+        val d = '$'
+        val headers = listOf("Quantity", "Symbol", "SI Unit", "Unit Name")
+        val rows = listOf(
+            listOf("Electric Charge", "${d}q, Q${d}", "C", "Coulomb"),
+            listOf("Current", "${d}i, I${d}", "A", "Ampere"),
+            listOf("Voltage (Potential)", "${d}v, V${d}", "V", "Volt"),
+            listOf("Power", "${d}p, P${d}", "W", "Watt"),
+            listOf("Energy", "${d}w, W${d}", "J", "Joule")
+        )
+
+        // Concise reference tables must remain 2D tables on mobile (not flattened into unlabelled lists)
+        assertFalse(shouldStackTableRows(headers, rows, availableWidthDp = 360f))
+        assertFalse(shouldStackTableRows(headers, rows, availableWidthDp = 400f))
+
+        val metrics = computeDynamicColumnMetrics(headers, rows)
+        assertEquals(4, metrics.size)
+        // Short symbol and unit columns get compact minimum widths
+        assertTrue("Symbol column should be compact", metrics[1].minWidthDp <= 80f)
+        assertTrue("SI Unit column should be compact", metrics[2].minWidthDp <= 80f)
+
+        // Math detection works on delimited symbols
+        assertTrue(isMathColumn(rows, 1))
+        assertFalse(isMathColumn(rows, 0))
+    }
+
+    @Test
     fun repairsMalformedSingleDollarCloseAndPipeWithoutSwallowingFollowingTable() {
         val d = '$'
         val sample = """
@@ -248,5 +276,35 @@ class AcademicMarkdownParserTest {
         assertTrue("Expected Table narration in '$spoken'", spoken.contains("Table:"))
         assertFalse("Pipes must not leak into TTS '$spoken'", spoken.contains("|"))
         assertFalse("Stray dollar must not leak into TTS '$spoken'", spoken.contains("$"))
+    }
+
+    @Test
+    fun parsesMarkdownTablesWithDoubleTrailingPipesAndFeedsCleanTts() {
+        val d = '$'
+        val table = """
+            Power is calculated using voltage, current, and resistance. Energy accumulates power over a designated period of time.
+
+            | Quantity | Symbol | Defining Equation | SI Unit ||
+            | --- | --- | --- | --- ||
+            | Power | ${d}P${d} | ${d}P = V \times I${d} | Watt (W) ||
+            | Energy | ${d}W${d} or ${d}E${d} | ${d}W = P \times t${d} | Joule (J) or kWh ||
+            | Voltage | ${d}V${d} | ${d}V = I \times R${d} | Volt (V) |
+        """.trimIndent()
+
+        assertTrue(hasMarkdownBlockSyntax(table))
+        val blocks = parseAcademicMarkdownBlocks(table)
+        assertEquals(2, blocks.size)
+        assertTrue(blocks[0] is AcademicMarkdownBlock.Paragraph)
+        val parsed = blocks[1] as AcademicMarkdownBlock.Table
+        assertEquals(listOf("Quantity", "Symbol", "Defining Equation", "SI Unit"), parsed.headers)
+        assertEquals(3, parsed.rows.size)
+        assertEquals(listOf("Power", "${d}P${d}", "${d}P = V \\times I${d}", "Watt (W)"), parsed.rows[0])
+        assertEquals(listOf("Energy", "${d}W${d} or ${d}E${d}", "${d}W = P \\times t${d}", "Joule (J) or kWh"), parsed.rows[1])
+        assertEquals(listOf("Voltage", "${d}V${d}", "${d}V = I \\times R${d}", "Volt (V)"), parsed.rows[2])
+
+        val spoken = com.example.domain.tts.MathSpeechNormalizer.normalizeForSpeech(table)
+        assertTrue("Expected Table narration in '$spoken'", spoken.contains("Table:"))
+        assertFalse("Pipes must not leak into TTS '$spoken'", spoken.contains("|"))
+        assertFalse("Separator dashes must not leak into TTS '$spoken'", spoken.contains("---"))
     }
 }

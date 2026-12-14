@@ -15,9 +15,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
@@ -53,16 +56,16 @@ private val BULLET_REGEX = Regex("""^\s*[-*•]\s+(.+)$""")
 private val NUMBERED_REGEX = Regex("""^\s*(\d+[.)])\s+(.+)$""")
 private val BLOCKQUOTE_REGEX = Regex("""^\s*>\s?(.*)$""")
 private val DIVIDER_REGEX = Regex("""^\s*(?:---+|\*\*\*+|___+)\s*$""")
-private val TABLE_SEPARATOR_REGEX = Regex("""^\s*\|?(?:\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$""")
 private val CELL_STRUCTURAL_LATEX_REGEX = Regex(
     """\\(?:[dt]?frac|sqrt|int|iint|iiint|oint|sum|prod|lim|begin|binom|xrightarrow|rightleftharpoons|cases|matrix|pmatrix|bmatrix)(?![A-Za-z])"""
 )
 
 /**
- * Splits a Markdown table row into trimmed cells while preserving escaped pipes (`\|`).
+ * Splits a Markdown table row into trimmed cells while preserving escaped pipes (`\|`)
+ * and stripping accidental repeated outer pipes (`||`, `| |`).
  */
 internal fun splitMarkdownTableRow(rowLine: String): List<String> {
-    val trimmed = rowLine.trim().removePrefix("|").removeSuffix("|")
+    val trimmed = MathDelimiterSanitizer.stripOuterTablePipes(rowLine)
     val cells = mutableListOf<String>()
     val current = StringBuilder()
     var i = 0
@@ -136,36 +139,80 @@ internal fun isMathColumn(rows: List<List<String>>, colIdx: Int): Boolean {
     return mathCount * 2 >= nonBlank.size || nonBlank.any { extractStructuralMathForCell(it) != null }
 }
 
-internal fun shouldStackTableRows(
+data class TableColumnMetrics(
+    val colIndex: Int,
+    val header: String,
+    val maxContentLength: Int,
+    val isMath: Boolean,
+    val minWidthDp: Float,
+    val contentWeight: Float
+)
+
+internal fun computeDynamicColumnMetrics(
     headers: List<String>,
-    rows: List<List<String>>,
-    availableWidthDp: Float
-): Boolean {
-    if (headers.size >= 3 && availableWidthDp < 520f) return true
-    if (headers.size == 2 && availableWidthDp < 330f) return true
-    val hasWideFormula = rows.any { row ->
-        row.any { cell ->
-            val latex = extractFormulaLatex(cell)
-            latex != null && latex.length >= 26
-        }
+    rows: List<List<String>>
+): List<TableColumnMetrics> {
+    val colCount = headers.size.coerceAtLeast(1)
+    return (0 until colCount).map { colIdx ->
+        val header = headers.getOrNull(colIdx).orEmpty()
+        val isMath = isMathColumn(rows, colIdx)
+        val headerLen = header.trim().length
+        val maxCellLen = rows.maxOfOrNull { row ->
+            val cell = row.getOrNull(colIdx).orEmpty().trim()
+            val latex = extractFormulaLatex(cell) ?: extractStructuralMathForCell(cell)
+            (latex ?: cell.removePrefix("$").removeSuffix("$")).length
+        } ?: 0
+        val effectiveLen = maxOf(headerLen, maxCellLen)
+        // Continuous, dynamic minimum width derived from character metrics and cell padding
+        val minWidth = maxOf(48f, (effectiveLen * 5.5f) + 16f).coerceIn(48f, 220f)
+        val weight = (effectiveLen.toFloat() / 12f).coerceIn(0.75f, 2.8f)
+        TableColumnMetrics(
+            colIndex = colIdx,
+            header = header,
+            maxContentLength = effectiveLen,
+            isMath = isMath,
+            minWidthDp = minWidth,
+            contentWeight = weight
+        )
     }
-    return hasWideFormula && availableWidthDp < 440f
+}
+
+internal fun computeDynamicTableWidth(metrics: List<TableColumnMetrics>): Float {
+    if (metrics.isEmpty()) return 0f
+    val colsWidth = metrics.sumOf { it.minWidthDp.toDouble() }.toFloat()
+    val spacingWidth = (metrics.size - 1) * 12f
+    val paddingWidth = 28f // 14dp start + 14dp end
+    return colsWidth + spacingWidth + paddingWidth
 }
 
 internal fun computeTableColumnWeights(
     headers: List<String>,
     rows: List<List<String>>
 ): List<Float> {
-    val colCount = headers.size.coerceAtLeast(1)
-    return (0 until colCount).map { colIdx ->
-        val headerLen = headers.getOrNull(colIdx)?.length ?: 6
-        val maxCellLen = rows.maxOfOrNull { row ->
-            val cell = row.getOrNull(colIdx).orEmpty()
-            (extractFormulaLatex(cell) ?: cell).length.coerceAtMost(42)
-        } ?: 6
-        val effective = maxOf(headerLen, maxCellLen).coerceIn(6, 42)
-        (effective / 14f).coerceIn(0.75f, 2.2f)
+    return computeDynamicColumnMetrics(headers, rows).map { it.contentWeight }
+}
+
+internal fun shouldStackTableRows(
+    headers: List<String>,
+    rows: List<List<String>>,
+    availableWidthDp: Float
+): Boolean {
+    if (headers.isEmpty() || rows.isEmpty() || headers.size <= 1) return false
+    val metrics = computeDynamicColumnMetrics(headers, rows)
+    val totalRequiredWidth = computeDynamicTableWidth(metrics)
+    if (totalRequiredWidth <= availableWidthDp) return false
+
+    // Only stack into cards if the table exceeds available width AND contains long prose / narrative
+    // text or wide multi-term mathematical derivations where vertical cards are more readable than a wide grid.
+    // Concise tables (such as electrical quantities, SI units, symbols, or periodic properties)
+    // always preserve their authentic 2D table grid structure with horizontal scrolling.
+    val hasLongDescriptiveContent = rows.any { row ->
+        row.any { cell ->
+            val clean = cell.removePrefix("$").removeSuffix("$").trim()
+            clean.length >= 26 || (clean.length >= 20 && clean.contains(' '))
+        }
     }
+    return hasLongDescriptiveContent
 }
 
 /**
@@ -272,7 +319,7 @@ fun parseAcademicMarkdownBlocks(raw: String): List<AcademicMarkdownBlock> {
         // Markdown table: header line containing '|' followed by separator row (e.g., | --- | --- |)
         if (trimmed.contains('|') &&
             i + 1 < lines.size &&
-            TABLE_SEPARATOR_REGEX.matches(lines[i + 1])
+            MathDelimiterSanitizer.isMarkdownTableSeparator(lines[i + 1])
         ) {
             flushParagraph()
             val headers = splitMarkdownTableRow(trimmed)
@@ -421,7 +468,7 @@ fun hasMarkdownBlockSyntax(raw: String): Boolean {
             trimmed.contains("$$") ||
             DIVIDER_REGEX.matches(line) ||
             NUMBERED_REGEX.matches(line) ||
-            (trimmed.contains('|') && idx + 1 < lines.size && TABLE_SEPARATOR_REGEX.matches(lines[idx + 1]))
+            (trimmed.contains('|') && idx + 1 < lines.size && MathDelimiterSanitizer.isMarkdownTableSeparator(lines[idx + 1]))
     }
 }
 
@@ -629,10 +676,15 @@ private fun AcademicMarkdownTableView(
     val mathColumns = remember(table.headers, table.rows) {
         (0 until colCount).filter { isMathColumn(table.rows, it) }.toSet()
     }
-    val colWeights = remember(table.headers, table.rows) {
-        computeTableColumnWeights(table.headers, table.rows)
+    val metrics = remember(table.headers, table.rows) {
+        computeDynamicColumnMetrics(table.headers, table.rows)
     }
-    val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val colWeights = remember(metrics) {
+        metrics.map { it.contentWeight }
+    }
+    val totalRequiredWidth = remember(metrics) {
+        computeDynamicTableWidth(metrics)
+    }
     val bodyFontSize = ((style.fontSize.value.takeIf { it > 0 } ?: 15f) - 0.5f).sp
     val bodyLineHeight = ((style.lineHeight.value.takeIf { it > 0 } ?: 22f) - 1f).sp
 
@@ -644,141 +696,42 @@ private fun AcademicMarkdownTableView(
         val stackRows = shouldStackTableRows(table.headers, table.rows, maxWidth.value)
 
         if (stackRows) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                HorizontalDivider(thickness = 1.25.dp, color = headerBorder)
-                table.rows.forEachIndexed { rowIdx, row ->
-                    val primaryCell = row.getOrNull(0).orEmpty()
-                    val formulaIndices = (1 until colCount).filter { idx ->
-                        idx in mathColumns && extractFormulaLatex(row.getOrNull(idx).orEmpty()) != null
-                    }
-                    val detailIndices = (1 until colCount).filter { it !in formulaIndices && !row.getOrNull(it).isNullOrBlank() }
-
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                table.rows.forEach { row ->
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isDark) 0.35f else 0.45f)
+                        ),
+                        border = BorderStroke(1.dp, headerBorder.copy(alpha = 0.45f))
                     ) {
-                        val primaryFormula = if (0 in mathColumns) extractFormulaLatex(primaryCell) else null
-                        if (primaryFormula != null) {
-                            KatexEquationView(
-                                latex = primaryFormula,
-                                style = style,
-                                color = textColor,
-                                compact = true,
-                                alignStart = true
-                            )
-                        } else if (primaryCell.isNotBlank()) {
-                            MathFormattedText(
-                                text = primaryCell,
-                                style = style.copy(
-                                    fontSize = bodyFontSize,
-                                    fontWeight = FontWeight.SemiBold,
-                                    lineHeight = bodyLineHeight
-                                ),
-                                color = textColor
-                            )
-                        }
-
-                        formulaIndices.forEach { idx ->
-                            val latex = extractFormulaLatex(row[idx]) ?: return@forEach
-                            KatexEquationView(
-                                latex = latex,
-                                style = style,
-                                color = textColor,
-                                compact = true,
-                                alignStart = true,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 2.dp)
-                            )
-                        }
-
-                        detailIndices.forEach { idx ->
-                            val cellText = row[idx].trim()
-                            val label = table.headers.getOrNull(idx)?.trim().orEmpty()
-                            val showLabelPrefix = detailIndices.size >= 2 && label.isNotBlank()
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.Top
-                            ) {
-                                if (showLabelPrefix) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            val primaryCell = row.getOrNull(0).orEmpty()
+                            val primaryHeader = table.headers.getOrNull(0)?.trim().orEmpty()
+                            if (primaryCell.isNotBlank()) {
+                                if (primaryHeader.isNotBlank() && primaryHeader.length <= 22) {
                                     Text(
-                                        text = "$label:",
-                                        style = style.copy(
-                                            fontSize = (bodyFontSize.value - 1f).sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            lineHeight = (bodyLineHeight.value - 1f).sp
+                                        text = primaryHeader.uppercase(),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            letterSpacing = 0.8.sp
                                         ),
-                                        color = mutedColor
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                MathFormattedText(
-                                    text = cellText,
-                                    style = style.copy(
-                                        fontSize = (bodyFontSize.value - 1f).sp,
-                                        lineHeight = (bodyLineHeight.value - 1f).sp
-                                    ),
-                                    color = mutedColor,
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                        }
-                    }
-
-                    if (rowIdx < table.rows.lastIndex) {
-                        HorizontalDivider(color = rowDivider)
-                    }
-                }
-                HorizontalDivider(color = headerBorder.copy(alpha = 0.55f))
-            }
-        } else {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                // Header row with exact shared column weights
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    table.headers.forEachIndexed { colIdx, header ->
-                        MathFormattedText(
-                            text = header,
-                            style = style.copy(
-                                fontSize = ((style.fontSize.value.takeIf { it > 0 } ?: 15f) - 1f).sp,
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = textColor,
-                            modifier = Modifier.weight(colWeights[colIdx])
-                        )
-                    }
-                }
-                HorizontalDivider(thickness = 1.25.dp, color = headerBorder)
-
-                // Data rows sharing the exact same column weights as the header
-                table.rows.forEachIndexed { rowIdx, row ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        for (colIdx in 0 until colCount) {
-                            val cell = row.getOrNull(colIdx).orEmpty()
-                            val cellFormula = remember(cell, mathColumns) {
-                                if (colIdx in mathColumns) extractFormulaLatex(cell)
-                                else extractStructuralMathForCell(cell)
-                            }
-                            Box(
-                                modifier = Modifier.weight(colWeights[colIdx]),
-                                contentAlignment = Alignment.CenterStart
-                            ) {
-                                if (cellFormula != null) {
+                                val primaryFormula = if (0 in mathColumns) extractFormulaLatex(primaryCell) else null
+                                if (primaryFormula != null) {
                                     KatexEquationView(
-                                        latex = cellFormula,
+                                        latex = primaryFormula,
                                         style = style,
                                         color = textColor,
                                         compact = true,
@@ -786,22 +739,170 @@ private fun AcademicMarkdownTableView(
                                     )
                                 } else {
                                     MathFormattedText(
-                                        text = cell,
+                                        text = primaryCell,
                                         style = style.copy(
-                                            fontSize = bodyFontSize,
+                                            fontSize = ((style.fontSize.value.takeIf { it > 0 } ?: 15f) + 1f).sp,
+                                            fontWeight = FontWeight.Bold,
                                             lineHeight = bodyLineHeight
                                         ),
-                                        color = if (colIdx == 0) textColor else textColor.copy(alpha = 0.92f)
+                                        color = textColor
                                     )
+                                }
+                            }
+
+                            for (colIdx in 1 until colCount) {
+                                val cell = row.getOrNull(colIdx).orEmpty().trim()
+                                if (cell.isBlank()) continue
+                                val header = table.headers.getOrNull(colIdx)?.trim().orEmpty()
+                                val cellFormula = if (colIdx in mathColumns) extractFormulaLatex(cell) else extractStructuralMathForCell(cell)
+
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 4.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    if (header.isNotBlank()) {
+                                        Text(
+                                            text = header.uppercase(),
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontWeight = FontWeight.Bold,
+                                                letterSpacing = 0.6.sp
+                                            ),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (cellFormula != null) {
+                                        KatexEquationView(
+                                            latex = cellFormula,
+                                            style = style,
+                                            color = textColor,
+                                            compact = true,
+                                            alignStart = true
+                                        )
+                                    } else {
+                                        MathFormattedText(
+                                            text = cell,
+                                            style = style.copy(
+                                                fontSize = bodyFontSize,
+                                                lineHeight = bodyLineHeight
+                                            ),
+                                            color = textColor
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
-                    if (rowIdx < table.rows.lastIndex) {
-                        HorizontalDivider(color = rowDivider)
+                }
+            }
+        } else {
+            val needsHorizontalScroll = totalRequiredWidth > maxWidth.value
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, headerBorder.copy(alpha = 0.5f)),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                val scrollModifier = if (needsHorizontalScroll) {
+                    Modifier.horizontalScroll(rememberScrollState())
+                } else {
+                    Modifier.fillMaxWidth()
+                }
+                Column(
+                    modifier = scrollModifier.then(
+                        if (needsHorizontalScroll) Modifier.widthIn(min = totalRequiredWidth.dp) else Modifier
+                    )
+                ) {
+                    // Header row with distinct styling
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isDark) 0.55f else 0.75f))
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        table.headers.forEachIndexed { colIdx, header ->
+                            val colModifier = if (needsHorizontalScroll) {
+                                Modifier.width(metrics[colIdx].minWidthDp.dp)
+                            } else {
+                                Modifier.weight(colWeights[colIdx])
+                            }
+                            Box(
+                                modifier = colModifier,
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                MathFormattedText(
+                                    text = header,
+                                    style = style.copy(
+                                        fontSize = ((style.fontSize.value.takeIf { it > 0 } ?: 15f) - 1f).sp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 0.3.sp
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                    HorizontalDivider(thickness = 1.dp, color = headerBorder)
+
+                    // Data rows with optional alternating row background
+                    table.rows.forEachIndexed { rowIdx, row ->
+                        val rowBg = if (rowIdx % 2 == 1) {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isDark) 0.18f else 0.28f)
+                        } else {
+                            Color.Transparent
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(rowBg)
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            for (colIdx in 0 until colCount) {
+                                val cell = row.getOrNull(colIdx).orEmpty()
+                                val cellFormula = remember(cell, mathColumns) {
+                                    if (colIdx in mathColumns) extractFormulaLatex(cell)
+                                    else extractStructuralMathForCell(cell)
+                                }
+                                val colModifier = if (needsHorizontalScroll) {
+                                    Modifier.width(metrics[colIdx].minWidthDp.dp)
+                                } else {
+                                    Modifier.weight(colWeights[colIdx])
+                                }
+                                Box(
+                                    modifier = colModifier,
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    if (cellFormula != null) {
+                                        KatexEquationView(
+                                            latex = cellFormula,
+                                            style = style,
+                                            color = textColor,
+                                            compact = true,
+                                            alignStart = true
+                                        )
+                                    } else {
+                                        MathFormattedText(
+                                            text = cell,
+                                            style = style.copy(
+                                                fontSize = bodyFontSize,
+                                                lineHeight = bodyLineHeight
+                                            ),
+                                            color = if (colIdx == 0) textColor else textColor.copy(alpha = 0.92f)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (rowIdx < table.rows.lastIndex) {
+                            HorizontalDivider(thickness = 0.5.dp, color = rowDivider)
+                        }
                     }
                 }
-                HorizontalDivider(color = headerBorder.copy(alpha = 0.55f))
             }
         }
     }

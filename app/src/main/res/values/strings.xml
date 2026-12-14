@@ -19,4 +19,11 @@
     <string name="auth_tagline">Guided reasoning across university STEM and humanities — built for understanding, never shortcuts.</string>
     <string name="auth_cta_google">Continue with Google</string>
     <string name="auth_cta_loading">Signing in…</string>
+    <string name="tutor_mic_rationale">Microphone access lets you dictate answers directly into the tutoring input. You can continue typing anytime.</string>
+    <string name="tutor_mic_start">Dictate answer</string>
+    <string name="tutor_mic_stop">Stop dictation</string>
+    <string name="tutor_mic_cancel">Cancel dictation</string>
+    <string name="tutor_mic_unavailable">No speech recognition service was found on this device. Please type your answer instead.</string>
+    <string name="tutor_auto_speak_on">Spoken replies enabled</string>
+    <string name="tutor_auto_speak_off">Spoken replies muted</string>
 </resources>

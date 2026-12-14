@@ -454,12 +454,14 @@ object MathSpeechNormalizer {
         for (line in lines) {
             val trimmed = line.trim()
             val isTableRow = trimmed.startsWith("|") && trimmed.endsWith("|") && trimmed.length > 2
-            val isSeparatorRow = isTableRow && trimmed.replace(Regex("""[|\s\-:]"""), "").isEmpty()
+            val isSeparatorRow = isTableRow && (
+                com.example.domain.math.MathDelimiterSanitizer.isMarkdownTableSeparator(trimmed) ||
+                    trimmed.replace(Regex("""[|\s\-:]"""), "").isEmpty()
+                )
 
             if (isTableRow) {
-                val cells = trimmed
-                    .removePrefix("|")
-                    .removeSuffix("|")
+                val cells = com.example.domain.math.MathDelimiterSanitizer
+                    .stripOuterTablePipes(trimmed)
                     .split("|")
                     .map { it.trim() }
 
