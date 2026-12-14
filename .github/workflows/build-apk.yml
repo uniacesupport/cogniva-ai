@@ -83,6 +83,10 @@ jobs:
             echo "is_release=true" >> "$GITHUB_OUTPUT"
             if [ -n "$RELEASE_KEYSTORE_BASE64" ]; then
               printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > my-upload-key.jks
+              if ! keytool -list -keystore my-upload-key.jks -storepass "$RELEASE_STORE_PASSWORD" -alias upload > /dev/null 2>&1; then
+                echo "::error::RELEASE_KEYSTORE_BASE64 could not be verified with RELEASE_STORE_PASSWORD or is missing alias 'upload'."
+                exit 1
+              fi
               echo "STORE_PASSWORD=$RELEASE_STORE_PASSWORD" >> "$GITHUB_ENV"
               echo "KEY_PASSWORD=$RELEASE_KEY_PASSWORD" >> "$GITHUB_ENV"
             else
@@ -104,7 +108,7 @@ jobs:
 
       - name: Set up Node.js (for Firestore rules tests)
         if: hashFiles('package.json') != '' && hashFiles('firestore.test.js') != ''
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: "22"
           cache: "npm"
@@ -137,6 +141,47 @@ jobs:
       - name: Build Debug APK
         if: steps.build_mode.outputs.is_release != 'true'
         run: ./gradlew :app:assembleDebug --no-daemon
+
+      - name: Verify APK signature, alignment, and checksum
+        env:
+          IS_RELEASE: ${{ steps.build_mode.outputs.is_release }}
+        run: |
+          if [ "$IS_RELEASE" = "true" ]; then
+            APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          else
+            APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          fi
+          if [ ! -s "$APK_PATH" ]; then
+            echo "::error::Built APK is missing or empty at $APK_PATH"
+            exit 1
+          fi
+
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          if [ -z "$SDK_ROOT" ] || [ ! -d "$SDK_ROOT/build-tools" ]; then
+            echo "::error::Android build-tools directory not found under ANDROID_SDK_ROOT/ANDROID_HOME."
+            exit 1
+          fi
+          BUILD_TOOLS_DIR=$(find "$SDK_ROOT/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
+          if [ -z "$BUILD_TOOLS_DIR" ]; then
+            echo "::error::No installed Android build-tools versions found in $SDK_ROOT/build-tools."
+            exit 1
+          fi
+
+          echo "=== Verifying $APK_PATH using $BUILD_TOOLS_DIR ==="
+          stat -c "Size: %s bytes" "$APK_PATH"
+          sha256sum "$APK_PATH"
+
+          echo "=== Manifest summary (aapt2) ==="
+          "$BUILD_TOOLS_DIR/aapt2" dump badging "$APK_PATH" | grep -E '^(package:|minSdkVersion:|targetSdkVersion:|sdkVersion:|application-label:)'
+
+          echo "=== Alignment check (zipalign 4-byte) ==="
+          "$BUILD_TOOLS_DIR/zipalign" -c 4 "$APK_PATH"
+
+          echo "=== Alignment check (zipalign 16 KB page) ==="
+          "$BUILD_TOOLS_DIR/zipalign" -c -P 16 4 "$APK_PATH"
+
+          echo "=== Signature verification (apksigner) ==="
+          "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$APK_PATH"
 
       - name: Upload Release APK artifact
         if: steps.build_mode.outputs.is_release == 'true'
