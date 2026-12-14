@@ -473,7 +473,7 @@ private fun AdminCoursesTab(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item {
+        item(key = "admin_courses_header") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -498,11 +498,17 @@ private fun AdminCoursesTab(
         }
 
         if (faculties.none { !it.isArchived }) {
-            item {
+            item(key = "admin_no_categories_banner") {
                 Surface(
                     color = StatusPartialContainer,
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .animateItem(
+                            fadeInSpec = AcademicMotion.DirectoryFadeInSpec,
+                            placementSpec = AcademicMotion.DirectoryPlacementSpec,
+                            fadeOutSpec = AcademicMotion.DirectoryFadeOutSpec
+                        )
                 ) {
                     Text(
                         text = "Add at least one category in the Categories tab before creating a course.",
@@ -514,7 +520,7 @@ private fun AdminCoursesTab(
             }
         }
 
-        item {
+        item(key = "admin_courses_search") {
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
@@ -525,7 +531,7 @@ private fun AdminCoursesTab(
             )
         }
 
-        item {
+        item(key = "admin_courses_status_chips") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -544,16 +550,26 @@ private fun AdminCoursesTab(
         }
 
         if (filtered.isEmpty()) {
-            item {
+            item(key = "admin_courses_empty") {
                 Text(
                     text = "No courses match the current filter.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(vertical = 20.dp)
+                    modifier = Modifier
+                        .padding(vertical = 20.dp)
+                        .animateItem(
+                            fadeInSpec = AcademicMotion.DirectoryFadeInSpec,
+                            placementSpec = AcademicMotion.DirectoryPlacementSpec,
+                            fadeOutSpec = AcademicMotion.DirectoryFadeOutSpec
+                        )
                 )
             }
         } else {
-            items(filtered, key = { it.id }) { course ->
+            items(
+                items = filtered,
+                key = { it.id },
+                contentType = { "admin_catalog_course_card" }
+            ) { course ->
                 Card(
                     shape = RoundedCornerShape(14.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -561,7 +577,11 @@ private fun AdminCoursesTab(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .animateItem()
+                        .animateItem(
+                            fadeInSpec = AcademicMotion.DirectoryFadeInSpec,
+                            placementSpec = AcademicMotion.DirectoryPlacementSpec,
+                            fadeOutSpec = AcademicMotion.DirectoryFadeOutSpec
+                        )
                         .animateContentSize(animationSpec = tween(AcademicMotion.FAST_DURATION_MS))
                 ) {
                     Column(

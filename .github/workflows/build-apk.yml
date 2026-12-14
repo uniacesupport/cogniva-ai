@@ -102,11 +102,33 @@ jobs:
       - name: Run Unit Tests
         run: ./gradlew :app:testDebugUnitTest --no-daemon
 
-      - name: Run Firestore Rules Tests (when package.json is present)
+      - name: Set up Node.js (for Firestore rules tests)
+        if: hashFiles('package.json') != '' && hashFiles('firestore.test.js') != ''
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: package-lock.json
+
+      - name: Run Firestore Rules Tests
         if: hashFiles('package.json') != '' && hashFiles('firestore.test.js') != ''
         run: |
-          npm ci --no-audit --no-fund
-          node --test firestore.test.js
+          if [ ! -f firebase.json ] || [ ! -f firestore.rules ]; then
+            echo "::error::Missing firebase.json or firestore.rules required for Firestore security rules tests."
+            exit 1
+          fi
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+          EMULATOR_HOST=$(node -e 'const cfg = require("./firebase.json"); const fsCfg = cfg.emulators && cfg.emulators.firestore; if (!fsCfg || !fsCfg.host || !fsCfg.port) { console.error("Missing emulators.firestore host/port in firebase.json"); process.exit(1); } console.log(`${fsCfg.host}:${fsCfg.port}`);')
+          echo "Running Firestore rules tests against emulator at ${EMULATOR_HOST}"
+          if curl -sf -o /dev/null "http://${EMULATOR_HOST}"; then
+            FIRESTORE_EMULATOR_HOST="${EMULATOR_HOST}" node --test firestore.test.js
+          else
+            npx firebase emulators:exec --only firestore --project demo-no-project "FIRESTORE_EMULATOR_HOST=${EMULATOR_HOST} node --test firestore.test.js"
+          fi
 
       - name: Build Release APK
         if: steps.build_mode.outputs.is_release == 'true'

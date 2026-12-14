@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
@@ -66,6 +67,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -145,6 +147,10 @@ fun StemCourseDirectoryOverlay(
             .filter { !it.catalogCourseId.isNullOrBlank() }
             .associateBy { it.catalogCourseId!! }
     }
+    // Reset per filter/search so newly entering cards animate in, while scrolling back stays instant
+    val revealedCardIds = remember(debouncedQuery, selectedFacultyId) {
+        mutableStateMapOf<String, Boolean>()
+    }
 
     Surface(
         color = MaterialTheme.colorScheme.background,
@@ -208,7 +214,7 @@ fun StemCourseDirectoryOverlay(
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 // Search Bar
-                item {
+                item(key = "search_bar") {
                     OutlinedTextField(
                         value = searchInput,
                         onValueChange = { searchInput = it },
@@ -233,7 +239,7 @@ fun StemCourseDirectoryOverlay(
 
                 // Dynamic Category Filter Chips
                 if (activeFaculties.isNotEmpty()) {
-                    item {
+                    item(key = "faculty_chips") {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -265,7 +271,7 @@ fun StemCourseDirectoryOverlay(
                 }
 
                 // Transparent Firestore Error Banner
-                item {
+                item(key = "error_banner") {
                     AnimatedVisibility(
                         visible = !catalogError.isNullOrBlank(),
                         enter = fadeIn(tween(AcademicMotion.ENTER_DURATION_MS)) + expandVertically(),
@@ -299,11 +305,16 @@ fun StemCourseDirectoryOverlay(
 
                 // Loading Indicator
                 if (isLoading && courses.isEmpty() && faculties.isEmpty()) {
-                    item {
+                    item(key = "loading_state") {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 48.dp),
+                                .padding(vertical = 48.dp)
+                                .animateItem(
+                                    fadeInSpec = AcademicMotion.DirectoryFadeInSpec,
+                                    placementSpec = AcademicMotion.DirectoryPlacementSpec,
+                                    fadeOutSpec = AcademicMotion.DirectoryFadeOutSpec
+                                ),
                             contentAlignment = Alignment.Center
                         ) {
                             Column(
@@ -321,12 +332,18 @@ fun StemCourseDirectoryOverlay(
                     }
                 } else if (!isLoading && activeFaculties.isEmpty() && allPublishedCourses.isEmpty() && catalogError == null) {
                     // Honest empty catalog state (zero hardcoded/mock seed data)
-                    item {
+                    item(key = "empty_catalog_state") {
                         Card(
                             shape = RoundedCornerShape(18.dp),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .animateItem(
+                                    fadeInSpec = AcademicMotion.DirectoryFadeInSpec,
+                                    placementSpec = AcademicMotion.DirectoryPlacementSpec,
+                                    fadeOutSpec = AcademicMotion.DirectoryFadeOutSpec
+                                )
                         ) {
                             Column(
                                 modifier = Modifier
@@ -365,23 +382,40 @@ fun StemCourseDirectoryOverlay(
                     }
                 } else {
                     // Courses Section Header
-                    item {
+                    item(key = "section_header") {
                         val sectionTitle = selectedFacultyId?.let { facId ->
                             "${facultyNamesById[facId] ?: "Category"} Courses (${filteredCourses.size})"
                         } ?: "Published Courses (${filteredCourses.size})"
-                        Text(
-                            text = sectionTitle,
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
+                        AnimatedContent(
+                            targetState = sectionTitle,
+                            transitionSpec = { AcademicMotion.directorySectionTitleTransform() },
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = AcademicMotion.DirectoryFadeInSpec,
+                                placementSpec = AcademicMotion.DirectoryPlacementSpec,
+                                fadeOutSpec = AcademicMotion.DirectoryFadeOutSpec
+                            ),
+                            label = "directory_section_title"
+                        ) { title ->
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                        }
                     }
 
                     if (filteredCourses.isEmpty()) {
-                        item {
+                        item(key = "no_matches_state") {
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .animateItem(
+                                        fadeInSpec = AcademicMotion.DirectoryFadeInSpec,
+                                        placementSpec = AcademicMotion.DirectoryPlacementSpec,
+                                        fadeOutSpec = AcademicMotion.DirectoryFadeOutSpec
+                                    )
                             ) {
                                 Column(
                                     modifier = Modifier.padding(18.dp),
@@ -404,15 +438,26 @@ fun StemCourseDirectoryOverlay(
                             }
                         }
                     } else {
-                        itemsIndexed(filteredCourses, key = { _, item -> item.id }) { index, course ->
+                        itemsIndexed(
+                            items = filteredCourses,
+                            key = { _, item -> item.id },
+                            contentType = { _, _ -> "directory_course_card" }
+                        ) { index, course ->
                             val enrolledCourse = enrolledByCatalogId[course.id]
                             val hasUpdate = CatalogSearchEngine.hasNewerPublishedVersion(
                                 catalogCourse = course,
                                 enrolledVersionId = enrolledCourse?.enrolledCurriculumVersionId
                             )
+                            val alreadyRevealed = revealedCardIds[course.id] == true
                             StaggeredCardEntrance(
                                 index = index,
-                                modifier = Modifier.animateItem()
+                                alreadyRevealed = alreadyRevealed,
+                                onRevealed = { revealedCardIds[course.id] = true },
+                                modifier = Modifier.animateItem(
+                                    fadeInSpec = null,
+                                    placementSpec = AcademicMotion.DirectoryPlacementSpec,
+                                    fadeOutSpec = AcademicMotion.DirectoryFadeOutSpec
+                                )
                             ) {
                                 DirectoryCourseCard(
                                     course = course,
@@ -582,59 +627,73 @@ fun StemCourseDirectoryOverlay(
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                 )
 
-                when {
-                    isLoadingPreview -> {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                val previewStateKey = when {
+                    isLoadingPreview -> "loading"
+                    !modulePreviewError.isNullOrBlank() -> "error"
+                    previewVersion != null && previewVersion!!.modules.isNotEmpty() -> "modules_${previewVersion!!.id}"
+                    else -> "empty"
+                }
+                AnimatedContent(
+                    targetState = previewStateKey,
+                    transitionSpec = { AcademicMotion.directoryPreviewContentTransform() },
+                    label = "directory_preview_modules"
+                ) { stateKey ->
+                    when {
+                        stateKey == "loading" -> {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                Text(
+                                    text = "Loading published modules…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        stateKey == "error" -> {
                             Text(
-                                text = "Loading published modules…",
+                                text = modulePreviewError.orEmpty(),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.error
                             )
                         }
-                    }
-                    !modulePreviewError.isNullOrBlank() -> {
-                        Text(
-                            text = modulePreviewError!!,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    }
-                    previewVersion != null && previewVersion!!.modules.isNotEmpty() -> {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            previewVersion!!.modules.forEach { unit ->
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(10.dp),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                                    ) {
-                                        Text(
-                                            text = "Unit ${unit.unitNumber}: ${unit.title}",
-                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
-                                        )
-                                        Text(
-                                            text = "${unit.skills.size} ${if (unit.skills.size == 1) "skill" else "skills"}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                        stateKey.startsWith("modules_") && previewVersion != null -> {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                previewVersion!!.modules.forEachIndexed { idx, unit ->
+                                    StaggeredCardEntrance(index = idx) {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(10.dp),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Unit ${unit.unitNumber}: ${unit.title}",
+                                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                                                )
+                                                Text(
+                                                    text = "${unit.skills.size} ${if (unit.skills.size == 1) "skill" else "skills"}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
-                    else -> {
-                        Text(
-                            text = "No curriculum modules are attached to this version yet.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        else -> {
+                            Text(
+                                text = "No curriculum modules are attached to this version yet.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
 
@@ -824,52 +883,63 @@ private fun DirectoryCourseCard(
                     )
                 }
 
-                when {
-                    hasUpdateAvailable -> {
-                        Surface(
-                            color = StatusPartialContainer,
-                            shape = RoundedCornerShape(6.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                val badgeState = when {
+                    hasUpdateAvailable -> "update"
+                    isEnrolled -> "enrolled"
+                    else -> "none"
+                }
+                AnimatedContent(
+                    targetState = badgeState,
+                    transitionSpec = { AcademicMotion.directoryStatusTransform() },
+                    label = "directory_card_badge"
+                ) { state ->
+                    when (state) {
+                        "update" -> {
+                            Surface(
+                                color = StatusPartialContainer,
+                                shape = RoundedCornerShape(6.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Update,
-                                    contentDescription = null,
-                                    tint = StatusPartialAmber,
-                                    modifier = Modifier.size(12.dp)
-                                )
-                                Text(
-                                    text = "Update Available",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = StatusPartialAmber
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Update,
+                                        contentDescription = null,
+                                        tint = StatusPartialAmber,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Text(
+                                        text = "Update Available",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = StatusPartialAmber
+                                    )
+                                }
                             }
                         }
-                    }
-                    isEnrolled -> {
-                        Surface(
-                            color = StatusVerifiedContainer,
-                            shape = RoundedCornerShape(6.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        "enrolled" -> {
+                            Surface(
+                                color = StatusVerifiedContainer,
+                                shape = RoundedCornerShape(6.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.CheckCircle,
-                                    contentDescription = null,
-                                    tint = StatusVerifiedGreen,
-                                    modifier = Modifier.size(12.dp)
-                                )
-                                Text(
-                                    text = "Enrolled",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = StatusVerifiedGreen
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.CheckCircle,
+                                        contentDescription = null,
+                                        tint = StatusVerifiedGreen,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Text(
+                                        text = "Enrolled",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = StatusVerifiedGreen
+                                    )
+                                }
                             }
                         }
                     }

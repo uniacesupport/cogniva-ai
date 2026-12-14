@@ -12,11 +12,14 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -30,6 +33,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 
@@ -52,6 +56,22 @@ object AcademicMotion {
     val ScaleSpring = spring<Float>(
         dampingRatio = 0.86f,
         stiffness = Spring.StiffnessMediumLow
+    )
+
+    val DirectoryFadeInSpec = tween<Float>(
+        durationMillis = ENTER_DURATION_MS,
+        easing = FastOutSlowInEasing
+    )
+
+    val DirectoryFadeOutSpec = tween<Float>(
+        durationMillis = EXIT_DURATION_MS,
+        easing = FastOutSlowInEasing
+    )
+
+    val DirectoryPlacementSpec = spring<IntOffset>(
+        dampingRatio = 0.86f,
+        stiffness = Spring.StiffnessMediumLow,
+        visibilityThreshold = IntOffset.VisibilityThreshold
     )
 
     fun tabEnterTransition(): EnterTransition =
@@ -146,6 +166,41 @@ object AcademicMotion {
             fadeOut(tween(durationMillis = 160, easing = FastOutSlowInEasing))
         )
 
+    fun directoryStatusTransform(): ContentTransform =
+        (fadeIn(tween(durationMillis = 180, easing = FastOutSlowInEasing)) +
+            scaleIn(
+                animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                initialScale = 0.92f
+            )).togetherWith(
+            fadeOut(tween(durationMillis = 120, easing = FastOutSlowInEasing)) +
+                scaleOut(
+                    animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing),
+                    targetScale = 0.92f
+                )
+        )
+
+    fun directorySectionTitleTransform(): ContentTransform =
+        (fadeIn(tween(durationMillis = 180, easing = FastOutSlowInEasing)) +
+            slideInVertically(
+                animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+                initialOffsetY = { height -> (height * 0.25f).toInt().coerceAtMost(14) }
+            )).togetherWith(
+            fadeOut(tween(durationMillis = 120, easing = FastOutSlowInEasing)) +
+                slideOutVertically(
+                    animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing),
+                    targetOffsetY = { height -> -(height * 0.2f).toInt().coerceAtLeast(-12) }
+                )
+        )
+
+    fun directoryPreviewContentTransform(): ContentTransform =
+        (fadeIn(tween(durationMillis = ENTER_DURATION_MS, easing = FastOutSlowInEasing)) +
+            slideInVertically(
+                animationSpec = tween(durationMillis = ENTER_DURATION_MS, easing = FastOutSlowInEasing),
+                initialOffsetY = { height -> (height * 0.04f).toInt().coerceAtMost(24) }
+            )).togetherWith(
+            fadeOut(tween(durationMillis = EXIT_DURATION_MS, easing = FastOutSlowInEasing))
+        )
+
     fun directionalTabEnterTransition(forward: Boolean): EnterTransition {
         val dir = if (forward) 1 else -1
         return fadeIn(tween(durationMillis = ENTER_DURATION_MS, easing = FastOutSlowInEasing)) +
@@ -238,23 +293,29 @@ fun Modifier.subtlePressScale(scale: Float): Modifier = graphicsLayer {
 }
 
 /**
- * Performs a subtle staggered fade-and-rise reveal on initial appearance.
+ * Performs a subtle staggered fade, rise, and micro-scale reveal on initial appearance.
  * Capped at a short total delay so scrolling and discovery remain responsive.
+ * Passing [alreadyRevealed] = true skips the initial delay when scrolling back to seen items.
  */
 @Composable
 fun StaggeredCardEntrance(
     index: Int,
     modifier: Modifier = Modifier,
+    alreadyRevealed: Boolean = false,
+    onRevealed: () -> Unit = {},
     content: @Composable () -> Unit
 ) {
-    var visible by remember { mutableStateOf(false) }
+    var visible by remember { mutableStateOf(alreadyRevealed) }
     val clampedIndex = index.coerceIn(0, AcademicMotion.MAX_STAGGER_INDEX)
 
-    LaunchedEffect(Unit) {
-        if (clampedIndex > 0) {
-            delay(clampedIndex * AcademicMotion.STAGGER_STEP_MS)
+    LaunchedEffect(alreadyRevealed) {
+        if (!visible) {
+            if (!alreadyRevealed && clampedIndex > 0) {
+                delay(clampedIndex * AcademicMotion.STAGGER_STEP_MS)
+            }
+            visible = true
+            onRevealed()
         }
-        visible = true
     }
 
     AnimatedVisibility(
@@ -270,9 +331,19 @@ fun StaggeredCardEntrance(
                 durationMillis = AcademicMotion.ENTER_DURATION_MS,
                 easing = FastOutSlowInEasing
             ),
-            initialOffsetY = { 24 }
+            initialOffsetY = { 20 }
+        ) + scaleIn(
+            animationSpec = tween(
+                durationMillis = AcademicMotion.ENTER_DURATION_MS,
+                easing = FastOutSlowInEasing
+            ),
+            initialScale = 0.97f
         ),
-        exit = fadeOut(tween(durationMillis = AcademicMotion.FAST_DURATION_MS))
+        exit = fadeOut(tween(durationMillis = AcademicMotion.EXIT_DURATION_MS)) +
+            scaleOut(
+                animationSpec = tween(durationMillis = AcademicMotion.EXIT_DURATION_MS),
+                targetScale = 0.97f
+            )
     ) {
         content()
     }

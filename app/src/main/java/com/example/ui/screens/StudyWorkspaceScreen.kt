@@ -31,7 +31,9 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -101,10 +103,12 @@ import com.example.domain.model.Discipline
 import com.example.domain.model.OnboardingResolver
 import com.example.domain.model.SessionState
 import com.example.domain.model.VerificationStatus
+import com.example.ui.components.AcademicMotion
 import com.example.ui.components.AiCapabilityBanner
 import com.example.ui.components.MathFormattedText
 import com.example.ui.components.MathSymbolBar
 import com.example.ui.components.ProfileAvatarButton
+import com.example.ui.components.StaggeredCardEntrance
 import com.example.ui.components.VerificationBadge
 import com.example.ui.components.rememberInteractiveCardMotion
 import com.example.ui.components.subtlePressScale
@@ -817,28 +821,39 @@ fun StudyWorkspaceScreen(
                             }
                         }
 
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 16.dp),
+                        LazyRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(horizontal = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            suggestedResult.courses.forEach { course ->
+                            itemsIndexed(
+                                items = suggestedResult.courses,
+                                key = { _, course -> course.id },
+                                contentType = { _, _ -> "suggested_course_card" }
+                            ) { index, course ->
                                 val enrolled = enrolledByCatalogId[course.id]
                                 val categoryName = facultyNamesById[course.facultyId].orEmpty()
-                                SuggestedCourseCard(
-                                    course = course,
-                                    categoryName = categoryName,
-                                    isEnrolled = enrolled != null,
-                                    onClick = {
-                                        if (enrolled != null) {
-                                            onOpenEnrolledCourse(enrolled)
-                                        } else {
-                                            onOpenDirectoryWithFaculty(course.facultyId)
+                                StaggeredCardEntrance(
+                                    index = index,
+                                    modifier = Modifier.animateItem(
+                                        fadeInSpec = null,
+                                        placementSpec = AcademicMotion.DirectoryPlacementSpec,
+                                        fadeOutSpec = AcademicMotion.DirectoryFadeOutSpec
+                                    )
+                                ) {
+                                    SuggestedCourseCard(
+                                        course = course,
+                                        categoryName = categoryName,
+                                        isEnrolled = enrolled != null,
+                                        onClick = {
+                                            if (enrolled != null) {
+                                                onOpenEnrolledCourse(enrolled)
+                                            } else {
+                                                onOpenDirectoryWithFaculty(course.facultyId)
+                                            }
                                         }
-                                    }
-                                )
+                                    )
+                                }
                             }
                         }
                     }

@@ -19,3 +19,4 @@ debug.keystore
 *-debug.log
 /public/assets/aistudio/
 /public/
+/node_modules/
