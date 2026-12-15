@@ -85,6 +85,7 @@ fun CourseDetailOverlay(
     onContinueLearning: (CognivaCourse) -> Unit,
     onReadLesson: (unitIndex: Int, skillIndex: Int) -> Unit,
     onOpenUnitFlashcards: (unitIndex: Int) -> Unit,
+    onOpenUnitPracticeQuiz: (unitIndex: Int) -> Unit = {},
     onToggleSkillMastery: (courseId: String, skillId: String) -> Unit,
     onPracticeSkill: (skillTitle: String, discipline: Discipline) -> Unit,
     onDrillSkill: (skillTitle: String, kcId: String?, discipline: Discipline) -> Unit,
@@ -344,12 +345,13 @@ fun CourseDetailOverlay(
                                 )
                             }
 
-                            // Compact Module Flashcards Trigger (subtle tonal pill, no loud full-width box)
+                            // Compact Unit Review Pills: Flashcards + Practice Quiz
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 16.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Surface(
                                     onClick = { onOpenUnitFlashcards(uIdx) },
@@ -372,13 +374,43 @@ fun CourseDetailOverlay(
                                         )
                                         Text(
                                             text = if (unitFlashcards.isEmpty()) {
-                                                "Module Flashcards · Active Recall"
+                                                "Flashcards"
                                             } else {
-                                                "Module Flashcards · $masteredFlashcards/${unitFlashcards.size} mastered"
+                                                "Flashcards · $masteredFlashcards/${unitFlashcards.size}"
                                             },
                                             style = MaterialTheme.typography.labelMedium,
                                             fontWeight = FontWeight.SemiBold,
                                             color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+
+                                Surface(
+                                    onClick = { onOpenUnitPracticeQuiz(uIdx) },
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 36.dp)
+                                        .testTag("unit_practice_quiz_button_$uIdx")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Quiz,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = "Practice Quiz",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )

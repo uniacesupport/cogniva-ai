@@ -5,6 +5,14 @@ import com.example.data.local.entity.KnowledgeComponentEntity
 import com.example.data.local.entity.ProblemStepEntity
 import com.example.domain.model.AttachmentInfo
 import com.example.domain.model.Discipline
+import com.example.domain.model.PracticeQuizQuestion
+import com.example.domain.model.PracticeQuizQuestionResult
+import com.example.domain.model.QuizConfiguration
+import com.example.domain.model.QuizDifficultyLevel
+import com.example.domain.model.QuizEvaluationResult
+import com.example.domain.model.QuizQuestionAnswer
+import com.example.domain.model.QuizQuestionFormat
+import com.example.domain.model.QuizScopeContext
 import com.example.domain.model.ResponseClassification
 import com.example.domain.model.VerificationStatus
 import kotlinx.coroutines.flow.Flow
@@ -255,6 +263,22 @@ interface CognivaAiGateway {
         selectedOptionId: String?,
         matchedKnowledge: KnowledgeComponentEntity?
     ): DrillEvaluationResult
+
+    suspend fun generatePracticeQuizQuestion(
+        scope: QuizScopeContext,
+        config: QuizConfiguration,
+        questionIndex: Int,
+        format: QuizQuestionFormat,
+        difficulty: QuizDifficultyLevel,
+        previousPrompts: List<String> = emptyList(),
+        recentMistakes: List<String> = emptyList()
+    ): PracticeQuizQuestionResult
+
+    suspend fun evaluatePracticeQuizAnswer(
+        question: PracticeQuizQuestion,
+        answer: QuizQuestionAnswer,
+        scope: QuizScopeContext
+    ): QuizEvaluationResult
 
     suspend fun evaluateStudentReasoning(
         step: ProblemStepEntity,

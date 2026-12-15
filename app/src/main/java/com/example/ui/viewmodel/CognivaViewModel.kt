@@ -292,6 +292,19 @@ class CognivaViewModel(
         repository.observeAuditLogs()
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val practiceQuizController: PracticeQuizController by lazy {
+        PracticeQuizController(
+            repository = repository,
+            coroutineScope = viewModelScope,
+            onMarkSkillMastered = { courseId, skillId ->
+                setCourseSkillMastery(courseId, skillId, isMastered = true)
+            }
+        )
+    }
+
+    val practiceQuizState: StateFlow<PracticeQuizFlowState>
+        get() = practiceQuizController.state
+
     val conceptMastery: StateFlow<List<ConceptMasterySummary>> =
         combine(learningAttempts, knowledgeComponents) { attempts, kcs ->
             repository.computeConceptMastery(attempts, kcs)
@@ -1489,6 +1502,51 @@ class CognivaViewModel(
 
     fun dismissDrill() {
         _drillState.value = DrillFlowState.Idle
+    }
+
+    private fun currentLoggedMisconceptions(): List<String> =
+        learningAttempts.value
+            .filter { !it.isCorrect && !it.misconceptionTag.isNullOrBlank() }
+            .mapNotNull { it.misconceptionTag?.trim() }
+            .distinct()
+
+    fun openLessonPracticeQuiz(
+        course: com.example.domain.ai.CognivaCourse,
+        unitIndex: Int,
+        skillIndex: Int
+    ) {
+        val unit = course.units.getOrNull(unitIndex) ?: return
+        val skill = unit.skills.getOrNull(skillIndex) ?: return
+        practiceQuizController.openLessonQuiz(
+            course = course,
+            unit = unit,
+            skill = skill,
+            knowledgeComponents = knowledgeComponents.value,
+            conceptMastery = conceptMastery.value,
+            loggedMistakes = currentLoggedMisconceptions()
+        )
+    }
+
+    fun openUnitPracticeQuiz(
+        course: com.example.domain.ai.CognivaCourse,
+        unitIndex: Int
+    ) {
+        val unit = course.units.getOrNull(unitIndex) ?: return
+        practiceQuizController.openUnitQuiz(
+            course = course,
+            unit = unit,
+            knowledgeComponents = knowledgeComponents.value,
+            conceptMastery = conceptMastery.value,
+            loggedMistakes = currentLoggedMisconceptions()
+        )
+    }
+
+    fun openMasteryPracticeQuiz() {
+        practiceQuizController.openMasteryFocusQuiz(
+            conceptMastery = conceptMastery.value,
+            knowledgeComponents = knowledgeComponents.value,
+            loggedMistakes = currentLoggedMisconceptions()
+        )
     }
 
     fun openOnboardingCustomizer() {

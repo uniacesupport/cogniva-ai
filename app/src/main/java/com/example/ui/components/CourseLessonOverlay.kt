@@ -207,6 +207,7 @@ fun CourseLessonOverlay(
     },
     onPracticeSkill: (skillTitle: String, discipline: Discipline) -> Unit,
     onDrillSkill: (skillTitle: String, discipline: Discipline) -> Unit,
+    onOpenPracticeQuiz: () -> Unit = {},
     ttsManager: CognivaTtsManager? = null,
     modifier: Modifier = Modifier
 ) {
@@ -1189,6 +1190,14 @@ fun CourseLessonOverlay(
                                                             Spacer(Modifier.width(4.dp))
                                                             Text("Try Again")
                                                         }
+                                                        TextButton(
+                                                            onClick = onOpenPracticeQuiz,
+                                                            modifier = Modifier.testTag("lesson_quick_check_adaptive_quiz_button")
+                                                        ) {
+                                                            Icon(Icons.Outlined.Quiz, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                            Spacer(Modifier.width(4.dp))
+                                                            Text("Take Adaptive Quiz")
+                                                        }
                                                     }
                                                 }
                                             }
@@ -1246,15 +1255,15 @@ fun CourseLessonOverlay(
                                             Text("Practice", maxLines = 1)
                                         }
                                         OutlinedButton(
-                                            onClick = { onDrillSkill(skill.name, course.discipline) },
+                                            onClick = onOpenPracticeQuiz,
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .defaultMinSize(minHeight = 48.dp)
-                                                .testTag("lesson_drill_skill_button")
+                                                .testTag("lesson_practice_quiz_button")
                                         ) {
                                             Icon(Icons.Outlined.Quiz, contentDescription = null, modifier = Modifier.size(18.dp))
                                             Spacer(Modifier.width(6.dp))
-                                            Text("Recall Drill", maxLines = 1)
+                                            Text("Practice Quiz", maxLines = 1)
                                         }
                                     }
                                 }
@@ -1540,7 +1549,7 @@ private fun OpenLessonSection(
  * Soft, borderless editorial callout distinguished by a clean left accent stripe and subtle tint.
  */
 @Composable
-private fun EditorialAccentCallout(
+internal fun EditorialAccentCallout(
     label: String,
     icon: ImageVector,
     accentColor: Color,

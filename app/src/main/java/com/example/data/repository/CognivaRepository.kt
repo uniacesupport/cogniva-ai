@@ -36,6 +36,14 @@ import com.example.domain.model.DialogueMessageType
 import com.example.domain.model.DialogueRole
 import com.example.domain.model.Discipline
 import com.example.domain.model.HintLevel
+import com.example.domain.model.PracticeQuizQuestion
+import com.example.domain.model.PracticeQuizQuestionResult
+import com.example.domain.model.QuizConfiguration
+import com.example.domain.model.QuizDifficultyLevel
+import com.example.domain.model.QuizEvaluationResult
+import com.example.domain.model.QuizQuestionAnswer
+import com.example.domain.model.QuizQuestionFormat
+import com.example.domain.model.QuizScopeContext
 import com.example.domain.model.ResponseClassification
 import com.example.domain.model.SessionState
 import com.example.domain.model.TutoringMode
@@ -2260,6 +2268,82 @@ class CognivaRepository(
         dao.insertAuditLog(log)
 
         return attemptRowId
+    }
+
+    suspend fun generatePracticeQuizQuestion(
+        scope: QuizScopeContext,
+        config: QuizConfiguration,
+        questionIndex: Int,
+        format: QuizQuestionFormat,
+        difficulty: QuizDifficultyLevel,
+        previousPrompts: List<String> = emptyList()
+    ): PracticeQuizQuestionResult {
+        val recentMistakes = dao.getAllLearningAttempts()
+            .filter {
+                !it.isCorrect && !it.misconceptionTag.isNullOrBlank() &&
+                    (scope.knowledgeComponentIds.isEmpty() ||
+                        it.knowledgeComponentId in scope.knowledgeComponentIds ||
+                        scope.conceptNames.any { name -> name.equals(it.conceptName, ignoreCase = true) })
+            }
+            .mapNotNull { it.misconceptionTag }
+            .distinct()
+            .take(5)
+        return aiGateway.generatePracticeQuizQuestion(
+            scope = scope,
+            config = config,
+            questionIndex = questionIndex,
+            format = format,
+            difficulty = difficulty,
+            previousPrompts = previousPrompts,
+            recentMistakes = recentMistakes
+        )
+    }
+
+    suspend fun evaluatePracticeQuizAnswer(
+        question: PracticeQuizQuestion,
+        answer: QuizQuestionAnswer,
+        scope: QuizScopeContext
+    ): QuizEvaluationResult {
+        return aiGateway.evaluatePracticeQuizAnswer(question, answer, scope)
+    }
+
+    suspend fun recordPracticeQuizAttempt(
+        scope: QuizScopeContext,
+        quizSessionId: String,
+        question: PracticeQuizQuestion,
+        answer: QuizQuestionAnswer,
+        evaluation: QuizEvaluationResult,
+        mode: com.example.domain.model.QuizMode
+    ): Long {
+        val kcId = question.knowledgeComponentId
+            ?: scope.knowledgeComponentIds.firstOrNull()
+            ?: "kc_quiz_${scope.discipline.name.lowercase(Locale.ROOT)}_${scope.title.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]+"), "_").take(28)}"
+        val attempt = LearningAttemptEntity(
+            sessionId = quizSessionId,
+            knowledgeComponentId = kcId,
+            conceptName = question.conceptName.ifBlank { scope.title },
+            discipline = scope.discipline.label,
+            topic = scope.title,
+            isEligibleIndependent = !answer.hintUsed,
+            isCorrect = evaluation.isCorrect,
+            usedHint = answer.hintUsed,
+            maxHintLevel = if (answer.hintUsed) 1 else 0,
+            clarificationRequested = false,
+            misconceptionTag = if (!evaluation.isCorrect) {
+                evaluation.diagnosedMisconception ?: question.targetedMisconception
+            } else null,
+            timestamp = System.currentTimeMillis()
+        )
+        val rowId = insertAndSyncLearningAttempt(attempt)
+        dao.insertAuditLog(
+            AuditLogEntity(
+                category = "PRACTICE_QUIZ",
+                eventName = if (evaluation.isCorrect) "Quiz Question Correct" else "Quiz Question Missed",
+                verificationStatus = evaluation.verificationStatus.name,
+                detail = "${mode.label} (${question.difficulty.label}) · ${question.conceptName}: score=${(evaluation.scoreFraction * 100).toInt()}%, hint=${answer.hintUsed}"
+            )
+        )
+        return rowId
     }
 
     fun observeCourses(): Flow<List<CognivaCourse>> =

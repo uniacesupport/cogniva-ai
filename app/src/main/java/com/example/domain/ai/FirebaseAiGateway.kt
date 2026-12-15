@@ -13,6 +13,15 @@ import com.example.domain.engine.DocumentAttachmentProcessor
 import com.example.domain.engine.TutoringFlowSupport
 import com.example.domain.model.AttachmentInfo
 import com.example.domain.model.Discipline
+import com.example.domain.model.PracticeQuizQuestion
+import com.example.domain.model.PracticeQuizQuestionResult
+import com.example.domain.model.QuizConfiguration
+import com.example.domain.model.QuizDifficultyLevel
+import com.example.domain.model.QuizEvaluationResult
+import com.example.domain.model.QuizOption
+import com.example.domain.model.QuizQuestionAnswer
+import com.example.domain.model.QuizQuestionFormat
+import com.example.domain.model.QuizScopeContext
 import com.example.domain.model.ResponseClassification
 import com.example.domain.model.VerificationStatus
 import com.google.firebase.Firebase
@@ -696,6 +705,40 @@ class FirebaseAiGateway : CognivaAiGateway {
         optionalProperties = listOf("diagnosedMisconception")
     )
 
+    private val practiceQuizQuestionSchema = Schema.obj(
+        properties = mapOf(
+            "conceptName" to Schema.string(description = "Specific concept or subtopic tested by this question"),
+            "targetedMisconception" to Schema.string(description = "Misconception tested by distractors or prompt, empty string if general", nullable = true),
+            "scenarioSnippet" to Schema.string(description = "Brief context, table, or problem setup in Markdown/LaTeX if helpful; empty string if standalone question"),
+            "prompt" to Schema.string(description = "Clear university-level question prompt formatted with standard LaTeX ($...$ inline, $$...$$ display)"),
+            "options" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "label" to Schema.string(description = "Distinct option text with LaTeX formatting if mathematical"),
+                        "isCorrect" to Schema.boolean(description = "True for the single mathematically/conceptually valid option"),
+                        "explanation" to Schema.string(description = "Concise 1-sentence reason why this option is correct or reflects a specific misconception")
+                    )
+                ),
+                description = "Exactly 4 distinct options for MULTIPLE_CHOICE, or an empty array for WRITTEN"
+            ),
+            "hint" to Schema.string(description = "Non-spoiling conceptual pointer guiding the student toward the governing principle without giving away the answer"),
+            "rubricPrinciple" to Schema.string(description = "Core governing theorem, formula, condition, or principle required for full credit"),
+            "explanation" to Schema.string(description = "Complete academic explanation reviewing the correct reasoning")
+        ),
+        optionalProperties = listOf("targetedMisconception")
+    )
+
+    private val practiceQuizEvalSchema = Schema.obj(
+        properties = mapOf(
+            "isCorrect" to Schema.boolean(description = "True if the written response demonstrates accurate conceptual understanding and earns full credit"),
+            "scoreFraction" to Schema.double(description = "Credit earned from 0.0 (incorrect) to 1.0 (fully correct); e.g. 0.5 for partially correct reasoning"),
+            "feedbackText" to Schema.string(description = "Specific, constructive academic feedback explaining what was accurate, what was missing or flawed, and citing the governing principle"),
+            "diagnosedMisconception" to Schema.string(description = "Specific misconception name if flawed, or empty string if none", nullable = true),
+            "underlyingPrinciple" to Schema.string(description = "The core principle tested")
+        ),
+        optionalProperties = listOf("diagnosedMisconception")
+    )
+
     private val courseOutlineSchema = Schema.obj(
         properties = mapOf(
             "courseTitle" to Schema.string(description = "Concise university course title or topic name, e.g. 'GET209: Engineering Mathematics'"),
@@ -873,6 +916,12 @@ class FirebaseAiGateway : CognivaAiGateway {
 
     private val primaryDrillEvalModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, drillEvaluationSchema) }
     private val fallbackDrillEvalModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, drillEvaluationSchema) }
+
+    private val primaryQuizQuestionModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, practiceQuizQuestionSchema, maxTokens = 4096) }
+    private val fallbackQuizQuestionModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, practiceQuizQuestionSchema, maxTokens = 4096) }
+
+    private val primaryQuizEvalModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, practiceQuizEvalSchema, maxTokens = 2048) }
+    private val fallbackQuizEvalModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, practiceQuizEvalSchema, maxTokens = 2048) }
 
     private val primaryCourseOutlineModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, courseOutlineSchema, maxTokens = 8192) }
     private val fallbackCourseOutlineModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, courseOutlineSchema, maxTokens = 8192) }
@@ -2974,4 +3023,249 @@ class FirebaseAiGateway : CognivaAiGateway {
             throw IllegalStateException("Live Gemini tutor returned an empty reply. Please try again.")
         }
     }.flowOn(Dispatchers.IO)
+
+    override suspend fun generatePracticeQuizQuestion(
+        scope: QuizScopeContext,
+        config: QuizConfiguration,
+        questionIndex: Int,
+        format: QuizQuestionFormat,
+        difficulty: QuizDifficultyLevel,
+        previousPrompts: List<String>,
+        recentMistakes: List<String>
+    ): PracticeQuizQuestionResult {
+        val misconceptions = (scope.masterySnapshot.loggedMisconceptions + recentMistakes)
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(6)
+        val avoidBlock = if (previousPrompts.isEmpty()) {
+            "None yet — this is question ${questionIndex + 1} of ${config.questionCount}."
+        } else {
+            previousPrompts.takeLast(8).mapIndexed { idx, p -> "${idx + 1}. ${p.take(200)}" }.joinToString("\n")
+        }
+        val difficultyGuidance = when (difficulty) {
+            QuizDifficultyLevel.FOUNDATIONAL ->
+                "FOUNDATIONAL: Test core definitions, symbol meanings, SI units, direct relationships, or basic recognition with clear wording."
+            QuizDifficultyLevel.DEVELOPING ->
+                "DEVELOPING: Test straightforward conceptual application, interpreting a formula or condition, or diagnosing a common mistake."
+            QuizDifficultyLevel.PROFICIENT ->
+                "PROFICIENT: Test deeper multi-factor reasoning, comparing cases, checking boundary conditions, or quantitative/qualitative problem solving."
+            QuizDifficultyLevel.TRANSFER ->
+                "TRANSFER & EDGE CASES: Test novel scenarios, limiting/edge cases, inverse reasoning, spotting subtle invalid assumptions, or synthesizing multiple ideas."
+        }
+        val formatInstructions = if (format == QuizQuestionFormat.MULTIPLE_CHOICE) {
+            """
+            FORMAT: MULTIPLE_CHOICE
+            - Produce EXACTLY 4 distinct, plausible options.
+            - EXACTLY 1 option MUST have isCorrect = true.
+            - The 3 distractors should represent realistic student misconceptions (and each distractor's explanation must explain precisely WHY it is flawed).
+            """.trimIndent()
+        } else {
+            """
+            FORMAT: WRITTEN (Conceptual / Short Explanation)
+            - Set `options` to an empty array [].
+            - Ask the student to explain *why*, justify a condition, compare two concepts, diagnose an error, or derive a relationship in 1–3 concise sentences.
+            - Write a clear `rubricPrinciple` capturing the exact core understanding required for full credit.
+            """.trimIndent()
+        }
+
+        val prompt = content {
+            text(
+                """
+                You are Cogniva AI, a university academic assessment designer in ${scope.discipline.label}.
+                Generate ONE fresh, high-rigor adaptive quiz question strictly grounded in the scope below.
+
+                ASSESSMENT CONTEXT:
+                - Scope Type: ${scope.scopeType.name}
+                - Title: ${scope.title}
+                - Course / Context: ${scope.subtitle}
+                - Question Position: ${questionIndex + 1} of ${config.questionCount}
+                - Quiz Mode: ${config.mode.label}
+                - Student Mastery Status: ${scope.masterySnapshot.formatStatusLine()}
+                - Target Difficulty: ${difficulty.label} (Level ${difficulty.level}/4)
+                ${if (misconceptions.isNotEmpty()) "- Known Misconceptions to Target: ${misconceptions.joinToString("; ")}" else ""}
+
+                SOURCE MATERIAL (ground your question strictly here; do not invent unrelated syllabus content):
+                ${scope.contentDigest.ifBlank { "Core ${scope.discipline.label} topic: ${scope.title}" }}
+
+                $difficultyGuidance
+
+                $formatInstructions
+
+                DO NOT REPEAT OR CLOSELY PARAPHRASE THESE PRIOR QUESTIONS:
+                $avoidBlock
+
+                FORMATTING RULES:
+                - Use standard LaTeX delimiters: inline `${'$'}...${'$'}` and display `${'$'}${'$'}...${'$'}${'$'}` for fractions, integrals, roots, summations, or multi-line equations.
+                - Use clean Markdown tables only when tabular comparison genuinely aids comprehension.
+                - Ensure `hint` points to the governing principle WITHOUT spoiling the answer or option letter.
+                """.trimIndent()
+            )
+        }
+
+        return try {
+            val rawJson = runWithFallback(primaryQuizQuestionModel, fallbackQuizQuestionModel) { model ->
+                streamJson(model, prompt)
+            }
+            val json = parseAiJsonObject(rawJson)
+            val questionPrompt = json.optString("prompt", "").trim()
+            if (questionPrompt.isBlank()) {
+                return PracticeQuizQuestionResult(
+                    success = false,
+                    verificationStatus = VerificationStatus.FAILED,
+                    errorMessage = "Live AI returned an empty question. Please retry."
+                )
+            }
+
+            val optionsList = mutableListOf<QuizOption>()
+            if (format == QuizQuestionFormat.MULTIPLE_CHOICE) {
+                val optionsArr = json.optJSONArray("options")
+                if (optionsArr != null) {
+                    for (i in 0 until optionsArr.length()) {
+                        val o = optionsArr.optJSONObject(i) ?: continue
+                        val label = o.optString("label", "").trim()
+                        if (label.isNotBlank()) {
+                            optionsList.add(
+                                QuizOption(
+                                    id = "q${questionIndex}_opt_$i",
+                                    label = label,
+                                    isCorrect = o.optBoolean("isCorrect", false),
+                                    explanation = o.optString("explanation", "").trim()
+                                )
+                            )
+                        }
+                    }
+                }
+                if (optionsList.size < 2) {
+                    return PracticeQuizQuestionResult(
+                        success = false,
+                        verificationStatus = VerificationStatus.FAILED,
+                        errorMessage = "Live AI returned incomplete multiple-choice options. Please retry."
+                    )
+                }
+                // Enforce strictly one correct option deterministically
+                val firstCorrectIdx = optionsList.indexOfFirst { it.isCorrect }.takeIf { it >= 0 } ?: 0
+                for (i in optionsList.indices) {
+                    optionsList[i] = optionsList[i].copy(isCorrect = i == firstCorrectIdx)
+                }
+            }
+
+            val resolvedConcept = json.optString("conceptName", "").trim()
+                .ifBlank { scope.conceptNames.firstOrNull() ?: scope.title }
+            val matchedKcId = scope.conceptNames
+                .indexOfFirst { it.equals(resolvedConcept, ignoreCase = true) }
+                .takeIf { it >= 0 }
+                ?.let { scope.knowledgeComponentIds.getOrNull(it) }
+                ?: scope.knowledgeComponentIds.firstOrNull()
+
+            PracticeQuizQuestionResult(
+                success = true,
+                question = PracticeQuizQuestion(
+                    id = "quiz_q_${System.currentTimeMillis()}_${questionIndex}_${(100..999).random()}",
+                    index = questionIndex,
+                    format = format,
+                    difficulty = difficulty,
+                    conceptName = resolvedConcept,
+                    knowledgeComponentId = matchedKcId,
+                    targetedMisconception = json.optString("targetedMisconception", "").trim().takeIf { it.isNotBlank() },
+                    scenarioSnippet = json.optString("scenarioSnippet", "").trim(),
+                    prompt = questionPrompt,
+                    options = optionsList,
+                    hint = json.optString("hint", "").trim(),
+                    rubricPrinciple = json.optString("rubricPrinciple", "").trim().ifBlank { resolvedConcept },
+                    explanation = json.optString("explanation", "").trim()
+                ),
+                verificationStatus = VerificationStatus.VERIFIED
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Practice quiz question generation failed", e)
+            PracticeQuizQuestionResult(
+                success = false,
+                verificationStatus = VerificationStatus.FAILED,
+                errorMessage = e.localizedMessage ?: "Live Gemini AI could not generate this quiz question. Please retry."
+            )
+        }
+    }
+
+    override suspend fun evaluatePracticeQuizAnswer(
+        question: PracticeQuizQuestion,
+        answer: QuizQuestionAnswer,
+        scope: QuizScopeContext
+    ): QuizEvaluationResult {
+        if (question.format == QuizQuestionFormat.MULTIPLE_CHOICE) {
+            return com.example.domain.model.AdaptiveQuizEngine.gradeMultipleChoice(question, answer.selectedOptionId)
+        }
+
+        if (answer.writtenAnswer.isBlank()) {
+            return QuizEvaluationResult(
+                questionId = question.id,
+                isCorrect = false,
+                scoreFraction = 0f,
+                feedbackText = "No written response was submitted. Key principle: ${question.rubricPrinciple.ifBlank { question.explanation }}",
+                diagnosedMisconception = question.targetedMisconception,
+                underlyingPrinciple = question.rubricPrinciple.ifBlank { question.conceptName },
+                verificationStatus = VerificationStatus.VERIFIED
+            )
+        }
+
+        val prompt = content {
+            text(
+                """
+                You are Cogniva AI, an objective university grader in ${scope.discipline.label}.
+                Evaluate the student's short conceptual written response fairly and rigorously.
+
+                QUESTION CONTEXT:
+                - Concept: ${question.conceptName}
+                - Difficulty: ${question.difficulty.label}
+                ${if (question.scenarioSnippet.isNotBlank()) "- Scenario: ${question.scenarioSnippet}" else ""}
+                - Question: ${question.prompt}
+                - Core Rubric Principle: ${question.rubricPrinciple}
+                - Model Explanation: ${question.explanation}
+                ${if (!question.targetedMisconception.isNullOrBlank()) "- Known Misconception to Watch For: ${question.targetedMisconception}" else ""}
+
+                STUDENT RESPONSE:
+                ${answer.writtenAnswer.trim()}
+
+                GRADING RULES:
+                1. Accept equivalent phrasing, concise notation, or valid mathematical/physical reasoning even if wording differs from the model explanation.
+                2. Award `scoreFraction = 1.0` and `isCorrect = true` if core understanding is sound and complete.
+                3. Award partial credit (e.g. `0.4`–`0.7`) with `isCorrect = false` if the core idea is partly right but misses an essential condition, sign, unit, or justification.
+                4. Award `0.0` with `isCorrect = false` if the answer reflects a misconception or misses the principle entirely.
+                5. Format any equations in `feedbackText` using standard LaTeX (`${'$'}...${'$'}` inline, `${'$'}${'$'}...${'$'}${'$'}` display).
+                """.trimIndent()
+            )
+        }
+
+        return try {
+            val rawJson = runWithFallback(primaryQuizEvalModel, fallbackQuizEvalModel) { model ->
+                streamJson(model, prompt)
+            }
+            val json = parseAiJsonObject(rawJson)
+            val rawScore = json.optDouble("scoreFraction", 0.0).toFloat().coerceIn(0f, 1f)
+            val isCorrect = json.optBoolean("isCorrect", rawScore >= 0.85f)
+            QuizEvaluationResult(
+                questionId = question.id,
+                isCorrect = isCorrect,
+                scoreFraction = if (isCorrect) maxOf(rawScore, 1f) else rawScore.coerceAtMost(0.8f),
+                feedbackText = json.optString("feedbackText", question.explanation).trim(),
+                diagnosedMisconception = json.optString("diagnosedMisconception", "").trim().takeIf { it.isNotBlank() && !isCorrect },
+                underlyingPrinciple = json.optString("underlyingPrinciple", question.rubricPrinciple).trim(),
+                verificationStatus = VerificationStatus.VERIFIED
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Practice quiz written evaluation failed", e)
+            QuizEvaluationResult(
+                questionId = question.id,
+                isCorrect = false,
+                scoreFraction = 0f,
+                feedbackText = "Live AI grading failed: ${e.localizedMessage ?: "Network or quota limit"}. Please retry grading.",
+                underlyingPrinciple = question.rubricPrinciple,
+                verificationStatus = VerificationStatus.FAILED,
+                errorMessage = e.localizedMessage ?: "Grading failed."
+            )
+        }
+    }
 }

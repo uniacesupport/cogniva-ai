@@ -95,6 +95,7 @@ import com.example.ui.components.CourseDetailOverlay
 import com.example.ui.components.CourseFlashcardsOverlay
 import com.example.ui.components.CourseLessonOverlay
 import com.example.ui.components.CreateCourseOverlay
+import com.example.ui.components.PracticeQuizOverlay
 import com.example.ui.components.StemCourseDirectoryOverlay
 import com.example.ui.theme.CognivaTheme
 import com.example.ui.viewmodel.CognivaViewModel
@@ -279,6 +280,7 @@ fun CognivaAppRoot(
     val isExtractingKnowledge by viewModel.isExtractingKnowledge.collectAsStateWithLifecycle()
     val isGeneratingSimilar by viewModel.isGeneratingSimilar.collectAsStateWithLifecycle()
     val drillState by viewModel.drillState.collectAsStateWithLifecycle()
+    val practiceQuizState by viewModel.practiceQuizState.collectAsStateWithLifecycle()
     val courses by viewModel.courses.collectAsStateWithLifecycle()
     val courseFlowState by viewModel.courseFlowState.collectAsStateWithLifecycle()
     val catalogFaculties by viewModel.catalogFaculties.collectAsStateWithLifecycle()
@@ -783,6 +785,9 @@ fun CognivaAppRoot(
                                         drillType = DrillType.ACTIVE_RECALL,
                                         knowledgeComponentId = kcId
                                     )
+                                },
+                                onStartAdaptiveQuiz = {
+                                    viewModel.openMasteryPracticeQuiz()
                                 }
                             )
                         }
@@ -976,6 +981,9 @@ fun CognivaAppRoot(
                         onOpenUnitFlashcards = { unitIdx ->
                             viewModel.openUnitFlashcards(detailCourse, unitIdx)
                         },
+                        onOpenUnitPracticeQuiz = { unitIdx ->
+                            viewModel.openUnitPracticeQuiz(detailCourse, unitIdx)
+                        },
                         onToggleSkillMastery = { courseId, skillId ->
                             viewModel.toggleCourseSkillMastery(courseId, skillId)
                         },
@@ -1056,6 +1064,14 @@ fun CognivaAppRoot(
                                 drillType = DrillType.ACTIVE_RECALL,
                                 knowledgeComponentId = resolvedKcId,
                                 discipline = discipline
+                            )
+                        },
+                        onOpenPracticeQuiz = {
+                            ttsManager.stop(hideBar = true)
+                            viewModel.openLessonPracticeQuiz(
+                                course = activeOverlay.course,
+                                unitIndex = activeOverlay.unitIndex,
+                                skillIndex = activeOverlay.skillIndex
                             )
                         },
                         ttsManager = ttsManager
@@ -1141,6 +1157,49 @@ fun CognivaAppRoot(
                 else -> Unit
             }
         }
+
+        PracticeQuizOverlay(
+            state = practiceQuizState,
+            onDismiss = { viewModel.practiceQuizController.dismiss() },
+            onSelectMode = { mode -> viewModel.practiceQuizController.updateMode(mode) },
+            onSelectQuestionCount = { count -> viewModel.practiceQuizController.updateQuestionCount(count) },
+            onSelectQuestionType = { type -> viewModel.practiceQuizController.updateQuestionType(type) },
+            onStartQuiz = { viewModel.practiceQuizController.startQuiz() },
+            onSelectOption = { optId -> viewModel.practiceQuizController.selectOption(optId) },
+            onUpdateWrittenAnswer = { text -> viewModel.practiceQuizController.updateWrittenAnswer(text) },
+            onRevealHint = { viewModel.practiceQuizController.revealHint() },
+            onSubmitAnswer = { viewModel.practiceQuizController.submitCurrentAnswer() },
+            onNextQuestion = { viewModel.practiceQuizController.nextQuestion() },
+            onJumpToQuestion = { index -> viewModel.practiceQuizController.goToQuestion(index) },
+            onSubmitExam = { viewModel.practiceQuizController.submitExam() },
+            onRetryGeneration = { viewModel.practiceQuizController.retryCurrentGeneration() },
+            onMarkLessonMastered = { viewModel.practiceQuizController.markLessonMastered() },
+            onRetakeQuiz = { viewModel.practiceQuizController.retakeQuiz() },
+            onPracticeInTutor = { topic, discipline ->
+                val originRoute = currentRoute.takeIf {
+                    it == CognivaRoutes.STUDY ||
+                        it == CognivaRoutes.TUTOR ||
+                        it == CognivaRoutes.KNOWLEDGE ||
+                        it == CognivaRoutes.PROGRESS
+                } ?: CognivaRoutes.STUDY
+                viewModel.practiceQuizController.dismiss()
+                if (courseFlowState !is CourseGenerationFlowState.Idle) {
+                    viewModel.closeCourseFlow()
+                }
+                viewModel.startNewSession(
+                    context = context,
+                    problemText = "Guide me step-by-step through $topic",
+                    selectedDiscipline = discipline,
+                    university = userProfile.university.takeIf { it.isNotBlank() },
+                    faculty = userProfile.faculty.takeIf { it.isNotBlank() },
+                    course = null,
+                    launchSubtitle = "From Practice Quiz Review",
+                    returnRoute = originRoute,
+                    onStarted = { navigateToTab(CognivaRoutes.TUTOR) },
+                    onCreated = { navigateToTab(CognivaRoutes.TUTOR) }
+                )
+            }
+        )
 
         if (showOnboarding) {
             OnboardingScreen(

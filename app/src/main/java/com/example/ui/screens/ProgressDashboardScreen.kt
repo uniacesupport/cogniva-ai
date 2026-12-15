@@ -72,6 +72,7 @@ fun ProgressDashboardScreen(
     onLaunchRecommendedPrompt: (String) -> Unit,
     onStartMistakeDrill: (misconception: String?) -> Unit = {},
     onStartConceptDrill: (kcId: String) -> Unit = {},
+    onStartAdaptiveQuiz: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val completedSessions = sessions.count { it.sessionState == SessionState.SESSION_COMPLETED.name }
@@ -274,13 +275,22 @@ fun ProgressDashboardScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Button(
+                                onClick = onStartAdaptiveQuiz,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("launch_adaptive_quiz_button")
+                            ) {
+                                Text("Adaptive Quiz", maxLines = 1)
+                            }
+                            OutlinedButton(
                                 onClick = { onStartMistakeDrill(null) },
                                 modifier = Modifier
-                                    .fillMaxWidth()
+                                    .weight(1f)
                                     .defaultMinSize(minHeight = 48.dp)
                                     .testTag("launch_mistake_drill_button")
                             ) {
-                                Text("Spot the Error Drill")
+                                Text("Spot the Error", maxLines = 1)
                             }
                         }
                     }
