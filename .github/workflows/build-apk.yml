@@ -103,8 +103,40 @@ jobs:
             echo "::notice::No recaptcha_site_key found; building Debug APK."
           fi
 
+      - name: Cache Robolectric SDK jars
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented
+          key: robolectric-sdk-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', 'app/src/test/java/com/example/ExampleRobolectricTest.kt') }}
+          restore-keys: |
+            robolectric-sdk-${{ runner.os }}-
+
       - name: Run Unit Tests
-        run: ./gradlew :app:testDebugUnitTest --no-daemon
+        run: |
+          PRIMARY_REPO="https://maven-central.storage-download.googleapis.com/maven2/"
+          FALLBACK_REPO="https://repo.maven.apache.org/maven2/"
+          if curl -fsSLI --max-time 15 "${PRIMARY_REPO}org/robolectric/android-all-instrumented/" >/dev/null 2>&1 || \
+             curl -fsSLI --max-time 15 "${PRIMARY_REPO}" >/dev/null 2>&1; then
+            REPO_URL="$PRIMARY_REPO"
+          else
+            REPO_URL="$FALLBACK_REPO"
+          fi
+          echo "Using Robolectric repository: $REPO_URL"
+          for attempt in 1 2 3; do
+            if ./gradlew :app:testDebugUnitTest --no-daemon -Drobolectric.dependency.repo.url="$REPO_URL" -Drobolectric.dependency.repo.id=central; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "::warning::Unit tests failed on attempt $attempt; retrying with alternate Maven Central endpoint..."
+              if [ "$REPO_URL" = "$PRIMARY_REPO" ]; then
+                REPO_URL="$FALLBACK_REPO"
+              else
+                REPO_URL="$PRIMARY_REPO"
+              fi
+              sleep 5
+            fi
+          done
+          exit 1
 
       - name: Set up Node.js (for Firestore rules tests)
         if: hashFiles('package.json') != '' && hashFiles('firestore.test.js') != ''
