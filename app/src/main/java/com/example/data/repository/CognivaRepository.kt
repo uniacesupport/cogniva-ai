@@ -2315,6 +2315,51 @@ class CognivaRepository(
         evaluation: QuizEvaluationResult,
         mode: com.example.domain.model.QuizMode
     ): Long {
+        // LearningAttemptEntity has a strict ForeignKey to tutoring_sessions(id).
+        // Create the parent quiz session once per quizSessionId so all question attempts attach cleanly.
+        if (dao.getSessionById(quizSessionId) == null) {
+            val now = System.currentTimeMillis()
+            val quizSession = TutoringSessionEntity(
+                id = quizSessionId,
+                title = "Quiz · ${scope.title.take(120)}",
+                rawInputText = scope.subtitle.ifBlank { scope.title },
+                confirmedProblemText = scope.title,
+                givenSummary = scope.subtitle,
+                requiredSummary = question.rubricPrinciple.ifBlank { scope.title },
+                missingInfoNotes = "",
+                attachmentUri = null,
+                attachmentFileName = null,
+                attachmentMimeType = null,
+                attachmentPageCount = 0,
+                discipline = scope.discipline.label,
+                university = null,
+                faculty = null,
+                course = scope.title.takeIf { scope.scopeType != com.example.domain.model.QuizScopeType.MASTERY_FOCUS },
+                topic = question.conceptName.ifBlank { scope.title },
+                subtopic = mode.label,
+                activeKnowledgeComponentId = question.knowledgeComponentId ?: scope.knowledgeComponentIds.firstOrNull(),
+                sessionState = SessionState.SESSION_COMPLETED.name,
+                pausedFromState = null,
+                pausedStepIndex = null,
+                currentStepIndex = 1,
+                totalSteps = 1,
+                extractionStatus = VerificationStatus.VERIFIED.name,
+                aiCapabilityStatus = evaluation.verificationStatus.name,
+                independentCompleted = evaluation.isCorrect && !answer.hintUsed,
+                hintsUsedCount = if (answer.hintUsed) 1 else 0,
+                clarificationCount = 0,
+                createdAt = now,
+                updatedAt = now
+            )
+            dao.insertSession(quizSession)
+            val sync = firestoreSync
+            if (sync != null) {
+                enqueueSync {
+                    sync.upsertSession(quizSession, isNew = true)
+                }
+            }
+        }
+
         val kcId = question.knowledgeComponentId
             ?: scope.knowledgeComponentIds.firstOrNull()
             ?: "kc_quiz_${scope.discipline.name.lowercase(Locale.ROOT)}_${scope.title.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]+"), "_").take(28)}"
@@ -2332,7 +2377,8 @@ class CognivaRepository(
             misconceptionTag = if (!evaluation.isCorrect) {
                 evaluation.diagnosedMisconception ?: question.targetedMisconception
             } else null,
-            timestamp = System.currentTimeMillis()
+            timestamp = System.currentTimeMillis(),
+            assistanceType = if (answer.hintUsed) AssistanceType.HINT.name else AssistanceType.NONE.name
         )
         val rowId = insertAndSyncLearningAttempt(attempt)
         dao.insertAuditLog(

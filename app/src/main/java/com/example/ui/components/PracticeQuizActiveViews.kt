@@ -9,6 +9,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -319,29 +321,31 @@ private fun QuizQuestionScrollBody(
 
         // Metadata badges
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = accentColor.copy(alpha = if (isDark) 0.18f else 0.12f)
+                    color = accentColor.copy(alpha = if (isDark) 0.22f else 0.12f),
+                    border = BorderStroke(1.dp, accentColor.copy(alpha = if (isDark) 0.45f else 0.25f))
                 ) {
                     Text(
                         text = if (question.format == QuizQuestionFormat.MULTIPLE_CHOICE) "Multiple Choice" else "Written Conceptual",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = accentColor,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        color = if (isDark) MaterialTheme.colorScheme.onPrimaryContainer else accentColor,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                     )
                 }
                 if (isAdaptive) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = if (isDark) 0.85f else 0.7f)
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
@@ -361,15 +365,15 @@ private fun QuizQuestionScrollBody(
                 if (question.conceptName.isNotBlank()) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isDark) 0.75f else 0.65f)
                     ) {
                         Text(
                             text = question.conceptName,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                         )
                     }
                 }
@@ -593,23 +597,42 @@ private fun QuizQuestionScrollBody(
         // Inline error banner
         if (state.errorMessage != null) {
             item {
+                val errBg = if (isDark) {
+                    MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.42f)
+                } else {
+                    StatusUnavailableContainer.copy(alpha = 0.75f)
+                }
+                val errFg = if (isDark) MaterialTheme.colorScheme.onErrorContainer else StatusUnavailableCrimson
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = StatusUnavailableContainer.copy(alpha = 0.65f),
+                    color = errBg,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
-                        modifier = Modifier.padding(12.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        Icon(
+                            imageVector = Icons.Outlined.ErrorOutline,
+                            contentDescription = null,
+                            tint = errFg,
+                            modifier = Modifier.size(18.dp)
+                        )
                         Text(
                             text = state.errorMessage,
                             style = MaterialTheme.typography.bodySmall,
-                            color = StatusUnavailableCrimson,
+                            color = errFg,
                             modifier = Modifier.weight(1f)
                         )
-                        TextButton(onClick = onRetry) { Text("Retry") }
+                        TextButton(onClick = onRetry) {
+                            Text(
+                                text = "Retry",
+                                color = errFg,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
             }

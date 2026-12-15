@@ -207,15 +207,32 @@ fun formatAcademicMathText(raw: String): AnnotatedString {
     val repaired = repairBrokenLatexControlChars(raw)
     val runs = splitInlineRuns(repaired)
     return buildAnnotatedString {
-        for (run in runs) {
+        for (idx in runs.indices) {
+            val run = runs[idx]
             if (run.text.isEmpty()) continue
             val normalized = normalizeAcademicChunk(run.text)
+            val prevIsMath = idx > 0 && runs[idx - 1].isMath
+            val bodyText = if (!run.isMath && prevIsMath && normalized.startsWith(' ')) {
+                withStyle(
+                    SpanStyle(
+                        fontStyle = FontStyle.Normal,
+                        letterSpacing = 0.14.em,
+                        fontWeight = if (run.isBold) FontWeight.SemiBold else FontWeight.Normal
+                    )
+                ) {
+                    append(' ')
+                }
+                normalized.substring(1)
+            } else {
+                normalized
+            }
+            if (bodyText.isEmpty()) continue
             if (run.isBold) {
                 withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
-                    appendFormattedChunk(normalized, inMathMode = run.isMath)
+                    appendFormattedChunk(bodyText, inMathMode = run.isMath)
                 }
             } else {
-                appendFormattedChunk(normalized, inMathMode = run.isMath)
+                appendFormattedChunk(bodyText, inMathMode = run.isMath)
             }
         }
     }

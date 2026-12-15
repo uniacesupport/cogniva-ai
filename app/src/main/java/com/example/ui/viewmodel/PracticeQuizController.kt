@@ -451,8 +451,23 @@ class PracticeQuizController(
 
     fun retryCurrentGeneration() {
         val curr = _state.value as? PracticeQuizFlowState.Active ?: return
-        val targetIdx = if (curr.questions.size <= curr.currentIndex) curr.questions.size else curr.currentIndex
-        generateQuestionAt(targetIdx, curr.currentDifficulty)
+        val currentQ = curr.currentQuestion
+        val currentAns = currentQ?.let { curr.answers[it.id] }
+        when {
+            curr.config.mode == QuizMode.EXAM && curr.questions.size >= curr.config.questionCount -> {
+                submitExam()
+            }
+            curr.config.mode != QuizMode.EXAM &&
+                currentQ != null &&
+                currentAns?.hasResponse == true &&
+                !curr.evaluations.containsKey(currentQ.id) -> {
+                submitCurrentAnswer()
+            }
+            else -> {
+                val targetIdx = if (curr.questions.size <= curr.currentIndex) curr.questions.size else curr.currentIndex
+                generateQuestionAt(targetIdx, curr.currentDifficulty)
+            }
+        }
     }
 
     fun selectOption(optionId: String) {
