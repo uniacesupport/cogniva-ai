@@ -986,6 +986,37 @@ class FirebaseDeclinedAiGateway : CognivaAiGateway {
         )
     )
 
+    override suspend fun generateLessonExample(
+        courseTitle: String,
+        unitTitle: String,
+        skillName: String,
+        skillDescription: String,
+        discipline: Discipline,
+        lessonSummary: String,
+        intent: ExampleGenerationIntent,
+        existingExamples: List<LessonExample>,
+        recentMisconceptions: List<String>,
+        failedCheckpointPrompts: List<String>
+    ): Result<LessonExample> = Result.failure(
+        IllegalStateException(
+            "Generating tailored learning examples (${intent.label}) requires live Gemini AI (declined during setup). Under Cogniva's strict ZeroMock Policy, placeholder examples are never fabricated."
+        )
+    )
+
+    override suspend fun evaluateLessonPracticeAnswer(
+        courseTitle: String,
+        skillName: String,
+        discipline: Discipline,
+        question: LessonPracticeQuestion,
+        studentAnswer: String
+    ): LessonPracticeEvaluation = LessonPracticeEvaluation(
+        isCorrect = false,
+        scoreFraction = 0f,
+        feedbackText = "Live checkpoint grading requires Firebase AI Logic (declined during setup). Under Cogniva's strict ZeroMock Policy, evaluations are never simulated.",
+        diagnosedMisconception = null,
+        verificationStatus = VerificationStatus.UNAVAILABLE
+    )
+
     override fun streamLessonChatReply(
         courseTitle: String,
         unitTitle: String,
@@ -993,7 +1024,8 @@ class FirebaseDeclinedAiGateway : CognivaAiGateway {
         discipline: Discipline,
         lesson: CourseSkillLesson,
         history: List<LessonChatMessage>,
-        userMessage: String
+        userMessage: String,
+        activeMisconceptions: List<String>
     ): kotlinx.coroutines.flow.Flow<String> = kotlinx.coroutines.flow.flow {
         throw IllegalStateException(
             "Live lesson chat requires Firebase AI Logic (declined during setup). Under Cogniva's strict ZeroMock Policy, tutor replies are never simulated."

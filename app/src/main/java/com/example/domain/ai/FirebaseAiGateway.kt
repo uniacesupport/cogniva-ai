@@ -777,6 +777,95 @@ class FirebaseAiGateway : CognivaAiGateway {
         optionalProperties = listOf("sourceNotes")
     )
 
+    private val lessonExampleObjectSchema = Schema.obj(
+        properties = mapOf(
+            "exampleType" to Schema.enumeration(
+                values = listOf(
+                    "QUANTITATIVE_WALKTHROUGH",
+                    "PROOF_DERIVATION",
+                    "CODE_TRACE",
+                    "MECHANISM_TRACE",
+                    "CASE_ANALYSIS",
+                    "EXPERIMENTAL_DESIGN",
+                    "CLINICAL_CASE"
+                ),
+                description = "Discipline-appropriate format chosen dynamically for this topic."
+            ),
+            "typeLabel" to Schema.string(description = "Human-readable badge matching this discipline (e.g. 'Circuit Analysis', 'Proof & Derivation', 'Algorithm Trace', 'Genetic Cross', 'Clinical Case', 'Legal Reasoning')."),
+            "title" to Schema.string(description = "Concise, descriptive title for this specific example."),
+            "contextOrPrompt" to Schema.string(description = "Realistic problem statement, scenario, patient context, lab setup, code snippet, reaction prompt, or case brief."),
+            "observations" to Schema.array(
+                items = Schema.string(description = "Relevant observation, experimental reading, clinical finding, genetic cross datum, or constraint."),
+                description = "0 to 5 key observations, givens, or findings (empty when already embedded in contextOrPrompt)."
+            ),
+            "steps" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "title" to Schema.string(description = "Short action or reasoning heading for this step."),
+                        "explanation" to Schema.string(description = "Concise 1-2 sentence reasoning, mechanism, trace, or derivation explanation."),
+                        "equationsLatex" to Schema.array(
+                            items = Schema.string(description = "Pure LaTeX equation or expression without surrounding $$ delimiters. Leave EMPTY for qualitative/non-mathematical steps."),
+                            description = "0 to 3 centered display equations (empty list for qualitative steps)."
+                        )
+                    )
+                ),
+                description = "2 to 5 crisp progressive reasoning, calculation, trace, or diagnostic steps."
+            ),
+            "finalAnswer" to Schema.string(description = "Crisp final quantitative expression/value in LaTeX without $$ delimiters ONLY when quantitative; empty string for qualitative/case examples.", nullable = true),
+            "takeaway" to Schema.string(description = "Crisp 1-2 sentence conceptual, diagnostic, experimental, or clinical takeaway.", nullable = true),
+            "solutionSummary" to Schema.string(description = "Optional brief Markdown summary if steps list is empty.", nullable = true)
+        ),
+        optionalProperties = listOf("observations", "steps", "finalAnswer", "takeaway", "solutionSummary")
+    )
+
+    private val lessonPracticeQuestionObjectSchema = Schema.obj(
+        properties = mapOf(
+            "format" to Schema.enumeration(
+                values = listOf(
+                    "MULTIPLE_CHOICE",
+                    "NUMERIC_INPUT",
+                    "SHORT_ANSWER",
+                    "PREDICT_OUTCOME",
+                    "SCENARIO_REASONING"
+                ),
+                description = "Checkpoint format fitting this progression stage and discipline."
+            ),
+            "difficultyLabel" to Schema.string(description = "Progression stage label (e.g. 'Identify Principle', 'Interpret Setup', 'Calculate Value', 'Predict Outcome', 'Mechanism Reasoning')."),
+            "prompt" to Schema.string(description = "Clear, self-contained checkpoint question. Put standalone formulas/limits/piecewise expressions on $$...$$ blocks."),
+            "choices" to Schema.array(
+                items = Schema.string(description = "Plausible answer option"),
+                description = "4 distinct options when MULTIPLE_CHOICE (or option-based PREDICT_OUTCOME); empty array [] for open-ended NUMERIC_INPUT / SHORT_ANSWER / SCENARIO_REASONING."
+            ),
+            "correctChoiceIndex" to Schema.integer(description = "0-based index (0..3) of the single correct option when choices is non-empty; 0 otherwise."),
+            "acceptedNumericValue" to Schema.double(description = "Exact numeric target for NUMERIC_INPUT questions; null for other formats.", nullable = true),
+            "numericToleranceFraction" to Schema.double(description = "Allowed relative tolerance fraction (e.g. 0.03) for NUMERIC_INPUT.", nullable = true),
+            "expectedUnit" to Schema.string(description = "Expected unit symbol (e.g. 'A', 'V', 'm/s', 'mol/L') for NUMERIC_INPUT, or empty if dimensionless.", nullable = true),
+            "rubricAnswer" to Schema.string(description = "Concise authoritative answer / grading rubric principle for SHORT_ANSWER, PREDICT_OUTCOME, or SCENARIO_REASONING."),
+            "hint" to Schema.string(description = "One Socratic retrieval cue that guides student thinking WITHOUT giving away the answer."),
+            "explanation" to Schema.string(description = "1-2 sentence explanation of why the correct answer holds and why distractors/flaws fail."),
+            "targetedMisconception" to Schema.string(description = "Specific misconception probed by this checkpoint, or empty.", nullable = true)
+        ),
+        optionalProperties = listOf(
+            "choices",
+            "correctChoiceIndex",
+            "acceptedNumericValue",
+            "numericToleranceFraction",
+            "expectedUnit",
+            "rubricAnswer",
+            "targetedMisconception"
+        )
+    )
+
+    private val lessonPracticeEvalSchema = Schema.obj(
+        properties = mapOf(
+            "isCorrect" to Schema.boolean(description = "True if the student response demonstrates sound understanding and meets the rubric principle."),
+            "scoreFraction" to Schema.double(description = "Credit earned from 0.0 to 1.0."),
+            "feedbackText" to Schema.string(description = "Encouraging, specific Socratic feedback noting what was accurate, what missed the mark, and why."),
+            "diagnosedMisconception" to Schema.string(description = "Concise misconception tag if inaccurate, or empty string if correct.", nullable = true)
+        ),
+        optionalProperties = listOf("diagnosedMisconception")
+    )
+
     private val skillLessonSchema = Schema.obj(
         properties = mapOf(
             "whyItMatters" to Schema.string(description = "One sharp, engaging sentence connecting this skill to real systems, ideas, decisions, or later topics. NEVER start with 'In this lesson, you will learn'."),
@@ -797,45 +886,59 @@ class FirebaseAiGateway : CognivaAiGateway {
                 ),
                 description = "3 to 6 dynamically ordered sections chosen specifically to teach THIS topic in THIS discipline. Omit any role that does not genuinely serve this skill."
             ),
-            "exampleLabel" to Schema.string(description = "Discipline-authentic label for the applied example section (e.g. 'Worked Engineering Problem', 'Proof & Derivation', 'Algorithm Trace', 'Reaction Walkthrough', 'Biological Case', 'Market Case Study', 'Textual Analysis').", nullable = true),
-            "workedExampleProblem" to Schema.string(description = "Realistic, discipline-authentic problem, scenario, proof statement, code input, case, or excerpt to analyze. Leave empty if an applied example genuinely does not fit.", nullable = true),
+            "examples" to Schema.array(
+                items = lessonExampleObjectSchema,
+                description = "0 to 3 dynamic, typed learning examples tailored to THIS discipline and skill (leave empty [] if purely introductory/conceptual and an example adds no value)."
+            ),
+            "practiceQuestions" to Schema.array(
+                items = lessonPracticeQuestionObjectSchema,
+                description = "2 to 3 progressively challenging in-lesson checkpoints spanning formats appropriate to this discipline (MCQ, NUMERIC_INPUT, SHORT_ANSWER, PREDICT_OUTCOME, or SCENARIO_REASONING)."
+            ),
+            "exampleLabel" to Schema.string(description = "Discipline-authentic label for the primary applied example if any.", nullable = true),
+            "workedExampleProblem" to Schema.string(description = "Optional mirror of primary example prompt for compatibility.", nullable = true),
             "workedExampleSteps" to Schema.array(
                 items = Schema.obj(
                     properties = mapOf(
                         "title" to Schema.string(description = "Short action heading for this step"),
                         "explanation" to Schema.string(description = "Concise 1-2 sentence explanation of this reasoning step."),
                         "equationsLatex" to Schema.array(
-                            items = Schema.string(description = "Pure LaTeX equation or expression without surrounding $$ delimiters. Leave empty for qualitative/non-mathematical steps."),
-                            description = "0 to 3 centered display equations for this step (empty list is encouraged when qualitative)"
+                            items = Schema.string(description = "Pure LaTeX equation or expression without surrounding $$ delimiters."),
+                            description = "0 to 3 centered display equations"
                         )
                     )
                 ),
-                description = "0 to 5 crisp, sequential walkthrough steps"
+                description = "Optional mirror of primary example steps"
             ),
-            "workedExampleFinalAnswer" to Schema.string(description = "Final quantitative result in LaTeX without $$ delimiters, or empty string if qualitative/analytical.", nullable = true),
-            "workedExampleConclusion" to Schema.string(description = "Crisp 1-sentence concluding takeaway interpreting the example result.", nullable = true),
-            "workedExampleSolution" to Schema.string(description = "Optional markdown summary of the walkthrough if workedExampleSteps is empty.", nullable = true),
+            "workedExampleFinalAnswer" to Schema.string(description = "Optional mirror of primary example final answer", nullable = true),
+            "workedExampleConclusion" to Schema.string(description = "Optional mirror of primary example takeaway", nullable = true),
+            "workedExampleSolution" to Schema.string(description = "Optional markdown summary", nullable = true),
             "quickTakeaways" to Schema.array(
                 items = Schema.string(description = "High-yield memory bullet (1 short sentence)"),
                 description = "2 to 3 crisp exam-ready takeaways (do not duplicate a TAKEAWAYS section if already included in sections)."
             ),
-            "quickCheckQuestion" to Schema.string(description = "One focused conceptual check question testing real understanding of this lesson."),
+            "quickCheckQuestion" to Schema.string(description = "Optional single-question mirror of the first checkpoint.", nullable = true),
             "quickCheckChoices" to Schema.array(
                 items = Schema.string(description = "Concise answer option"),
-                description = "Exactly 4 distinct multiple-choice options"
+                description = "Optional mirror choices"
             ),
-            "correctChoiceIndex" to Schema.integer(description = "0-based index (0 to 3) of the single correct option in quickCheckChoices"),
-            "quickCheckExplanation" to Schema.string(description = "1-2 sentence explanation of why the correct option holds and why distractors fail.")
+            "correctChoiceIndex" to Schema.integer(description = "Optional mirror index", nullable = true),
+            "quickCheckExplanation" to Schema.string(description = "Optional mirror explanation", nullable = true)
         ),
         optionalProperties = listOf(
             "prerequisites",
+            "examples",
+            "practiceQuestions",
             "exampleLabel",
             "workedExampleProblem",
             "workedExampleSteps",
             "workedExampleFinalAnswer",
             "workedExampleConclusion",
             "workedExampleSolution",
-            "quickTakeaways"
+            "quickTakeaways",
+            "quickCheckQuestion",
+            "quickCheckChoices",
+            "correctChoiceIndex",
+            "quickCheckExplanation"
         )
     )
 
@@ -928,6 +1031,12 @@ class FirebaseAiGateway : CognivaAiGateway {
 
     private val primarySkillLessonModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, skillLessonSchema, maxTokens = 8192) }
     private val fallbackSkillLessonModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, skillLessonSchema, maxTokens = 8192) }
+
+    private val primaryLessonExampleModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, lessonExampleObjectSchema, maxTokens = 4096) }
+    private val fallbackLessonExampleModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, lessonExampleObjectSchema, maxTokens = 4096) }
+
+    private val primaryLessonPracticeEvalModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, lessonPracticeEvalSchema, maxTokens = 2048) }
+    private val fallbackLessonPracticeEvalModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, lessonPracticeEvalSchema, maxTokens = 2048) }
 
     private val primaryUnitFlashcardsModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, unitFlashcardsSchema, maxTokens = 8192) }
     private val fallbackUnitFlashcardsModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, unitFlashcardsSchema, maxTokens = 8192) }
@@ -2592,14 +2701,18 @@ class FirebaseAiGateway : CognivaAiGateway {
                    - Whenever a section presents **3 or more laws, formulas, properties, symbols/units, cases, or side-by-side comparisons**, format them as a clean **Markdown table** (`| Col 1 | Col 2 | Col 3 |` with `| --- | --- | --- |` separator). Inside math table cells, put ONLY pure inline LaTeX wrapped in single `${'$'}...${'$'}` (e.g. `${'$'}\lim_{x\to a} f(x)${'$'}`). Escape literal pipes inside cells as `\|`. Do NOT force tables onto pure qualitative narrative prose when bullets or short paragraphs read better.
                    - Put every key standalone equation, limit, fraction, integral, matrix, or piecewise definition (`\begin{cases}...\end{cases}`) on its own **display math** block (`${'$'}${'$'}...${'$'}${'$'}`, separated by blank lines, double-escaped backslashes in JSON). Always close display math with BOTH dollar signs (`${'$'}${'$'}` — never a single `${'$'}`), never append `|` after `${'$'}${'$'}`, and leave a blank line before any Markdown table. Avoid cramming tall fractions or limits inline inside dense sentences. Inside `\text{...}`, NEVER put math-mode commands like `\Omega`, `\mu`, `\Delta`, or `\times` (write `\,\Omega` or `\text{ }\Omega`).
                    - Use short `###` micro-subheadings (e.g. `### Core Idea`, `### Assumptions & Premises`, `### Key Takeaways`) and numbered items (`1.`, `2.`, `3.`) for sequential derivations, proofs, mechanisms, or algorithmic steps.
-                5. Applied Example (`exampleLabel`, `workedExampleProblem`, `workedExampleSteps`, `workedExampleFinalAnswer`, `workedExampleConclusion`):
-                   - Give `exampleLabel` an authentic title matching ${discipline.label} and this skill (e.g. "Derivation & Proof", "Worked Engineering Problem", "Reaction Mechanism", "Algorithm Trace", "Biological Case", "Market Case Study", "Primary Source Analysis").
-                   - In `workedExampleProblem`, place any multi-line, piecewise (`\begin{cases}`), fractional, or limit expression on its own `$$...$$` display block so it renders cleanly like a printed textbook problem.
-                   - Break the walkthrough into 2 to 5 crisp `workedExampleSteps`. Keep each `explanation` to 1–2 short sentences (no "Step N:" prefix in the title). Put pure display LaTeX inside `equationsLatex` (empty list for qualitative/analytical steps).
-                   - Only populate `workedExampleFinalAnswer` when there is a crisp final expression/value; leave empty for essays, analyses, or qualitative explanations.
-                   - If an applied example genuinely does not fit the skill, leave `workedExampleProblem` and `workedExampleSteps` empty rather than forcing one.
+                5. Dynamic Typed Examples (`examples`, 0 to 3 items):
+                   - Determine dynamically whether 0, 1, 2, or 3 distinct examples best teach THIS skill in ${discipline.label}:
+                     * Quantitative / Engineering / Physics / Math / CS: progressive calculations, derivations/proofs, or code traces (`QUANTITATIVE_WALKTHROUGH`, `PROOF_DERIVATION`, `CODE_TRACE`). Populate `steps` + `finalAnswer` when quantitative.
+                     * Biology / Medicine / Chemistry / Biochemistry: mechanism traces, genetic crosses, enzyme kinetics, lab investigations, or clinical cases (`MECHANISM_TRACE`, `EXPERIMENTAL_DESIGN`, `CLINICAL_CASE`). Use `observations` for findings/data, `steps` with `equationsLatex: []` for qualitative reasoning, and `takeaway` — NEVER force fake math boxes or `finalAnswer`.
+                     * Law / Economics / Humanities: `CASE_ANALYSIS` with realistic case brief in `contextOrPrompt`, key facts in `observations`, legal/economic reasoning `steps` (`equationsLatex: []`), and synthesis `takeaway`.
+                     * Purely introductory conceptual overviews that need no formal example may return an empty array `[]` for `examples`.
+                   - When 2+ examples are generated, make each meaningfully distinct (e.g., core concept -> edge case / variation or real-world system). Keep each step concise (1–2 short sentences, no "Step N:" prefix in titles). Put multi-line/fractional/piecewise math on `${'$'}${'$'}...${'$'}${'$'}` display blocks inside `contextOrPrompt`.
                 6. `quickTakeaways`: 2–3 crisp exam-ready memory points (leave empty if you already included a `TAKEAWAYS` section in `sections`).
-                7. `quickCheckQuestion` / `quickCheckChoices` (4 distinct options) / `correctChoiceIndex` / `quickCheckExplanation`: One focused conceptual check testing real comprehension of this specific lesson. If `quickCheckQuestion` contains a limit, fraction, integral, sum, or piecewise expression, place it on its own `$$...$$` display block rather than inline inside the sentence.
+                7. Progressive Checkpoints (`practiceQuestions`, 2 to 3 items):
+                   - Replace single trivia recall with 2–3 progressively deeper checkpoints suited to ${discipline.label} (e.g. 1: Identify Principle / Concept Check -> 2: Interpret Configuration / Predict Outcome -> 3: Calculate Numerical Result OR Analyze Case/Mechanism).
+                   - Mix formats authentically: `MULTIPLE_CHOICE` (4 options), `NUMERIC_INPUT` (for quantitative skills: set `choices: []`, exact `acceptedNumericValue`, `numericToleranceFraction`, `expectedUnit`, and `rubricAnswer`), `SHORT_ANSWER`, `PREDICT_OUTCOME`, or `SCENARIO_REASONING` (set `choices: []` for open-ended reasoning, OR provide 4 options if choice-based, plus clear `rubricAnswer`).
+                   - Every checkpoint MUST include a Socratic `hint` (guides without spoiling the answer) and clear `explanation`.
                 8. Never invent missing syllabus content, textbook citations, or unverified facts.
                 """.trimIndent()
             )
@@ -2645,76 +2758,63 @@ class FirebaseAiGateway : CognivaAiGateway {
                 )
             }
 
-            val exampleLabel = json.optString("exampleLabel", "").trim()
-                .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
-                .orEmpty()
-            val workedExampleProblem = json.optString("workedExampleProblem", "").trim()
-                .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
-                .orEmpty()
-            val rawWorkedExampleSolution = json.optString("workedExampleSolution", "").trim()
-                .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
-                .orEmpty()
-            val workedExampleFinalAnswer = json.optString("workedExampleFinalAnswer", "").trim()
-                .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
-            val workedExampleConclusion = json.optString("workedExampleConclusion", "").trim()
-                .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
-
-            val stepsArr = json.optJSONArray("workedExampleSteps") ?: JSONArray()
-            val parsedWorkedSteps = mutableListOf<WorkedSolutionStep>()
-            for (sIdx in 0 until stepsArr.length()) {
-                val sObj = stepsArr.optJSONObject(sIdx) ?: continue
-                val title = sObj.optString("title", "").trim().ifBlank { "Step ${sIdx + 1}" }
-                val explanation = sObj.optString("explanation", "").trim()
-                val eqArr = sObj.optJSONArray("equationsLatex") ?: JSONArray()
-                val eqList = (0 until eqArr.length())
-                    .map { eIdx ->
-                        eqArr.optString(eIdx, "")
-                            .trim()
-                            .removePrefix("$$").removeSuffix("$$")
-                            .removePrefix("$").removeSuffix("$")
-                            .trim()
-                    }
-                    .filter { it.isNotEmpty() }
-                if (explanation.isNotEmpty() || eqList.isNotEmpty()) {
-                    parsedWorkedSteps.add(
-                        WorkedSolutionStep(
-                            stepNumber = parsedWorkedSteps.size + 1,
-                            title = title,
-                            explanation = explanation,
-                            equationsLatex = eqList
-                        )
-                    )
+            val parsedExamples = mutableListOf<LessonExample>()
+            val examplesArr = json.optJSONArray("examples")
+            if (examplesArr != null) {
+                for (exIdx in 0 until examplesArr.length()) {
+                    val exObj = examplesArr.optJSONObject(exIdx) ?: continue
+                    parseLessonExampleObject(exObj, fallbackIndex = exIdx + 1)?.let { parsedExamples.add(it) }
                 }
             }
 
-            val formattedWorkedSolution = if (parsedWorkedSteps.isNotEmpty()) {
-                buildString {
-                    parsedWorkedSteps.forEachIndexed { idx, step ->
-                        if (idx > 0) append("\n\n")
-                        append("Step ${step.stepNumber}: ${step.title}")
-                        if (step.explanation.isNotBlank()) {
-                            append("\n")
-                            append(step.explanation)
-                        }
-                        step.equationsLatex.forEach { eq ->
-                            append("\n\n$$")
-                            append(eq)
-                            append("$$")
-                        }
-                    }
-                    workedExampleFinalAnswer?.let { ans ->
-                        val cleanAns = ans.removePrefix("$$").removeSuffix("$$").removePrefix("$").removeSuffix("$").trim()
-                        append("\n\nFinal Answer:\n$$")
-                        append(cleanAns)
-                        append("$$")
-                    }
-                    workedExampleConclusion?.let { conc ->
-                        append("\n\n")
-                        append(conc)
-                    }
+            // Backwards-compatible fallback to legacy top-level example fields ONLY if examples array was empty
+            val legacyExampleLabel = json.optString("exampleLabel", "").trim()
+                .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+                .orEmpty()
+            val legacyProblem = json.optString("workedExampleProblem", "").trim()
+                .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+                .orEmpty()
+            val legacyRawSolution = json.optString("workedExampleSolution", "").trim()
+                .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+                .orEmpty()
+            val legacyFinalAnswer = json.optString("workedExampleFinalAnswer", "").trim()
+                .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+            val legacyConclusion = json.optString("workedExampleConclusion", "").trim()
+                .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+            val legacySteps = parseWorkedStepsArray(json.optJSONArray("workedExampleSteps"))
+
+            val finalExamples = if (parsedExamples.isNotEmpty()) {
+                parsedExamples
+            } else if (legacyProblem.isNotBlank() || legacySteps.isNotEmpty() || legacyRawSolution.isNotBlank()) {
+                listOf(
+                    LessonExample(
+                        id = "ex_1_${java.util.UUID.randomUUID().toString().take(6)}",
+                        exampleType = LessonExampleType.QUANTITATIVE_WALKTHROUGH,
+                        typeLabel = legacyExampleLabel.ifBlank { LessonExampleType.QUANTITATIVE_WALKTHROUGH.defaultLabel },
+                        title = legacyExampleLabel.ifBlank { "Applied Example" },
+                        contextOrPrompt = legacyProblem,
+                        steps = legacySteps,
+                        finalAnswer = legacyFinalAnswer,
+                        takeaway = legacyConclusion,
+                        solutionSummary = formatWorkedStepsSummary(legacySteps, legacyFinalAnswer, legacyConclusion, legacyRawSolution)
+                    )
+                )
+            } else {
+                emptyList()
+            }
+
+            val primaryEx = finalExamples.firstOrNull()
+            val exampleLabel = primaryEx?.typeLabel?.ifBlank { primaryEx.title } ?: legacyExampleLabel
+            val workedExampleProblem = primaryEx?.contextOrPrompt ?: legacyProblem
+            val parsedWorkedSteps = primaryEx?.steps ?: legacySteps
+            val workedExampleFinalAnswer = primaryEx?.finalAnswer ?: legacyFinalAnswer
+            val workedExampleConclusion = primaryEx?.takeaway ?: legacyConclusion
+            val formattedWorkedSolution = if (primaryEx != null) {
+                primaryEx.solutionSummary.ifBlank {
+                    formatWorkedStepsSummary(primaryEx.steps, primaryEx.finalAnswer, primaryEx.takeaway, "")
                 }
             } else {
-                rawWorkedExampleSolution
+                formatWorkedStepsSummary(legacySteps, legacyFinalAnswer, legacyConclusion, legacyRawSolution)
             }
 
             val takeawaysArr = json.optJSONArray("quickTakeaways") ?: JSONArray()
@@ -2723,13 +2823,90 @@ class FirebaseAiGateway : CognivaAiGateway {
                 .filter { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
                 .take(4)
 
-            val quickCheckQuestion = json.optString("quickCheckQuestion", "").trim()
-            val quickCheckExplanation = json.optString("quickCheckExplanation", "").trim()
+            val parsedPractice = mutableListOf<LessonPracticeQuestion>()
+            val practiceArr = json.optJSONArray("practiceQuestions")
+            if (practiceArr != null) {
+                for (qIdx in 0 until practiceArr.length()) {
+                    val qObj = practiceArr.optJSONObject(qIdx) ?: continue
+                    val qPrompt = qObj.optString("prompt", "").trim()
+                    if (qPrompt.isBlank()) continue
+                    val qFormat = LessonPracticeFormat.fromRaw(qObj.optString("format", "MULTIPLE_CHOICE"))
+                    val qChoicesArr = qObj.optJSONArray("choices") ?: JSONArray()
+                    val qChoices = (0 until qChoicesArr.length())
+                        .map { cIdx -> qChoicesArr.optString(cIdx, "").trim() }
+                        .filter { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+                    val qCorrectIdx = if (qChoices.isNotEmpty()) qObj.optInt("correctChoiceIndex", 0).coerceIn(0, qChoices.lastIndex) else 0
+                    val acceptedNum = if (!qObj.has("acceptedNumericValue") || qObj.isNull("acceptedNumericValue")) {
+                        null
+                    } else {
+                        qObj.optDouble("acceptedNumericValue").takeIf { !it.isNaN() && !it.isInfinite() }
+                    }
+                    val tol = qObj.optDouble("numericToleranceFraction", 0.03).let { if (it.isNaN() || it <= 0.0) 0.03 else it.coerceIn(0.005, 0.25) }
+                    val unit = qObj.optString("expectedUnit", "").trim().takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+                    val rubric = qObj.optString("rubricAnswer", "").trim().takeIf { !it.equals("null", ignoreCase = true) }.orEmpty()
+                    val hint = qObj.optString("hint", "").trim().takeIf { !it.equals("null", ignoreCase = true) }.orEmpty()
+                    val explanation = qObj.optString("explanation", "").trim().takeIf { !it.equals("null", ignoreCase = true) }.orEmpty()
+                    val misconception = qObj.optString("targetedMisconception", "").trim().takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+                    val diffLabel = qObj.optString("difficultyLabel", "").trim().takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+                        ?: "Checkpoint ${parsedPractice.size + 1}"
 
-            val choicesArr = json.optJSONArray("quickCheckChoices") ?: JSONArray()
-            val choices = (0 until choicesArr.length())
-                .map { idx -> choicesArr.optString(idx, "").trim() }
+                    val resolvedFormat = when {
+                        qFormat == LessonPracticeFormat.MULTIPLE_CHOICE && qChoices.size < 2 -> {
+                            if (acceptedNum != null) LessonPracticeFormat.NUMERIC_INPUT else LessonPracticeFormat.SHORT_ANSWER
+                        }
+                        else -> qFormat
+                    }
+                    parsedPractice.add(
+                        LessonPracticeQuestion(
+                            id = "cp_${parsedPractice.size + 1}_${java.util.UUID.randomUUID().toString().take(6)}",
+                            format = resolvedFormat,
+                            difficultyLabel = diffLabel,
+                            prompt = qPrompt,
+                            choices = qChoices,
+                            correctChoiceIndex = qCorrectIdx,
+                            acceptedNumericValue = acceptedNum,
+                            numericToleranceFraction = tol,
+                            expectedUnit = unit,
+                            rubricAnswer = rubric,
+                            hint = hint,
+                            explanation = explanation,
+                            targetedMisconception = misconception
+                        )
+                    )
+                }
+            }
+
+            val legacyQcQuestion = json.optString("quickCheckQuestion", "").trim()
+            val legacyQcExplanation = json.optString("quickCheckExplanation", "").trim()
+            val legacyChoicesArr = json.optJSONArray("quickCheckChoices") ?: JSONArray()
+            val legacyChoices = (0 until legacyChoicesArr.length())
+                .map { idx -> legacyChoicesArr.optString(idx, "").trim() }
                 .filter { it.isNotEmpty() }
+            val legacyCorrectIdx = if (legacyChoices.isNotEmpty()) json.optInt("correctChoiceIndex", 0).coerceIn(0, legacyChoices.lastIndex) else 0
+
+            val finalPractice = if (parsedPractice.isNotEmpty()) {
+                parsedPractice
+            } else if (legacyQcQuestion.isNotBlank() && legacyChoices.isNotEmpty()) {
+                listOf(
+                    LessonPracticeQuestion(
+                        id = "cp_1_${java.util.UUID.randomUUID().toString().take(6)}",
+                        format = LessonPracticeFormat.MULTIPLE_CHOICE,
+                        difficultyLabel = "Concept Check",
+                        prompt = legacyQcQuestion,
+                        choices = legacyChoices,
+                        correctChoiceIndex = legacyCorrectIdx,
+                        explanation = legacyQcExplanation
+                    )
+                )
+            } else {
+                emptyList()
+            }
+
+            val firstMcq = finalPractice.firstOrNull { it.choices.isNotEmpty() }
+            val quickCheckQuestion = firstMcq?.prompt ?: legacyQcQuestion
+            val choices = firstMcq?.choices ?: legacyChoices
+            val safeCorrectIndex = firstMcq?.correctChoiceIndex ?: legacyCorrectIdx
+            val quickCheckExplanation = firstMcq?.explanation ?: legacyQcExplanation
 
             // Derive legacy compatibility fields strictly from returned AI sections (zero fabricated text)
             val conceptJoined = parsedSections
@@ -2748,16 +2925,14 @@ class FirebaseAiGateway : CognivaAiGateway {
             val wordCount = buildList {
                 add(whyItMatters)
                 parsedSections.forEach { add(it.title); add(it.body) }
-                add(workedExampleProblem)
-                add(formattedWorkedSolution)
+                finalExamples.forEach { ex ->
+                    add(ex.title)
+                    add(ex.contextOrPrompt)
+                    add(ex.solutionSummary)
+                }
                 quickTakeaways.forEach { add(it) }
             }.sumOf { it.split(Regex("""\s+""")).count { w -> w.isNotBlank() } }
-            val readMinutes = ((wordCount + 149) / 150).coerceIn(2, 12)
-            val safeCorrectIndex = if (choices.isNotEmpty()) {
-                json.optInt("correctChoiceIndex", 0).coerceIn(0, choices.lastIndex)
-            } else {
-                0
-            }
+            val readMinutes = ((wordCount + 149) / 150).coerceIn(2, 14)
 
             Result.success(
                 CourseSkillLesson(
@@ -2781,7 +2956,9 @@ class FirebaseAiGateway : CognivaAiGateway {
                     prerequisites = prerequisites,
                     sections = parsedSections,
                     exampleLabel = exampleLabel,
-                    quickTakeaways = quickTakeaways
+                    quickTakeaways = quickTakeaways,
+                    examples = finalExamples,
+                    practiceQuestions = finalPractice
                 )
             )
         } catch (e: CancellationException) {
@@ -2795,6 +2972,286 @@ class FirebaseAiGateway : CognivaAiGateway {
                 )
             )
         }
+    }
+
+    override suspend fun generateLessonExample(
+        courseTitle: String,
+        unitTitle: String,
+        skillName: String,
+        skillDescription: String,
+        discipline: Discipline,
+        lessonSummary: String,
+        intent: ExampleGenerationIntent,
+        existingExamples: List<LessonExample>,
+        recentMisconceptions: List<String>,
+        failedCheckpointPrompts: List<String>
+    ): Result<LessonExample> = withContext(Dispatchers.IO) {
+        val existingBlock = if (existingExamples.isEmpty()) {
+            "None yet."
+        } else {
+            existingExamples.takeLast(6).mapIndexed { idx, ex ->
+                "${idx + 1}. [${ex.typeLabel.ifBlank { ex.exampleType.defaultLabel }}] ${ex.title.ifBlank { "Example ${idx + 1}" }} — ${ex.contextOrPrompt.take(180)}"
+            }.joinToString("\n")
+        }
+        val misconceptionBlock = if (recentMisconceptions.isEmpty() && failedCheckpointPrompts.isEmpty()) {
+            "None logged yet — rely purely on the requested pedagogical intent."
+        } else {
+            buildString {
+                if (recentMisconceptions.isNotEmpty()) {
+                    append("Student's observed misconceptions:\n")
+                    recentMisconceptions.take(5).forEach { append("- $it\n") }
+                }
+                if (failedCheckpointPrompts.isNotEmpty()) {
+                    append("Checkpoints recently missed in this lesson:\n")
+                    failedCheckpointPrompts.take(3).forEach { append("- ${it.take(180)}\n") }
+                }
+            }.trim()
+        }
+
+        val prompt = content {
+            text(
+                """
+                You are Cogniva AI, an expert university ${discipline.label} tutor creating ONE fresh, high-yield learning example for a student reading this lesson.
+
+                CONTEXT:
+                - Course: $courseTitle
+                - Unit: $unitTitle
+                - Target Skill: $skillName
+                - Skill Brief: ${skillDescription.ifBlank { skillName }}
+                ${if (lessonSummary.isNotBlank()) "- Lesson Hook: $lessonSummary\n" else ""}
+                STUDENT'S REQUESTED DIRECTION:
+                ${intent.promptInstruction}
+
+                STUDENT DIFFICULTY EVIDENCE (Address any real trouble spots shown here when natural):
+                $misconceptionBlock
+
+                EXISTING EXAMPLES ALREADY SHOWN (MUST BE SUBSTANTIVELY DIFFERENT — never repeat numbers, patients, cases, or code):
+                $existingBlock
+
+                RULES:
+                1. Pick the most authentic `exampleType` and `typeLabel` for ${discipline.label} and "$skillName":
+                   - Quantitative / Math / Physics / Engineering / CS -> `QUANTITATIVE_WALKTHROUGH`, `PROOF_DERIVATION`, or `CODE_TRACE`.
+                   - Biology / Chemistry / Biochemistry / Medicine -> `MECHANISM_TRACE`, `EXPERIMENTAL_DESIGN`, or `CLINICAL_CASE` (leave `equationsLatex: []` and `finalAnswer: ""` unless genuine stoichiometry/kinetics/pH calculations apply).
+                   - Law / Economics / Humanities -> `CASE_ANALYSIS` (leave `equationsLatex: []` and `finalAnswer: ""` unless genuine mathematical modeling applies).
+                2. Put any multi-line, piecewise (`\begin{cases}`), or standalone equations inside `contextOrPrompt` on `${'$'}${'$'}...${'$'}${'$'}` display blocks (double-escaped backslashes in JSON).
+                3. Provide 2 to 5 crisp `steps` (1-2 short sentences each, no "Step N:" prefix in titles) plus a sharp `takeaway`.
+                4. Keep all details factually accurate under ${discipline.label}.
+                """.trimIndent()
+            )
+        }
+
+        try {
+            val response = runWithFallback(primaryLessonExampleModel, fallbackLessonExampleModel) { model ->
+                model.generateContent(prompt)
+            }
+            val rawJson = response.text?.trim().orEmpty()
+            if (rawJson.isBlank()) {
+                return@withContext Result.failure(
+                    IllegalStateException("Gemini returned an empty example response. Please retry.")
+                )
+            }
+            val json = parseAiJsonObject(rawJson)
+            val parsed = parseLessonExampleObject(
+                exObj = json,
+                fallbackIndex = existingExamples.size + 1,
+                intentTag = intent
+            ) ?: return@withContext Result.failure(
+                IllegalStateException("Gemini returned an incomplete example without steps or prompt. Please retry.")
+            )
+            Result.success(parsed)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Dynamic example generation failed for $skillName (${intent.name})", e)
+            Result.failure(
+                IllegalStateException(
+                    e.localizedMessage ?: "Live example generation failed. Please retry.",
+                    e
+                )
+            )
+        }
+    }
+
+    override suspend fun evaluateLessonPracticeAnswer(
+        courseTitle: String,
+        skillName: String,
+        discipline: Discipline,
+        question: LessonPracticeQuestion,
+        studentAnswer: String
+    ): LessonPracticeEvaluation = withContext(Dispatchers.IO) {
+        val trimmed = studentAnswer.trim()
+        if (trimmed.isBlank()) {
+            return@withContext LessonPracticeEvaluation(
+                isCorrect = false,
+                scoreFraction = 0f,
+                feedbackText = "Write an answer or reasoning attempt first so Cogniva can check it.",
+                verificationStatus = VerificationStatus.VERIFIED
+            )
+        }
+
+        val prompt = content {
+            text(
+                """
+                You are Cogniva AI evaluating a university student's response to an in-lesson checkpoint.
+                Discipline: ${discipline.label}
+                Course: $courseTitle
+                Skill: $skillName
+                Question Format: ${question.format.label}
+                Question: ${question.prompt}
+                Expected Answer / Rubric Principle: ${question.rubricAnswer.ifBlank { question.explanation }}
+                ${question.acceptedNumericValue?.let { "Expected Numerical Value: $it ${question.expectedUnit.orEmpty()}\n" } ?: ""}
+                Student's Response: $trimmed
+
+                GRADING RULES:
+                1. Accept equivalent valid formulations, notation, or concise clear explanations that capture the core causal/quantitative principle accurately.
+                2. Give constructive Socratic feedback citing WHY their reasoning works or where the flaw lies. Use `${'$'}...${'$'}` inline LaTeX only where symbols belong.
+                3. If inaccurate, populate `diagnosedMisconception` cleanly (short phrase); otherwise leave it empty.
+                """.trimIndent()
+            )
+        }
+
+        try {
+            val response = runWithFallback(primaryLessonPracticeEvalModel, fallbackLessonPracticeEvalModel) { model ->
+                model.generateContent(prompt)
+            }
+            val rawJson = response.text?.trim().orEmpty()
+            val json = parseAiJsonObject(rawJson)
+            val isCorrect = json.optBoolean("isCorrect", false)
+            val score = json.optDouble("scoreFraction", if (isCorrect) 1.0 else 0.0).toFloat().coerceIn(0f, 1f)
+            val feedback = json.optString("feedbackText", "").trim().ifBlank {
+                if (isCorrect) "Sound reasoning — matches the core principle." else question.explanation.ifBlank { "Review the core principle in the lesson and try again." }
+            }
+            val misconception = json.optString("diagnosedMisconception", "").trim()
+                .takeIf { !isCorrect && it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+            LessonPracticeEvaluation(
+                isCorrect = isCorrect,
+                scoreFraction = score,
+                feedbackText = feedback,
+                diagnosedMisconception = misconception,
+                verificationStatus = VerificationStatus.VERIFIED
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Lesson practice answer evaluation failed", e)
+            LessonPracticeEvaluation(
+                isCorrect = false,
+                scoreFraction = 0f,
+                feedbackText = e.localizedMessage ?: "Live answer evaluation failed. Please retry.",
+                verificationStatus = VerificationStatus.FAILED
+            )
+        }
+    }
+
+    private fun parseWorkedStepsArray(stepsArr: JSONArray?): List<WorkedSolutionStep> {
+        if (stepsArr == null) return emptyList()
+        val parsed = mutableListOf<WorkedSolutionStep>()
+        for (sIdx in 0 until stepsArr.length()) {
+            val sObj = stepsArr.optJSONObject(sIdx) ?: continue
+            val title = sObj.optString("title", "").trim().ifBlank { "Step ${sIdx + 1}" }
+            val explanation = sObj.optString("explanation", "").trim()
+            val eqArr = sObj.optJSONArray("equationsLatex") ?: JSONArray()
+            val eqList = (0 until eqArr.length())
+                .map { eIdx ->
+                    eqArr.optString(eIdx, "")
+                        .trim()
+                        .removePrefix("$$").removeSuffix("$$")
+                        .removePrefix("$").removeSuffix("$")
+                        .trim()
+                }
+                .filter { it.isNotEmpty() }
+            if (explanation.isNotEmpty() || eqList.isNotEmpty()) {
+                parsed.add(
+                    WorkedSolutionStep(
+                        stepNumber = parsed.size + 1,
+                        title = title,
+                        explanation = explanation,
+                        equationsLatex = eqList
+                    )
+                )
+            }
+        }
+        return parsed
+    }
+
+    private fun formatWorkedStepsSummary(
+        steps: List<WorkedSolutionStep>,
+        finalAnswer: String?,
+        conclusion: String?,
+        fallbackSummary: String
+    ): String {
+        if (steps.isEmpty()) return fallbackSummary
+        return buildString {
+            steps.forEachIndexed { idx, step ->
+                if (idx > 0) append("\n\n")
+                append("Step ${step.stepNumber}: ${step.title}")
+                if (step.explanation.isNotBlank()) {
+                    append("\n")
+                    append(step.explanation)
+                }
+                step.equationsLatex.forEach { eq ->
+                    append("\n\n$$")
+                    append(eq)
+                    append("$$")
+                }
+            }
+            finalAnswer?.takeIf { it.isNotBlank() }?.let { ans ->
+                val cleanAns = ans.removePrefix("$$").removeSuffix("$$").removePrefix("$").removeSuffix("$").trim()
+                append("\n\nFinal Answer:\n$$")
+                append(cleanAns)
+                append("$$")
+            }
+            conclusion?.takeIf { it.isNotBlank() }?.let { conc ->
+                append("\n\n")
+                append(conc)
+            }
+        }
+    }
+
+    private fun parseLessonExampleObject(
+        exObj: JSONObject,
+        fallbackIndex: Int,
+        intentTag: ExampleGenerationIntent? = null
+    ): LessonExample? {
+        val exType = LessonExampleType.fromRaw(exObj.optString("exampleType", "QUANTITATIVE_WALKTHROUGH"))
+        val typeLabel = exObj.optString("typeLabel", "").trim()
+            .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+            ?: exType.defaultLabel
+        val title = exObj.optString("title", "").trim()
+            .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+            ?: "$typeLabel $fallbackIndex"
+        val contextOrPrompt = exObj.optString("contextOrPrompt", "").trim()
+            .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+            .orEmpty()
+        val obsArr = exObj.optJSONArray("observations") ?: JSONArray()
+        val observations = (0 until obsArr.length())
+            .map { idx -> obsArr.optString(idx, "").trim() }
+            .filter { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+        val steps = parseWorkedStepsArray(exObj.optJSONArray("steps"))
+        val finalAnswer = exObj.optString("finalAnswer", "").trim()
+            .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+        val takeaway = exObj.optString("takeaway", "").trim()
+            .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+        val rawSummary = exObj.optString("solutionSummary", "").trim()
+            .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+            .orEmpty()
+        if (contextOrPrompt.isBlank() && steps.isEmpty() && rawSummary.isBlank() && observations.isEmpty()) {
+            return null
+        }
+        val summary = formatWorkedStepsSummary(steps, finalAnswer, takeaway, rawSummary)
+        return LessonExample(
+            id = "ex_${fallbackIndex}_${java.util.UUID.randomUUID().toString().take(6)}",
+            exampleType = exType,
+            typeLabel = typeLabel,
+            title = title,
+            contextOrPrompt = contextOrPrompt,
+            observations = observations,
+            steps = steps,
+            finalAnswer = finalAnswer,
+            takeaway = takeaway,
+            solutionSummary = summary,
+            intentTag = intentTag
+        )
     }
 
     override suspend fun generateUnitFlashcards(
@@ -2930,14 +3387,20 @@ class FirebaseAiGateway : CognivaAiGateway {
         discipline: Discipline,
         lesson: CourseSkillLesson,
         history: List<LessonChatMessage>,
-        userMessage: String
+        userMessage: String,
+        activeMisconceptions: List<String>
     ): Flow<String> = flow {
         val systemPrompt = buildString {
-            append("You are an encouraging, clear university tutor answering a student's follow-up questions about the exact lesson they are currently reading.\n")
+            append("You are Cogniva AI, an encouraging, Socratic university tutor guiding a student reading this lesson.\n")
             append("Course: $courseTitle\n")
             append("Unit: $unitTitle\n")
             append("Discipline: ${discipline.label}\n")
             append("Current Lesson: $skillName\n\n")
+            if (activeMisconceptions.isNotEmpty()) {
+                append("OBSERVED STUDENT DIFFICULTIES:\n")
+                activeMisconceptions.take(4).forEach { append("- $it\n") }
+                append("\n")
+            }
             append("--- LESSON CONTEXT ---\n")
             val hook = lesson.whyItMatters.ifBlank { lesson.summaryOverview }
             if (hook.isNotBlank()) append("Why It Matters: $hook\n")
@@ -2945,15 +3408,17 @@ class FirebaseAiGateway : CognivaAiGateway {
                 append("Prerequisites: ${lesson.prerequisites.joinToString(", ")}\n")
             }
             val dynamicSections = lesson.resolvedSections()
-            val perSectionCap = if (dynamicSections.isNotEmpty()) (5600 / dynamicSections.size).coerceIn(700, 2200) else 2000
+            val perSectionCap = if (dynamicSections.isNotEmpty()) (5200 / dynamicSections.size).coerceIn(650, 2000) else 2000
             dynamicSections.forEach { sec ->
                 append("\n[${sec.title}]\n${sec.body.take(perSectionCap)}\n")
             }
-            if (lesson.workedExampleProblem.isNotBlank()) {
-                val exTitle = lesson.exampleLabel.ifBlank { "Example" }
-                append("\n[$exTitle]\n${lesson.workedExampleProblem.take(800)}\n")
-                if (lesson.workedExampleConclusion != null) {
-                    append("Conclusion: ${lesson.workedExampleConclusion}\n")
+            val dynamicExamples = lesson.resolvedExamples()
+            if (dynamicExamples.isNotEmpty()) {
+                append("\n[Learning Examples Shown in Lesson (${dynamicExamples.size})]\n")
+                dynamicExamples.take(4).forEachIndexed { idx, ex ->
+                    append("Example ${idx + 1} (${ex.typeLabel.ifBlank { ex.exampleType.defaultLabel }}): ${ex.title}\n")
+                    if (ex.contextOrPrompt.isNotBlank()) append("Prompt: ${ex.contextOrPrompt.take(600)}\n")
+                    if (ex.takeaway != null) append("Takeaway: ${ex.takeaway}\n")
                 }
             }
             if (lesson.quickTakeaways.isNotEmpty()) {
@@ -2961,11 +3426,11 @@ class FirebaseAiGateway : CognivaAiGateway {
                 lesson.quickTakeaways.forEach { append("- $it\n") }
             }
             append("--- END LESSON CONTEXT ---\n\n")
-            append("TEACHING RULES:\n")
-            append("1. Answer the student's question directly and conversationally—do NOT force a rigid Step 1 / Step 2 solver flow.\n")
-            append("2. Adapt your style naturally to ${discipline.label}; ground explanations accurately in the lesson context above and never invent citations or quote missing sections.\n")
+            append("SOCRATIC TEACHING RULES (COGNIVA IDENTITY):\n")
+            append("1. When the student asks 'how did we get X?' or expresses confusion on an example/checkpoint step, guide them Socratic-style FIRST—clarify the governing premise cleanly and ask ONE pointed guiding question to help them deduce the next link before handing out the full solution (unless they explicitly ask for a concept overview or full derivation).\n")
+            append("2. Adapt your reasoning voice naturally to ${discipline.label}; ground explanations in the lesson context above and address any observed misconceptions directly.\n")
             append("3. Use standard LaTeX (\$...\$ inline, \$\$...\$\$ display) only when mathematical/symbolic notation belongs.\n")
-            append("4. Use short paragraphs, crisp bullet points, and clear subheadings when helpful. Keep responses focused and digestible.")
+            append("4. Keep paragraphs crisp (1-3 sentences), use bullet points or short subheadings when comparing ideas, and encourage active thinking.")
         }
 
         val sanitizedHistory = history

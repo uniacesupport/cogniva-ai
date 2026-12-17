@@ -424,4 +424,33 @@ class MathSegmentParserTest {
         val mboxFix = com.example.ui.components.sanitizeKatexLatex("""\theta = 30\mbox{\circ}""")
         assertEquals("""\theta = 30\mbox{°}""", mboxFix)
     }
+
+    @Test
+    fun stripsControlBackslashSpaceInInlineProse() {
+        val raw = "A parallel circuit consisting of \$R_1 = 6\\ \\Omega\$ and \$R_2 = 3\\ \\Omega\$."
+        val formatted = formatAcademicMathText(raw).text
+        assertTrue("Expected cleaned spacing '6 Ω' in '$formatted'", formatted.contains("6 Ω"))
+        assertTrue("Expected cleaned spacing '3 Ω' in '$formatted'", formatted.contains("3 Ω"))
+        assertTrue("Should not leak literal backslash in '$formatted'", !formatted.contains("\\"))
+    }
+
+    @Test
+    fun handlesDynamicLatexSpacingEscapesWithoutHardcodingUnits() {
+        val varied = formatAcademicMathText(
+            "Circuit uses \$5\\text{ mA}\$, \$12\\,\\text{V}\$, \$4~\\text{k}\\Omega\$, " +
+                "\$8\\hspace{0.5em}\\text{Hz}\$, \$9\\thinspace\\mu\\text{F}\$, and approx ~50 trials (\$\\negthinspace\$)."
+        ).text
+        assertEquals(false, varied.contains("\\"))
+        assertTrue(varied.contains("5 mA"))
+        assertTrue(varied.contains("12 V"))
+        assertTrue(varied.contains("4\u00A0kΩ"))
+        assertTrue(varied.contains("8 Hz"))
+        assertTrue(varied.contains("9 μF"))
+        assertTrue("Standalone approx '~50' should stay intact", varied.contains("~50"))
+
+        val withNbspAfterBackslash = formatAcademicMathText("Load is \$R_L = 10\\\u00A0\\Omega\$ in unwrapped 6\\\u00A0\\Omega form.").text
+        assertEquals(false, withNbspAfterBackslash.contains("\\"))
+        assertTrue(withNbspAfterBackslash.contains("10 Ω"))
+        assertTrue(withNbspAfterBackslash.contains("6 Ω"))
+    }
 }

@@ -32,6 +32,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
@@ -44,6 +45,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.example.ui.theme.EditorialSpacing
+import com.example.ui.theme.StixTwoMathFontFamily
 import org.json.JSONObject
 
 private object KatexRuntimeCache {
@@ -92,6 +95,40 @@ private class KatexJsBridge(
         mainHandler.post {
             onParseError(errorMessage.ifBlank { "KaTeX parse error" })
         }
+    }
+}
+
+/**
+ * Borderless textbook display-math band giving standalone LaTeX equations and multi-line proofs
+ * gentle tonal separation, symmetric margins, and horizontal scroll safety.
+ */
+@Composable
+fun EditorialDisplayMathBand(
+    latex: String,
+    modifier: Modifier = Modifier,
+    style: TextStyle = LocalTextStyle.current,
+    color: Color = Color.Unspecified,
+    alignStart: Boolean = false
+) {
+    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val bandColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isDark) 0.24f else 0.30f)
+    Surface(
+        color = bandColor,
+        shape = RoundedCornerShape(12.dp),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        KatexEquationView(
+            latex = latex,
+            style = style.copy(fontFamily = StixTwoMathFontFamily),
+            color = color,
+            alignStart = alignStart,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(
+                    horizontal = EditorialSpacing.DisplayMathInnerPaddingH,
+                    vertical = EditorialSpacing.DisplayMathInnerPaddingV
+                )
+        )
     }
 }
 
@@ -219,9 +256,9 @@ fun KatexEquationView(
                         mainHandler = mainHandler,
                         onMeasuredDp = { heightCss ->
                             val clamped = if (compact) {
-                                (heightCss + 2f).coerceIn(22f, 360f)
+                                (heightCss + 4f).coerceIn(24f, 360f)
                             } else {
-                                (heightCss + 8f).coerceIn(32f, 560f)
+                                (heightCss + 10f).coerceIn(36f, 640f)
                             }
                             measuredHeightDp = clamped
                             KatexRuntimeCache.heightDpCache.put(cacheKey, clamped)
@@ -254,8 +291,8 @@ fun KatexEquationView(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(
-                    horizontal = if (compact) 0.dp else 6.dp,
-                    vertical = if (compact) 0.dp else 4.dp
+                    horizontal = if (compact) 0.dp else 4.dp,
+                    vertical = if (compact) 0.dp else 2.dp
                 )
                 .height(measuredHeightDp.dp)
         )
@@ -413,7 +450,7 @@ private fun findKatexMatchingBrace(text: String, openIndex: Int): Int {
 
 private fun resolveEquationFontSizeSp(fontSize: TextUnit): Float {
     val base = if (fontSize.isSpecified) fontSize.value else 15f
-    return (base * 1.06f).coerceIn(13f, 22f)
+    return (base * 1.12f).coerceIn(14.5f, 24f)
 }
 
 private fun colorToCssRgba(color: Color): String {
@@ -453,22 +490,32 @@ private fun buildKatexHtml(
       overflow-x: auto;
       overflow-y: hidden;
       -webkit-overflow-scrolling: touch;
-      padding: ${if (compact) "2px 0" else "6px 2px"};
+      padding: ${if (compact) "2px 0" else "6px 4px"};
     }
     #math-root {
       color: $cssColor;
       font-size: ${fontSizePx}px;
-      line-height: 1.3;
+      line-height: 1.48;
       text-align: ${if (alignStart) "left" else "center"};
       min-width: min-content;
     }
     .katex-display {
       margin: 0 !important;
-      padding: ${if (compact) "0" else "3px 0"};
+      padding: ${if (compact) "0" else "6px 4px"};
       ${if (alignStart) "text-align: left !important;" else ""}
     }
     .katex {
-      font-size: ${if (compact) "1.0em" else "1.06em"};
+      font-size: ${if (compact) "1.02em" else "1.10em"};
+    }
+    .katex-display > .katex {
+      line-height: 1.5;
+    }
+    .katex .mtable .mtr > td {
+      padding-top: 0.22em;
+      padding-bottom: 0.22em;
+    }
+    .katex .frac-line {
+      border-bottom-width: 0.055em;
     }
   </style>
 </head>

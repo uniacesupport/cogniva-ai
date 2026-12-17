@@ -13,6 +13,8 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -109,9 +111,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.domain.ai.CourseSkillLesson
 import com.example.domain.ai.DynamicLessonSection
+import com.example.domain.ai.ExampleGenerationIntent
 import com.example.domain.ai.LessonChatMessage
+import com.example.domain.ai.LessonPracticeQuestion
 import com.example.domain.ai.LessonSectionRole
+import com.example.domain.engine.LessonAdaptiveSupport
+import com.example.domain.engine.LessonCheckpointAttemptState
 import com.example.domain.model.Discipline
+import com.example.ui.theme.EditorialSpacing
 import com.example.ui.theme.ScholarCobalt
 import com.example.ui.theme.StatusPartialAmber
 import com.example.ui.theme.StatusPartialContainer
@@ -119,6 +126,8 @@ import com.example.ui.theme.StatusUnavailableCrimson
 import com.example.ui.theme.StatusVerifiedContainer
 import com.example.ui.theme.StatusVerifiedGreen
 import com.example.ui.theme.StixTwoMathFontFamily
+import com.example.ui.theme.scaledRelativeTo
+import com.example.ui.theme.withEditorialLineHeight
 import com.example.ui.viewmodel.CourseGenerationFlowState
 import kotlinx.coroutines.launch
 
@@ -193,6 +202,17 @@ fun CourseLessonOverlay(
     lessonChatMessages: List<LessonChatMessage> = emptyList(),
     isLessonChatStreaming: Boolean = false,
     lessonChatError: String? = null,
+    checkpointStates: Map<String, LessonCheckpointAttemptState> = emptyMap(),
+    activeExampleIntent: ExampleGenerationIntent? = null,
+    exampleGenerationError: String? = null,
+    recentMisconceptions: List<String> = emptyList(),
+    onGenerateExample: (ExampleGenerationIntent) -> Unit = {},
+    onClearExampleError: () -> Unit = {},
+    onSelectCheckpointChoice: (questionId: String, choiceIndex: Int) -> Unit = { _, _ -> },
+    onUpdateCheckpointText: (questionId: String, text: String) -> Unit = { _, _ -> },
+    onToggleCheckpointHint: (questionId: String) -> Unit = {},
+    onSubmitCheckpointAnswer: (LessonPracticeQuestion) -> Unit = {},
+    onResetCheckpointAttempt: (questionId: String) -> Unit = {},
     onSendLessonChat: (String) -> Unit = {},
     onStopLessonChat: () -> Unit = {},
     onClearLessonChat: () -> Unit = {},
@@ -247,20 +267,6 @@ fun CourseLessonOverlay(
     val isMastered = skill.id in course.masteredSkillIds
 
     val listState = rememberLazyListState()
-    var isSolutionRevealed by remember(skill.id) { mutableStateOf(false) }
-    var selectedChoiceIndex by remember(skill.id) { mutableStateOf<Int?>(null) }
-    var isCheckSubmitted by remember(skill.id) { mutableStateOf(false) }
-
-    val isCheckPassed = skill.lesson != null &&
-        isCheckSubmitted &&
-        selectedChoiceIndex == skill.lesson.correctChoiceIndex
-
-    // Automatically mark the skill as Mastered as soon as the student passes the Quick Check
-    LaunchedEffect(isCheckPassed, skill.id) {
-        if (isCheckPassed && !isMastered) {
-            onSetMastery(course.id, skill.id, true)
-        }
-    }
 
     LaunchedEffect(skill.id) {
         listState.scrollToItem(0)
@@ -289,17 +295,19 @@ fun CourseLessonOverlay(
         label = "lesson_read_progress"
     )
 
-    // Compute dynamic section list and exact LazyColumn jump indices from actual lesson content
+    // Compute dynamic section list, examples, checkpoints, and exact LazyColumn jump indices
     val resolvedSections = remember(skill.id, skill.lesson) {
         skill.lesson?.resolvedSections().orEmpty()
+    }
+    val resolvedExamples = remember(skill.id, skill.lesson) {
+        skill.lesson?.resolvedExamples().orEmpty()
+    }
+    val resolvedPracticeQuestions = remember(skill.id, skill.lesson) {
+        skill.lesson?.resolvedPracticeQuestions().orEmpty()
     }
     val whyItMattersText = remember(skill.id, skill.lesson) {
         val l = skill.lesson ?: return@remember ""
         l.whyItMatters.ifBlank { l.summaryOverview }
-    }
-    val hasWorkedExample = remember(skill.id, skill.lesson) {
-        val l = skill.lesson ?: return@remember false
-        l.workedExampleProblem.isNotBlank() || l.workedExampleSteps.isNotEmpty() || l.workedExampleSolution.isNotBlank()
     }
     val hasTakeawaysSection = remember(resolvedSections) {
         resolvedSections.any { it.role == LessonSectionRole.TAKEAWAYS }
@@ -308,9 +316,29 @@ fun CourseLessonOverlay(
         val l = skill.lesson ?: return@remember false
         l.quickTakeaways.isNotEmpty() && !hasTakeawaysSection
     }
-    val hasQuickCheck = remember(skill.id, skill.lesson) {
-        val l = skill.lesson ?: return@remember false
-        l.quickCheckQuestion.isNotBlank() && l.quickCheckChoices.isNotEmpty()
+
+    val failedCheckpointsCount = resolvedPracticeQuestions.count { q -> checkpointStates[q.id]?.evaluation?.isCorrect == false }
+    val hintsUsedCount = resolvedPracticeQuestions.count { q -> checkpointStates[q.id]?.usedHint == true }
+    val independentPassedCount = resolvedPracticeQuestions.count { q ->
+        val st = checkpointStates[q.id]
+        st?.evaluation?.isCorrect == true && !st.usedHint
+    }
+    val suggestedExampleIntent = remember(
+        recentMisconceptions,
+        failedCheckpointsCount,
+        hintsUsedCount,
+        independentPassedCount,
+        resolvedPracticeQuestions.size,
+        resolvedExamples
+    ) {
+        LessonAdaptiveSupport.suggestedExampleIntent(
+            misconceptions = recentMisconceptions,
+            failedCheckpointsCount = failedCheckpointsCount,
+            hintsUsedCount = hintsUsedCount,
+            independentPassedCount = independentPassedCount,
+            totalCheckpointsCount = resolvedPracticeQuestions.size,
+            existingExamples = resolvedExamples
+        )
     }
 
     val jumpTargets = remember(
@@ -318,10 +346,9 @@ fun CourseLessonOverlay(
         resolvedSections,
         whyItMattersText,
         skill.lesson?.prerequisites,
-        hasWorkedExample,
-        skill.lesson?.exampleLabel,
+        resolvedExamples.size,
         showSeparateTakeaways,
-        hasQuickCheck
+        resolvedPracticeQuestions.size
     ) {
         val lesson = skill.lesson ?: return@remember emptyList<Pair<String, Int>>()
         buildList {
@@ -333,16 +360,14 @@ fun CourseLessonOverlay(
                 add(compactJumpLabel(sec.title) to cursor)
                 cursor++
             }
-            if (hasWorkedExample) {
-                add(compactJumpLabel(lesson.exampleLabel.ifBlank { "Example" }) to cursor)
-                cursor++
-            }
+            add((if (resolvedExamples.size > 1) "Examples (${resolvedExamples.size})" else "Examples") to cursor)
+            cursor++
             if (showSeparateTakeaways) {
                 add("Takeaways" to cursor)
                 cursor++
             }
-            if (hasQuickCheck) {
-                add("Check" to cursor)
+            if (resolvedPracticeQuestions.isNotEmpty()) {
+                add((if (resolvedPracticeQuestions.size > 1) "Checkpoints" else "Check") to cursor)
             }
         }
     }
@@ -355,25 +380,26 @@ fun CourseLessonOverlay(
 
     val bodyLargeStyle = MaterialTheme.typography.bodyLarge.copy(
         fontSize = (16f * fontScale).sp,
-        lineHeight = (26f * fontScale).sp
+        lineHeight = (26.5f * fontScale).sp
     )
     val bodyMediumStyle = MaterialTheme.typography.bodyMedium.copy(
         fontSize = (14.5f * fontScale).sp,
         lineHeight = (23.5f * fontScale).sp
     )
 
+    Box(modifier = modifier.fillMaxSize()) {
     Surface(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
             .navigationBarsPadding(),
         color = MaterialTheme.colorScheme.background
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Top Minimal Editorial Header
+            // Top Minimal Borderless Editorial Header
             Surface(
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 1.dp,
+                color = MaterialTheme.colorScheme.background,
+                tonalElevation = 0.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column {
@@ -394,7 +420,7 @@ fun CourseLessonOverlay(
                             )
                         }
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
+                            MathFormattedText(
                                 text = unit?.let { "Unit ${it.unitNumber}: ${it.title}" } ?: course.courseTitle,
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary,
@@ -507,9 +533,9 @@ fun CourseLessonOverlay(
                         },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(2.5.dp),
+                            .height(2.dp),
                         color = ScholarCobalt,
-                        trackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                        trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
                     )
                 }
             }
@@ -532,8 +558,11 @@ fun CourseLessonOverlay(
                     modifier = Modifier
                         .fillMaxSize()
                         .widthIn(max = 700.dp),
-                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 22.dp),
-                    verticalArrangement = Arrangement.spacedBy(26.dp)
+                    contentPadding = PaddingValues(
+                        horizontal = EditorialSpacing.ReaderHorizontalPadding,
+                        vertical = EditorialSpacing.ReaderVerticalPadding
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(EditorialSpacing.SectionGap)
                 ) {
                     // Item 0: Lesson Title + Mastery Toggle
                     item {
@@ -544,52 +573,59 @@ fun CourseLessonOverlay(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Surface(
-                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-                                    shape = RoundedCornerShape(8.dp)
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                    shape = RoundedCornerShape(999.dp)
                                 ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Outlined.MenuBook,
                                             contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            tint = MaterialTheme.colorScheme.primary,
                                             modifier = Modifier.size(14.dp)
                                         )
                                         Text(
                                             text = course.discipline.label,
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                 }
 
-                                OutlinedButton(
+                                Surface(
                                     onClick = { onToggleMastery(course.id, skill.id) },
                                     shape = RoundedCornerShape(999.dp),
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (isMastered) StatusVerifiedGreen else MaterialTheme.colorScheme.outlineVariant
-                                    ),
+                                    color = if (isMastered) {
+                                        StatusVerifiedGreen.copy(alpha = 0.14f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                    },
                                     modifier = Modifier
-                                        .defaultMinSize(minHeight = 40.dp)
+                                        .defaultMinSize(minHeight = 48.dp)
                                         .testTag("lesson_toggle_mastery_button")
                                 ) {
-                                    Icon(
-                                        imageVector = if (isMastered) Icons.Default.CheckCircle else Icons.Outlined.CheckCircleOutline,
-                                        contentDescription = null,
-                                        tint = if (isMastered) StatusVerifiedGreen else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        text = if (isMastered) "Mastered" else "Mark Mastered",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (isMastered) StatusVerifiedGreen else MaterialTheme.colorScheme.onSurface
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isMastered) Icons.Default.CheckCircle else Icons.Outlined.CheckCircleOutline,
+                                            contentDescription = null,
+                                            tint = if (isMastered) StatusVerifiedGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = if (isMastered) "Mastered" else "Mark Mastered",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (isMastered) FontWeight.SemiBold else FontWeight.Medium,
+                                            color = if (isMastered) StatusVerifiedGreen else MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
                                 }
                             }
 
@@ -598,8 +634,9 @@ fun CourseLessonOverlay(
                                 style = MaterialTheme.typography.headlineSmall.copy(
                                     fontFamily = StixTwoMathFontFamily,
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = (24f * fontScale).sp,
-                                    lineHeight = (31f * fontScale).sp
+                                    fontSize = (24.5f * fontScale).sp,
+                                    lineHeight = (32f * fontScale).sp,
+                                    letterSpacing = (-0.2).sp
                                 ),
                                 color = MaterialTheme.colorScheme.onBackground
                             )
@@ -699,7 +736,7 @@ fun CourseLessonOverlay(
                         skill.lesson != null -> {
                             val lesson: CourseSkillLesson = skill.lesson
 
-                            // Item 1: Dynamic Section Quick-Jump Chips
+                            // Item 1: Dynamic Section Quick-Jump Chips (borderless soft pills)
                             if (jumpTargets.isNotEmpty()) {
                                 item {
                                     Row(
@@ -711,20 +748,25 @@ fun CourseLessonOverlay(
                                     ) {
                                         jumpTargets.forEach { (label, itemIdx) ->
                                             Surface(
-                                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
                                                 shape = RoundedCornerShape(999.dp),
-                                                modifier = Modifier.clickable {
+                                                onClick = {
                                                     scope.launch {
                                                         listState.animateScrollToItem(itemIdx)
                                                     }
-                                                }
+                                                },
+                                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                                             ) {
-                                                Text(
-                                                    text = label,
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                                                )
+                                                Box(
+                                                    contentAlignment = Alignment.Center,
+                                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                                ) {
+                                                    Text(
+                                                        text = label,
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -745,7 +787,7 @@ fun CourseLessonOverlay(
                                     ) {
                                         MathFormattedText(
                                             text = whyItMattersText,
-                                            style = bodyMediumStyle.copy(fontWeight = FontWeight.Medium, lineHeight = 23.sp),
+                                            style = bodyMediumStyle.withEditorialLineHeight(1.6f).copy(fontWeight = FontWeight.Medium),
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
                                     }
@@ -772,7 +814,7 @@ fun CourseLessonOverlay(
                                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                                                 shape = RoundedCornerShape(8.dp)
                                             ) {
-                                                Text(
+                                                MathFormattedText(
                                                     text = prereq,
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = MaterialTheme.colorScheme.onSurface,
@@ -813,153 +855,32 @@ fun CourseLessonOverlay(
                                 }
                             }
 
-                            // Interactive Applied Example (Textbook anatomy: PROBLEM / SCENARIO -> walkthrough -> CONCLUSION)
-                            if (hasWorkedExample) {
-                                val resolvedExampleTitle = lesson.exampleLabel.ifBlank { "Applied Example" }
-                                item {
-                                    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-                                    val exampleAccent = if (isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .animateContentSize(animationSpec = tween(durationMillis = 250, easing = FastOutSlowInEasing)),
-                                        verticalArrangement = Arrangement.spacedBy(14.dp)
-                                    ) {
-                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
-                                        Column(
-                                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                                            modifier = Modifier.padding(top = 6.dp)
-                                        ) {
-                                            Text(
-                                                text = "APPLIED EXAMPLE",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                color = exampleAccent,
-                                                letterSpacing = 1.0.sp
-                                            )
-                                            MathFormattedText(
-                                                text = resolvedExampleTitle,
-                                                style = MaterialTheme.typography.titleLarge.copy(
-                                                    fontWeight = FontWeight.Bold
-                                                ),
-                                                color = MaterialTheme.colorScheme.onSurface
+                            // Dynamic Typed Learning Examples (0..N) + Adaptive Difficulty Generator
+                            item(key = "examples_block_${skill.id}") {
+                                LessonExamplesBlock(
+                                    skillId = skill.id,
+                                    skillName = skill.name,
+                                    discipline = course.discipline,
+                                    examples = resolvedExamples,
+                                    activeIntent = activeExampleIntent,
+                                    suggestedIntent = suggestedExampleIntent,
+                                    exampleError = exampleGenerationError,
+                                    bodyMediumStyle = bodyMediumStyle,
+                                    ttsManager = ttsManager,
+                                    ttsState = ttsState,
+                                    onGenerateExample = onGenerateExample,
+                                    onClearError = onClearExampleError,
+                                    onAskTutorAboutExample = { ex ->
+                                        showTutorSheet = true
+                                        if (!isLessonChatStreaming) {
+                                            val label = ex.title.ifBlank { ex.typeLabel.ifBlank { "this example" } }
+                                            onSendLessonChat(
+                                                "Help me think through \"$label\" in this lesson using Socratic guidance before giving away the full answer."
                                             )
                                         }
-                                        if (lesson.workedExampleProblem.isNotBlank()) {
-                                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                Text(
-                                                    text = "PROBLEM / SCENARIO",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    letterSpacing = 0.9.sp
-                                                )
-                                                SmartMathContent(
-                                                    text = lesson.workedExampleProblem,
-                                                    style = bodyMediumStyle.copy(lineHeight = 23.sp),
-                                                    color = MaterialTheme.colorScheme.onSurface
-                                                )
-                                            }
-                                        }
-
-                                        if (lesson.workedExampleSteps.isNotEmpty() || lesson.workedExampleSolution.isNotBlank()) {
-                                            FilledTonalButton(
-                                                onClick = { isSolutionRevealed = !isSolutionRevealed },
-                                                shape = RoundedCornerShape(12.dp),
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .defaultMinSize(minHeight = 48.dp)
-                                                    .testTag("toggle_worked_solution_button")
-                                            ) {
-                                                Icon(
-                                                    imageVector = if (isSolutionRevealed) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                                Spacer(Modifier.width(6.dp))
-                                                Text(
-                                                    if (isSolutionRevealed) "Hide Walkthrough"
-                                                    else "Try Yourself First · Reveal Walkthrough"
-                                                )
-                                            }
-
-                                            AnimatedVisibility(
-                                                visible = isSolutionRevealed,
-                                                enter = fadeIn(tween(220)) + expandVertically(tween(260, easing = FastOutSlowInEasing)),
-                                                exit = fadeOut(tween(180)) + shrinkVertically(tween(220, easing = FastOutSlowInEasing))
-                                            ) {
-                                                Column(
-                                                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                                                    modifier = Modifier.padding(top = 6.dp)
-                                                ) {
-                                                    val parsedSolution = remember(skill.id, lesson) {
-                                                        if (lesson.workedExampleSteps.isNotEmpty()) {
-                                                            SolutionStepParser.fromStructured(
-                                                                steps = lesson.workedExampleSteps,
-                                                                finalAnswer = lesson.workedExampleFinalAnswer,
-                                                                conclusion = lesson.workedExampleConclusion
-                                                            )
-                                                        } else {
-                                                            SolutionStepParser.parseRaw(lesson.workedExampleSolution)
-                                                        }
-                                                    }
-                                                    if (parsedSolution.isStructured) {
-                                                        StructuredSolutionView(
-                                                            solution = parsedSolution,
-                                                            style = bodyMediumStyle,
-                                                            color = MaterialTheme.colorScheme.onSurface,
-                                                            enableProgressiveReveal = true,
-                                                            resetKey = skill.id,
-                                                            ttsActiveHighlightId = ttsState.activeHighlightId,
-                                                            isPlayingAll = ttsState.isPlaying && ttsState.currentTrack?.id?.startsWith("sol_step_") == true,
-                                                            onSpeakStep = if (ttsManager != null) {
-                                                                { solStep: ParsedSolutionStep ->
-                                                                    val stepBody = (solStep.blocks.filterIsInstance<SolutionContentBlock.Equation>().joinToString("\n") { it.latex } + "\n" +
-                                                                        solStep.blocks.filterIsInstance<SolutionContentBlock.Explanation>().joinToString("\n") { it.text }).trim()
-                                                                    ttsManager.playSingle(
-                                                                        TtsTrackItem(
-                                                                            id = "sol_step_${solStep.stepNumber}",
-                                                                            title = "Step ${solStep.stepNumber}: ${solStep.title.ifBlank { "Solution" }}",
-                                                                            subtitle = "Applied Example",
-                                                                            rawContent = stepBody
-                                                                        )
-                                                                    )
-                                                                }
-                                                            } else null,
-                                                            onTogglePlayAll = if (ttsManager != null) {
-                                                                {
-                                                                    if (ttsState.isPlaying && ttsState.currentTrack?.id?.startsWith("sol_step_") == true) {
-                                                                        ttsManager.pause()
-                                                                    } else {
-                                                                        val tracks = parsedSolution.steps.map { s ->
-                                                                            val body = (s.blocks.filterIsInstance<SolutionContentBlock.Equation>().joinToString("\n") { it.latex } + "\n" +
-                                                                                s.blocks.filterIsInstance<SolutionContentBlock.Explanation>().joinToString("\n") { it.text }).trim()
-                                                                            TtsTrackItem(
-                                                                                id = "sol_step_${s.stepNumber}",
-                                                                                title = "Step ${s.stepNumber}: ${s.title.ifBlank { "Solution" }}",
-                                                                                subtitle = "Applied Example",
-                                                                                rawContent = body
-                                                                            )
-                                                                        }
-                                                                        ttsManager.playPlaylist(tracks)
-                                                                    }
-                                                                }
-                                                            } else null,
-                                                            onPracticeExample = { onPracticeSkill(skill.name, course.discipline) }
-                                                        )
-                                                    } else {
-                                                        AcademicMarkdownMathText(
-                                                            text = lesson.workedExampleSolution,
-                                                            style = bodyMediumStyle,
-                                                            color = MaterialTheme.colorScheme.onSurface,
-                                                            accentColor = exampleAccent
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
+                                    },
+                                    onPracticeSimilar = { onPracticeSkill(skill.name, course.discipline) }
+                                )
                             }
 
                             // Crisp Quick Takeaways Callout (only when not already included as a TAKEAWAYS section)
@@ -987,7 +908,7 @@ fun CourseLessonOverlay(
                                                     )
                                                     MathFormattedText(
                                                         text = bullet,
-                                                        style = bodyMediumStyle.copy(lineHeight = 22.sp),
+                                                        style = bodyMediumStyle.withEditorialLineHeight(1.56f),
                                                         color = MaterialTheme.colorScheme.onSurface,
                                                         modifier = Modifier.weight(1f)
                                                     )
@@ -998,211 +919,32 @@ fun CourseLessonOverlay(
                                 }
                             }
 
-                            // Interactive Quick Understanding Check (with Retry button)
-                            if (lesson.quickCheckQuestion.isNotBlank() && lesson.quickCheckChoices.isNotEmpty()) {
-                                item {
-                                    Column(
-                                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Outlined.Quiz,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                            Text(
-                                                text = "QUICK UNDERSTANDING CHECK",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.primary,
-                                                letterSpacing = 0.9.sp
-                                            )
-                                        }
-
-                                        MathFormattedText(
-                                            text = lesson.quickCheckQuestion,
-                                            style = bodyMediumStyle.copy(
-                                                fontWeight = FontWeight.SemiBold,
-                                                lineHeight = 23.sp
-                                            ),
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            elevateStructuralInlineMath = true
-                                        )
-
-                                        lesson.quickCheckChoices.forEachIndexed { idx, choice ->
-                                            val isSelected = selectedChoiceIndex == idx
-                                            val isCorrectChoice = idx == lesson.correctChoiceIndex
-                                            val targetBorderCol = when {
-                                                isCheckSubmitted && isCorrectChoice -> StatusVerifiedGreen
-                                                isCheckSubmitted && isSelected && !isCorrectChoice -> StatusUnavailableCrimson
-                                                isSelected -> MaterialTheme.colorScheme.primary
-                                                else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                            // Progressive In-Lesson Checkpoints (MCQ, Numeric Input, Short Answer, Predict Outcome, Scenario)
+                            if (resolvedPracticeQuestions.isNotEmpty()) {
+                                item(key = "checkpoints_block_${skill.id}") {
+                                    LessonPracticeCheckpointsBlock(
+                                        courseId = course.id,
+                                        skillId = skill.id,
+                                        isMastered = isMastered,
+                                        questions = resolvedPracticeQuestions,
+                                        checkpointStates = checkpointStates,
+                                        bodyMediumStyle = bodyMediumStyle,
+                                        onSelectChoice = onSelectCheckpointChoice,
+                                        onUpdateText = onUpdateCheckpointText,
+                                        onToggleHint = onToggleCheckpointHint,
+                                        onSubmitAnswer = onSubmitCheckpointAnswer,
+                                        onResetAttempt = onResetCheckpointAttempt,
+                                        onSetMastery = onSetMastery,
+                                        onAskTutorAboutCheckpoint = { cp ->
+                                            showTutorSheet = true
+                                            if (!isLessonChatStreaming) {
+                                                onSendLessonChat(
+                                                    "I'm stuck on this checkpoint question: \"${cp.prompt.take(180)}\". Can you guide me Socratic-style without giving away the answer?"
+                                                )
                                             }
-                                            val isDarkChoiceSurface = MaterialTheme.colorScheme.background.luminance() < 0.5f
-                                            val targetBgCol = when {
-                                                isCheckSubmitted && isCorrectChoice -> if (isDarkChoiceSurface) StatusVerifiedGreen.copy(alpha = 0.16f) else StatusVerifiedContainer.copy(alpha = 0.55f)
-                                                isCheckSubmitted && isSelected && !isCorrectChoice -> if (isDarkChoiceSurface) StatusUnavailableCrimson.copy(alpha = 0.18f) else MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
-                                                isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (isDarkChoiceSurface) 0.38f else 0.45f)
-                                                else -> MaterialTheme.colorScheme.surface
-                                            }
-                                            val borderCol by animateColorAsState(
-                                                targetValue = targetBorderCol,
-                                                animationSpec = tween(durationMillis = AcademicMotion.FAST_DURATION_MS),
-                                                label = "choice_border_${idx}"
-                                            )
-                                            val bgCol by animateColorAsState(
-                                                targetValue = targetBgCol,
-                                                animationSpec = tween(durationMillis = AcademicMotion.FAST_DURATION_MS),
-                                                label = "choice_bg_${idx}"
-                                            )
-                                            Surface(
-                                                color = bgCol,
-                                                shape = RoundedCornerShape(12.dp),
-                                                border = BorderStroke(
-                                                    if (isSelected || (isCheckSubmitted && isCorrectChoice)) 1.5.dp else 1.dp,
-                                                    borderCol
-                                                ),
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .defaultMinSize(minHeight = 48.dp)
-                                                    .clickable(enabled = !isCheckSubmitted) {
-                                                        selectedChoiceIndex = idx
-                                                    }
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                                ) {
-                                                    Surface(
-                                                        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                                                        shape = RoundedCornerShape(999.dp),
-                                                        modifier = Modifier.size(24.dp)
-                                                    ) {
-                                                        Box(contentAlignment = Alignment.Center) {
-                                                            Text(
-                                                                text = ('A' + idx).toString(),
-                                                                style = MaterialTheme.typography.labelSmall,
-                                                                fontWeight = FontWeight.Bold,
-                                                                color = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-                                                            )
-                                                        }
-                                                    }
-                                                    MathFormattedText(
-                                                        text = choice,
-                                                        style = bodyMediumStyle,
-                                                        color = MaterialTheme.colorScheme.onSurface,
-                                                        modifier = Modifier.weight(1f)
-                                                    )
-                                                }
-                                            }
-                                        }
-
-                                        AnimatedContent(
-                                            targetState = isCheckSubmitted,
-                                            transitionSpec = { AcademicMotion.choiceFeedbackTransform() },
-                                            label = "quick_check_feedback"
-                                        ) { submitted ->
-                                            if (!submitted) {
-                                                Button(
-                                                    onClick = { isCheckSubmitted = true },
-                                                    enabled = selectedChoiceIndex != null,
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .defaultMinSize(minHeight = 48.dp)
-                                                        .testTag("submit_lesson_quick_check")
-                                                ) {
-                                                    Text("Check Answer")
-                                                }
-                                            } else {
-                                                val gotItRight = selectedChoiceIndex == lesson.correctChoiceIndex
-                                                EditorialAccentCallout(
-                                                    label = if (gotItRight) "SPOT ON" else "NOT QUITE — REVIEW",
-                                                    icon = if (gotItRight) Icons.Default.CheckCircle else Icons.Rounded.WarningAmber,
-                                                    accentColor = if (gotItRight) StatusVerifiedGreen else StatusPartialAmber,
-                                                    containerColor = if (gotItRight) {
-                                                        StatusVerifiedContainer.copy(alpha = 0.55f)
-                                                    } else {
-                                                        StatusPartialContainer.copy(alpha = 0.45f)
-                                                    }
-                                                ) {
-                                                    if (lesson.quickCheckExplanation.isNotBlank()) {
-                                                        SmartMathContent(
-                                                            text = lesson.quickCheckExplanation,
-                                                            style = MaterialTheme.typography.bodySmall.copy(lineHeight = 20.sp),
-                                                            color = MaterialTheme.colorScheme.onSurface
-                                                        )
-                                                    }
-                                                    FlowRow(
-                                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                                                        modifier = Modifier.padding(top = 2.dp)
-                                                    ) {
-                                                        if (isMastered) {
-                                                            Surface(
-                                                                color = StatusVerifiedGreen.copy(alpha = 0.14f),
-                                                                shape = RoundedCornerShape(8.dp),
-                                                                border = BorderStroke(1.dp, StatusVerifiedGreen.copy(alpha = 0.3f))
-                                                            ) {
-                                                                Row(
-                                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                                                    verticalAlignment = Alignment.CenterVertically,
-                                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                                                ) {
-                                                                    Icon(
-                                                                        imageVector = Icons.Default.CheckCircle,
-                                                                        contentDescription = null,
-                                                                        tint = StatusVerifiedGreen,
-                                                                        modifier = Modifier.size(16.dp)
-                                                                    )
-                                                                    Text(
-                                                                        text = "Mastered · Quick Check Passed",
-                                                                        style = MaterialTheme.typography.labelMedium,
-                                                                        fontWeight = FontWeight.SemiBold,
-                                                                        color = StatusVerifiedGreen
-                                                                    )
-                                                                }
-                                                            }
-                                                        } else if (gotItRight) {
-                                                            FilledTonalButton(
-                                                                onClick = { onSetMastery(course.id, skill.id, true) },
-                                                                modifier = Modifier.defaultMinSize(minHeight = 44.dp)
-                                                            ) {
-                                                                Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                                Spacer(Modifier.width(6.dp))
-                                                                Text("Mark Mastered")
-                                                            }
-                                                        }
-                                                        TextButton(
-                                                            onClick = {
-                                                                selectedChoiceIndex = null
-                                                                isCheckSubmitted = false
-                                                            },
-                                                            modifier = Modifier.testTag("retry_lesson_quick_check")
-                                                        ) {
-                                                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                            Spacer(Modifier.width(4.dp))
-                                                            Text("Try Again")
-                                                        }
-                                                        TextButton(
-                                                            onClick = onOpenPracticeQuiz,
-                                                            modifier = Modifier.testTag("lesson_quick_check_adaptive_quiz_button")
-                                                        ) {
-                                                            Icon(Icons.Outlined.Quiz, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                            Spacer(Modifier.width(4.dp))
-                                                            Text("Take Adaptive Quiz")
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
+                                        },
+                                        onOpenPracticeQuiz = onOpenPracticeQuiz
+                                    )
                                 }
                             }
 
@@ -1214,7 +956,7 @@ fun CourseLessonOverlay(
                                         .fillMaxWidth()
                                         .padding(bottom = 10.dp)
                                 ) {
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                                     Text(
                                         text = "Questions or ready to apply this?",
                                         style = MaterialTheme.typography.titleSmall,
@@ -1245,6 +987,7 @@ fun CourseLessonOverlay(
                                     ) {
                                         Button(
                                             onClick = { onPracticeSkill(skill.name, course.discipline) },
+                                            shape = RoundedCornerShape(12.dp),
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .defaultMinSize(minHeight = 48.dp)
@@ -1254,8 +997,9 @@ fun CourseLessonOverlay(
                                             Spacer(Modifier.width(6.dp))
                                             Text("Practice", maxLines = 1)
                                         }
-                                        OutlinedButton(
+                                        FilledTonalButton(
                                             onClick = onOpenPracticeQuiz,
+                                            shape = RoundedCornerShape(12.dp),
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .defaultMinSize(minHeight = 48.dp)
@@ -1282,63 +1026,76 @@ fun CourseLessonOverlay(
                 )
             }
 
-            // Bottom Prev / Next Skill Bar
+            // Borderless Bottom Prev / Next Skill Bar
             Surface(
-                color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 2.dp,
+                color = MaterialTheme.colorScheme.background,
+                tonalElevation = 0.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedButton(
-                        onClick = { onNavigateSkill(-1) },
-                        enabled = hasPrev,
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+                    Row(
                         modifier = Modifier
-                            .defaultMinSize(minHeight = 48.dp)
-                            .testTag("lesson_prev_skill_button")
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Previous")
-                    }
+                        TextButton(
+                            onClick = { onNavigateSkill(-1) },
+                            enabled = hasPrev,
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("lesson_prev_skill_button")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Previous")
+                        }
 
-                    Button(
-                        onClick = { onNavigateSkill(1) },
-                        enabled = hasNext,
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 48.dp)
-                            .testTag("lesson_next_skill_button")
-                    ) {
-                        Text("Next Lesson")
-                        Spacer(Modifier.width(6.dp))
-                        Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Button(
+                            onClick = { onNavigateSkill(1) },
+                            enabled = hasNext,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("lesson_next_skill_button")
+                        ) {
+                            Text("Next Lesson")
+                            Spacer(Modifier.width(6.dp))
+                            Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
                     }
                 }
             }
         }
     }
 
-    if (showTutorSheet && skill.lesson != null) {
-        LessonTutorSheet(
-            skillName = skill.name,
-            courseTitle = course.courseTitle,
-            sectionTitles = resolvedSections.map { it.title },
-            exampleLabel = if (hasWorkedExample) skill.lesson.exampleLabel.ifBlank { "Example" } else "",
-            hasTakeaways = skill.lesson.quickTakeaways.isNotEmpty() || hasTakeawaysSection,
-            messages = lessonChatMessages,
-            isStreaming = isLessonChatStreaming,
-            errorMessage = lessonChatError,
-            onSendMessage = onSendLessonChat,
-            onStopStreaming = onStopLessonChat,
-            onClearChat = onClearLessonChat,
-            onRetryLast = onRetryLessonChat,
-            onDismiss = { showTutorSheet = false }
-        )
+        AnimatedVisibility(
+            visible = showTutorSheet && skill.lesson != null,
+            enter = fadeIn(tween(180)) + slideInVertically(tween(240)) { it / 3 },
+            exit = fadeOut(tween(150)) + slideOutVertically(tween(200)) { it / 3 },
+            modifier = Modifier.fillMaxSize()
+        ) {
+            skill.lesson?.let { lesson ->
+                val firstExLabel = resolvedExamples.firstOrNull()?.let { it.typeLabel.ifBlank { it.title } }.orEmpty()
+                LessonTutorSheet(
+                    skillName = skill.name,
+                    courseTitle = course.courseTitle,
+                    sectionTitles = resolvedSections.map { it.title },
+                    exampleLabel = firstExLabel,
+                    hasTakeaways = lesson.quickTakeaways.isNotEmpty() || hasTakeawaysSection,
+                    messages = lessonChatMessages,
+                    isStreaming = isLessonChatStreaming,
+                    errorMessage = lessonChatError,
+                    onSendMessage = onSendLessonChat,
+                    onStopStreaming = onStopLessonChat,
+                    onClearChat = onClearLessonChat,
+                    onRetryLast = onRetryLessonChat,
+                    onDismiss = { showTutorSheet = false }
+                )
+            }
+        }
     }
 }
 
@@ -1373,7 +1130,7 @@ private fun DynamicSectionBlock(
             ) {
                 AcademicMarkdownMathText(
                     text = section.body,
-                    style = bodyMediumStyle.copy(lineHeight = 23.sp),
+                    style = bodyMediumStyle,
                     color = MaterialTheme.colorScheme.onSurface,
                     accentColor = trapAccent
                 )
@@ -1390,7 +1147,7 @@ private fun DynamicSectionBlock(
             ) {
                 AcademicMarkdownMathText(
                     text = section.body,
-                    style = bodyMediumStyle.copy(lineHeight = 23.sp),
+                    style = bodyMediumStyle,
                     color = MaterialTheme.colorScheme.onSurface,
                     accentColor = cobaltAccent
                 )
@@ -1400,6 +1157,7 @@ private fun DynamicSectionBlock(
             OpenLessonSection(
                 eyebrow = eyebrow,
                 title = section.title,
+                bodyReferenceStyle = bodyMediumStyle,
                 accentColor = cyanAccent,
                 showTopDivider = showTopDivider,
                 isSpeaking = isSpeaking,
@@ -1407,7 +1165,7 @@ private fun DynamicSectionBlock(
             ) {
                 AcademicMarkdownMathText(
                     text = section.body,
-                    style = bodyMediumStyle.copy(lineHeight = 23.sp),
+                    style = bodyMediumStyle,
                     color = MaterialTheme.colorScheme.onSurface,
                     accentColor = cyanAccent
                 )
@@ -1417,6 +1175,7 @@ private fun DynamicSectionBlock(
             OpenLessonSection(
                 eyebrow = eyebrow,
                 title = section.title,
+                bodyReferenceStyle = bodyMediumStyle,
                 accentColor = violetAccent,
                 showTopDivider = showTopDivider,
                 isSpeaking = isSpeaking,
@@ -1424,7 +1183,7 @@ private fun DynamicSectionBlock(
             ) {
                 AcademicMarkdownMathText(
                     text = section.body,
-                    style = bodyMediumStyle.copy(lineHeight = 23.sp),
+                    style = bodyMediumStyle,
                     color = MaterialTheme.colorScheme.onSurface,
                     accentColor = violetAccent
                 )
@@ -1434,6 +1193,7 @@ private fun DynamicSectionBlock(
             OpenLessonSection(
                 eyebrow = eyebrow,
                 title = section.title,
+                bodyReferenceStyle = bodyMediumStyle,
                 accentColor = cyanAccent,
                 showTopDivider = showTopDivider,
                 isSpeaking = isSpeaking,
@@ -1441,7 +1201,7 @@ private fun DynamicSectionBlock(
             ) {
                 AcademicMarkdownMathText(
                     text = section.body,
-                    style = bodyMediumStyle.copy(lineHeight = 23.sp),
+                    style = bodyMediumStyle,
                     color = MaterialTheme.colorScheme.onSurface,
                     accentColor = cyanAccent
                 )
@@ -1451,6 +1211,7 @@ private fun DynamicSectionBlock(
             OpenLessonSection(
                 eyebrow = eyebrow,
                 title = section.title,
+                bodyReferenceStyle = bodyMediumStyle,
                 accentColor = violetAccent,
                 showTopDivider = showTopDivider,
                 isSpeaking = isSpeaking,
@@ -1458,7 +1219,7 @@ private fun DynamicSectionBlock(
             ) {
                 AcademicMarkdownMathText(
                     text = section.body,
-                    style = bodyMediumStyle.copy(lineHeight = 23.sp),
+                    style = bodyMediumStyle,
                     color = MaterialTheme.colorScheme.onSurface,
                     accentColor = violetAccent
                 )
@@ -1468,6 +1229,7 @@ private fun DynamicSectionBlock(
             OpenLessonSection(
                 eyebrow = eyebrow,
                 title = section.title,
+                bodyReferenceStyle = bodyMediumStyle,
                 accentColor = violetAccent,
                 showTopDivider = showTopDivider,
                 isSpeaking = isSpeaking,
@@ -1475,7 +1237,7 @@ private fun DynamicSectionBlock(
             ) {
                 AcademicMarkdownMathText(
                     text = section.body,
-                    style = bodyLargeStyle.copy(lineHeight = 25.sp),
+                    style = bodyLargeStyle,
                     color = MaterialTheme.colorScheme.onSurface,
                     accentColor = violetAccent
                 )
@@ -1492,6 +1254,7 @@ private fun DynamicSectionBlock(
 private fun OpenLessonSection(
     eyebrow: String,
     title: String,
+    bodyReferenceStyle: androidx.compose.ui.text.TextStyle,
     accentColor: Color,
     showTopDivider: Boolean,
     isSpeaking: Boolean = false,
@@ -1500,7 +1263,7 @@ private fun OpenLessonSection(
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(EditorialSpacing.SectionInnerGap)
     ) {
         if (showTopDivider) {
             HorizontalDivider(
@@ -1521,15 +1284,15 @@ private fun OpenLessonSection(
                     text = eyebrow,
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontWeight = FontWeight.Bold,
-                        letterSpacing = 1.0.sp
+                        letterSpacing = EditorialSpacing.EyebrowTracking
                     ),
                     color = accentColor
                 )
                 MathFormattedText(
                     text = title,
-                    style = MaterialTheme.typography.titleLarge.copy(
-                        fontWeight = FontWeight.Bold
-                    ),
+                    style = MaterialTheme.typography.titleLarge
+                        .scaledRelativeTo(bodyReferenceStyle, lineHeightRatio = 1.35f)
+                        .copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.onSurface
                 )
             }
@@ -1574,8 +1337,11 @@ internal fun EditorialAccentCallout(
         Column(
             modifier = Modifier
                 .weight(1f)
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(
+                    horizontal = EditorialSpacing.CalloutPaddingH,
+                    vertical = EditorialSpacing.CalloutPaddingV
+                ),
+            verticalArrangement = Arrangement.spacedBy(EditorialSpacing.CalloutInnerGap)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1598,7 +1364,7 @@ internal fun EditorialAccentCallout(
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                         color = accentColor,
-                        letterSpacing = 0.8.sp
+                        letterSpacing = EditorialSpacing.SubtleEyebrowTracking
                     )
                 }
                 if (onSpeak != null) {
@@ -1641,29 +1407,30 @@ internal fun buildLessonTtsPlaylist(
             )
         )
     }
-    if (lesson.workedExampleSteps.isNotEmpty()) {
-        val exTitle = lesson.exampleLabel.ifBlank { "Applied Example" }
-        lesson.workedExampleSteps.forEach { step ->
-            val stepBody = (step.equationsLatex.joinToString("\n") + "\n" + step.explanation).trim()
+    lesson.resolvedExamples().forEachIndexed { idx, ex ->
+        val exTitle = ex.title.ifBlank { ex.typeLabel.ifBlank { "Example ${idx + 1}" } }
+        if (ex.steps.isNotEmpty()) {
+            ex.steps.forEach { step ->
+                val stepBody = (step.equationsLatex.joinToString("\n") + "\n" + step.explanation).trim()
+                list.add(
+                    TtsTrackItem(
+                        id = "sol_step_${ex.id}_${step.stepNumber}",
+                        title = "Step ${step.stepNumber}: ${step.title.ifBlank { "Solution" }}",
+                        subtitle = exTitle,
+                        rawContent = stepBody
+                    )
+                )
+            }
+        } else if (ex.solutionSummary.isNotBlank() || ex.contextOrPrompt.isNotBlank()) {
             list.add(
                 TtsTrackItem(
-                    id = "sol_step_${step.stepNumber}",
-                    title = "Step ${step.stepNumber}: ${step.title.ifBlank { "Solution" }}",
-                    subtitle = exTitle,
-                    rawContent = stepBody
+                    id = "lesson_example_${ex.id}",
+                    title = exTitle,
+                    subtitle = ex.typeLabel.ifBlank { "Learning Example" },
+                    rawContent = (ex.contextOrPrompt + "\n\n" + ex.solutionSummary).trim()
                 )
             )
         }
-    } else if (lesson.workedExampleSolution.isNotBlank()) {
-        val exTitle = lesson.exampleLabel.ifBlank { "Applied Example" }
-        list.add(
-            TtsTrackItem(
-                id = "lesson_example",
-                title = exTitle,
-                subtitle = "Worked Walkthrough",
-                rawContent = (lesson.workedExampleProblem + "\n\n" + lesson.workedExampleSolution).trim()
-            )
-        )
     }
     if (lesson.quickTakeaways.isNotEmpty()) {
         list.add(
@@ -1675,13 +1442,14 @@ internal fun buildLessonTtsPlaylist(
             )
         )
     }
-    if (lesson.quickCheckQuestion.isNotBlank()) {
+    val firstCp = lesson.resolvedPracticeQuestions().firstOrNull()
+    if (firstCp != null && firstCp.prompt.isNotBlank()) {
         list.add(
             TtsTrackItem(
                 id = "lesson_quickcheck",
-                title = "Quick Check Question",
-                subtitle = "Comprehension",
-                rawContent = lesson.quickCheckQuestion
+                title = "Checkpoint Question",
+                subtitle = firstCp.difficultyLabel.ifBlank { "Comprehension" },
+                rawContent = firstCp.prompt
             )
         )
     }

@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -20,6 +21,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
+import com.example.ui.theme.EditorialSpacing
 import com.example.ui.theme.StixTwoMathFontFamily
 
 private val LATEX_SYMBOLS = listOf(
@@ -169,10 +171,10 @@ private val MULTI_CHAR_UNITS = setOf(
 
 private val SINGLE_CHAR_UNITS = setOf("m", "s", "g", "N", "J", "W", "V", "A", "K", "C", "L", "h", "F", "Ω")
 
-private val SUBSCRIPT_BASELINE = BaselineShift(-0.16f)
-private val SUPERSCRIPT_BASELINE = BaselineShift(0.28f)
-private val FRAC_NUM_BASELINE = BaselineShift(0.14f)
-private val FRAC_DEN_BASELINE = BaselineShift(-0.08f)
+private val SUBSCRIPT_BASELINE = BaselineShift(-0.18f)
+private val SUPERSCRIPT_BASELINE = BaselineShift(0.30f)
+private val FRAC_NUM_BASELINE = BaselineShift(0.16f)
+private val FRAC_DEN_BASELINE = BaselineShift(-0.10f)
 private val ITALIC_MATH_LETTER_SPACING = 0.04.em
 
 private val NUMERIC_UNIT_BIND_REGEX = Regex(
@@ -210,7 +212,7 @@ fun formatAcademicMathText(raw: String): AnnotatedString {
         for (idx in runs.indices) {
             val run = runs[idx]
             if (run.text.isEmpty()) continue
-            val normalized = normalizeAcademicChunk(run.text)
+            val normalized = normalizeAcademicChunk(run.text, inMathMode = run.isMath)
             val prevIsMath = idx > 0 && runs[idx - 1].isMath
             val bodyText = if (!run.isMath && prevIsMath && normalized.startsWith(' ')) {
                 withStyle(
@@ -369,7 +371,18 @@ private fun splitInlineRuns(raw: String): List<InlineRun> {
     return runs
 }
 
-private fun normalizeAcademicChunk(chunk: String): String {
+private val DYNAMIC_SPACING_CMD_REGEX = Regex(
+    """(?<!\\)(?:[ \u00A0]?\\[ \u00A0]|\\(?:thinspace|enspace|medspace|thickspace|enskip|hfill|ignorespaces)(?![A-Za-z]))"""
+)
+private val NEG_SPACING_CMD_REGEX = Regex(
+    """(?<!\\)\\(?:negthinspace|negmedspace|negthickspace)(?![A-Za-z])"""
+)
+private val HSPACE_KERN_REGEX = Regex(
+    """(?<!\\)\\(?:hspace\*?\{[^{}]*\}|hphantom\{[^{}]*\}|phantom\{[^{}]*\}|m?kern\s*[+-]?\d+(?:\.\d+)?\s*(?:em|ex|pt|px|mu|mm|cm))"""
+)
+private val LATEX_TIE_PROSE_REGEX = Regex("""(?<=[A-Za-z0-9)\]}])~(?=[\\A-Za-z])""")
+
+private fun normalizeAcademicChunk(chunk: String, inMathMode: Boolean = false): String {
     var normalized = chunk
 
     // Normalize inline \ce{...} chemistry formulas as upright protected spans with subscripts/arrows
@@ -424,6 +437,14 @@ private fun normalizeAcademicChunk(chunk: String): String {
         .replace("\\:", " ")
         .replace("\\,", " ")
         .replace("\\!", "")
+    normalized = HSPACE_KERN_REGEX.replace(normalized, " ")
+    normalized = NEG_SPACING_CMD_REGEX.replace(normalized, "")
+    normalized = DYNAMIC_SPACING_CMD_REGEX.replace(normalized, " ")
+    normalized = if (inMathMode) {
+        normalized.replace('~', '\u00A0')
+    } else {
+        LATEX_TIE_PROSE_REGEX.replace(normalized, "\u00A0")
+    }
 
     // Vector, hat, and bar accents
     normalized = replaceBraceCommand(normalized, setOf("\\vec", "\\overrightarrow"), argCount = 1) { args ->
@@ -645,7 +666,7 @@ private fun AnnotatedString.Builder.appendFormattedLoop(
                         cleanArg.length == 1 && (cleanArg[0] in 'a'..'z' || cleanArg[0] in 'A'..'Z')
                     withStyle(
                         SpanStyle(
-                            fontSize = 0.68.em,
+                            fontSize = 0.72.em,
                             baselineShift = if (isSub) SUBSCRIPT_BASELINE else SUPERSCRIPT_BASELINE,
                             fontFamily = StixTwoMathFontFamily,
                             fontStyle = if (argItalic) FontStyle.Italic else FontStyle.Normal
@@ -709,7 +730,7 @@ private fun AnnotatedString.Builder.appendFormattedLoop(
                             cleanArg.length == 1 && (cleanArg[0] in 'a'..'z' || cleanArg[0] in 'A'..'Z')
                         withStyle(
                             SpanStyle(
-                                fontSize = 0.68.em,
+                                fontSize = 0.72.em,
                                 baselineShift = if (isSub) SUBSCRIPT_BASELINE else SUPERSCRIPT_BASELINE,
                                 fontFamily = StixTwoMathFontFamily,
                                 fontStyle = if (argItalic) FontStyle.Italic else FontStyle.Normal
@@ -1022,7 +1043,7 @@ fun MathFormattedText(
     } else {
         Column(
             modifier = modifier,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(EditorialSpacing.ListItemGap)
         ) {
             segments.forEach { segment ->
                 when (segment) {
@@ -1035,10 +1056,11 @@ fun MathFormattedText(
                         )
                     }
                     is MathSegment.DisplayMath -> {
-                        KatexEquationView(
+                        EditorialDisplayMathBand(
                             latex = segment.latex,
                             style = style,
-                            color = color
+                            color = color,
+                            modifier = Modifier.padding(vertical = 2.dp)
                         )
                     }
                 }

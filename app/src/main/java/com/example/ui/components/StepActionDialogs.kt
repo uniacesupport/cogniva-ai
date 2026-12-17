@@ -244,7 +244,7 @@ fun StepClarifyDialog(
                     fontWeight = FontWeight.SemiBold
                 )
                 if (step.title.isNotBlank()) {
-                    Text(
+                    MathFormattedText(
                         text = step.title,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -456,7 +456,7 @@ fun StepDisputeDialog(
                     fontWeight = FontWeight.SemiBold
                 )
                 if (step.title.isNotBlank()) {
-                    Text(
+                    MathFormattedText(
                         text = step.title,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -26,8 +26,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.domain.math.MathDelimiterSanitizer
+import com.example.ui.theme.EditorialSpacing
 import com.example.ui.theme.ScholarCobalt
 import com.example.ui.theme.StatusVerifiedGreen
+import com.example.ui.theme.withEditorialLineHeight
 
 internal data class ParsedRevealedStep(
     val goal: String,
@@ -147,6 +149,7 @@ internal fun parseRevealedStepContent(
 internal fun RevealedStepBlock(
     parsed: ParsedRevealedStep,
     modifier: Modifier = Modifier,
+    headerLabel: String = "REVEALED STEP",
     onSpeakStep: (() -> Unit)? = null,
     isSpeaking: Boolean = false
 ) {
@@ -177,8 +180,11 @@ internal fun RevealedStepBlock(
         Column(
             modifier = Modifier
                 .weight(1f)
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(
+                    horizontal = EditorialSpacing.CalloutPaddingH,
+                    vertical = EditorialSpacing.CalloutPaddingV
+                ),
+            verticalArrangement = Arrangement.spacedBy(EditorialSpacing.ProofInnerGap)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -186,11 +192,11 @@ internal fun RevealedStepBlock(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "REVEALED STEP",
+                    text = headerLabel,
                     style = MaterialTheme.typography.labelSmall,
                     color = accent,
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.9.sp
+                    letterSpacing = EditorialSpacing.EyebrowTracking
                 )
                 if (onSpeakStep != null) {
                     StepSpeakerButton(
@@ -202,17 +208,17 @@ internal fun RevealedStepBlock(
             }
 
             if (parsed.goal.isNotBlank()) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
                         text = "GOAL",
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.8.sp
+                        letterSpacing = EditorialSpacing.SubtleEyebrowTracking
                     )
                     MathFormattedText(
                         text = parsed.goal,
-                        style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp),
+                        style = MaterialTheme.typography.bodySmall.withEditorialLineHeight(1.52f, 12.5f),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -221,7 +227,7 @@ internal fun RevealedStepBlock(
             if (parsed.explanation.isNotBlank()) {
                 AcademicMarkdownMathText(
                     text = parsed.explanation,
-                    style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
+                    style = MaterialTheme.typography.bodyMedium.withEditorialLineHeight(1.58f, 14.5f),
                     color = MaterialTheme.colorScheme.onSurface,
                     accentColor = accent
                 )
@@ -231,17 +237,14 @@ internal fun RevealedStepBlock(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                        .padding(vertical = 2.dp),
+                    verticalArrangement = Arrangement.spacedBy(EditorialSpacing.DisplayMathVertical)
                 ) {
                     parsed.equationsLatex.forEach { latex ->
-                        KatexEquationView(
+                        EditorialDisplayMathBand(
                             latex = latex,
                             style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp)
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
@@ -249,17 +252,17 @@ internal fun RevealedStepBlock(
 
             if (parsed.whyValid.isNotBlank()) {
                 HorizontalDivider(color = dividerColor)
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = "WHY IT WORKS",
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontWeight = FontWeight.Bold,
-                        letterSpacing = 0.8.sp
+                        letterSpacing = EditorialSpacing.SubtleEyebrowTracking
                     )
                     MathFormattedText(
                         text = parsed.whyValid,
-                        style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp),
+                        style = MaterialTheme.typography.bodySmall.withEditorialLineHeight(1.52f, 12.5f),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -273,22 +276,21 @@ internal fun RevealedStepBlock(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
                             text = "RESULT",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                             color = resultAccent,
                             fontWeight = FontWeight.Bold,
-                            letterSpacing = 0.8.sp
+                            letterSpacing = EditorialSpacing.SubtleEyebrowTracking
                         )
                         MathFormattedText(
                             text = parsed.result,
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                fontWeight = FontWeight.Medium,
-                                lineHeight = 21.sp
-                            ),
+                            style = MaterialTheme.typography.bodyMedium
+                                .withEditorialLineHeight(1.52f, 14.5f)
+                                .copy(fontWeight = FontWeight.Medium),
                             color = MaterialTheme.colorScheme.onSurface,
                             elevateStructuralInlineMath = true
                         )

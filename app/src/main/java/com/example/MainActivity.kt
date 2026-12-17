@@ -1019,6 +1019,10 @@ fun CognivaAppRoot(
                     val lessonChatMap by viewModel.lessonChatMessagesBySkill.collectAsStateWithLifecycle()
                     val isLessonChatStreaming by viewModel.isLessonChatStreaming.collectAsStateWithLifecycle()
                     val lessonChatError by viewModel.lessonChatError.collectAsStateWithLifecycle()
+                    val checkpointStatesMap by viewModel.checkpointStatesBySkill.collectAsStateWithLifecycle()
+                    val activeExampleIntentMap by viewModel.activeExampleIntentBySkill.collectAsStateWithLifecycle()
+                    val exampleErrorMap by viewModel.exampleErrorBySkill.collectAsStateWithLifecycle()
+                    val lessonMisconceptionsMap by viewModel.lessonMisconceptionsBySkill.collectAsStateWithLifecycle()
                     val activeSkillId = activeOverlay.currentSkill?.id.orEmpty()
 
                     CourseLessonOverlay(
@@ -1026,6 +1030,27 @@ fun CognivaAppRoot(
                         lessonChatMessages = lessonChatMap[activeSkillId].orEmpty(),
                         isLessonChatStreaming = isLessonChatStreaming,
                         lessonChatError = lessonChatError,
+                        checkpointStates = checkpointStatesMap[activeSkillId].orEmpty(),
+                        activeExampleIntent = activeExampleIntentMap[activeSkillId],
+                        exampleGenerationError = exampleErrorMap[activeSkillId],
+                        recentMisconceptions = lessonMisconceptionsMap[activeSkillId].orEmpty(),
+                        onGenerateExample = { intent -> viewModel.generateAdditionalLessonExample(intent) },
+                        onClearExampleError = { viewModel.clearExampleGenerationError(activeSkillId) },
+                        onSelectCheckpointChoice = { qId, idx ->
+                            viewModel.selectCheckpointChoice(activeSkillId, qId, idx)
+                        },
+                        onUpdateCheckpointText = { qId, text ->
+                            viewModel.updateCheckpointText(activeSkillId, qId, text)
+                        },
+                        onToggleCheckpointHint = { qId ->
+                            viewModel.toggleCheckpointHint(activeSkillId, qId)
+                        },
+                        onSubmitCheckpointAnswer = { question ->
+                            viewModel.submitCheckpointAttempt(question)
+                        },
+                        onResetCheckpointAttempt = { qId ->
+                            viewModel.resetCheckpointAttempt(activeSkillId, qId)
+                        },
                         onSendLessonChat = { msg -> viewModel.sendLessonChatMessage(msg) },
                         onStopLessonChat = { viewModel.stopLessonChatStreaming() },
                         onClearLessonChat = { viewModel.clearLessonChat(activeSkillId) },

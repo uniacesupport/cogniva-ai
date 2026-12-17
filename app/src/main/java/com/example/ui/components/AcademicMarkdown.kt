@@ -1,13 +1,14 @@
 package com.example.ui.components
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -15,12 +16,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
@@ -34,11 +32,18 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
 import com.example.domain.math.MathDelimiterSanitizer
+import com.example.ui.theme.EditorialSpacing
 import com.example.ui.theme.ScholarCobalt
+import com.example.ui.theme.StixTwoMathFontFamily
+import com.example.ui.theme.scaledRelativeTo
+import com.example.ui.theme.withEditorialLineHeight
 
 sealed interface AcademicMarkdownBlock {
     data class Heading(val level: Int, val text: String) : AcademicMarkdownBlock
@@ -472,10 +477,129 @@ fun hasMarkdownBlockSyntax(raw: String): Boolean {
     }
 }
 
+private enum class AcademicStatementKind {
+    PROOF,
+    THEOREM
+}
+
+private data class ParsedAcademicStatement(
+    val kind: AcademicStatementKind,
+    val label: String,
+    val body: String,
+    val hasQedTombstone: Boolean
+)
+
+private val FORMAL_STATEMENT_PARAGRAPH_REGEX = Regex(
+    """^\s*(?:\*\*)?(Theorem|Lemma|Proposition|Corollary|Axiom|Definition|Proof|Derivation)((?:\s+[A-Za-z0-9.()]+){0,3}(?:\s*\([^)]+\))?)\s*(?:\*\*)?\s*([.:])\s*(?:\*\*)?\s*([\s\S]+)$""",
+    RegexOption.IGNORE_CASE
+)
+private val PROOF_HEADING_REGEX = Regex("""^(?:Proof|Derivation)\b""", RegexOption.IGNORE_CASE)
+private val TRAILING_QED_REGEX = Regex("""(?:\s*(?:Q\.E\.D\.?|∎|□|\\square|\\blacksquare))\s*$""", RegexOption.IGNORE_CASE)
+
+private fun parseFormalAcademicStatement(text: String): ParsedAcademicStatement? {
+    val match = FORMAL_STATEMENT_PARAGRAPH_REGEX.matchEntire(text.trim()) ?: return null
+    val keyword = match.groupValues[1].trim()
+    val qualifier = match.groupValues[2].trim()
+    val rawBody = match.groupValues[4].trim()
+    if (rawBody.isEmpty()) return null
+
+    val isProof = keyword.equals("Proof", ignoreCase = true) ||
+        keyword.equals("Derivation", ignoreCase = true)
+    val label = buildString {
+        append(keyword.replaceFirstChar { it.uppercase() })
+        if (qualifier.isNotEmpty()) {
+            append(' ')
+            append(qualifier)
+        }
+    }
+    val hasQed = isProof && TRAILING_QED_REGEX.containsMatchIn(rawBody)
+    val cleanedBody = if (hasQed) {
+        TRAILING_QED_REGEX.replace(rawBody, "").trim()
+    } else {
+        rawBody
+    }
+    return ParsedAcademicStatement(
+        kind = if (isProof) AcademicStatementKind.PROOF else AcademicStatementKind.THEOREM,
+        label = label,
+        body = cleanedBody,
+        hasQedTombstone = hasQed
+    )
+}
+
+private fun editorialBlockSpacing(
+    prev: AcademicMarkdownBlock?,
+    current: AcademicMarkdownBlock
+): Dp {
+    if (prev == null) return 0.dp
+    return when {
+        current is AcademicMarkdownBlock.Heading -> EditorialSpacing.PreHeadingGap
+        prev is AcademicMarkdownBlock.Heading -> EditorialSpacing.HeadingToBodyGap
+        current is AcademicMarkdownBlock.DisplayMath || prev is AcademicMarkdownBlock.DisplayMath ->
+            EditorialSpacing.DisplayMathVertical
+        (prev is AcademicMarkdownBlock.BulletItem && current is AcademicMarkdownBlock.BulletItem) ||
+            (prev is AcademicMarkdownBlock.NumberedItem && current is AcademicMarkdownBlock.NumberedItem) ->
+            EditorialSpacing.ListItemGap
+        else -> EditorialSpacing.ParagraphGap
+    }
+}
+
+private sealed interface MarkdownRenderNode {
+    data class Single(val block: AcademicMarkdownBlock) : MarkdownRenderNode
+    data class ProofSection(
+        val heading: AcademicMarkdownBlock.Heading,
+        val bodyBlocks: List<AcademicMarkdownBlock>,
+        val endsWithQed: Boolean
+    ) : MarkdownRenderNode
+}
+
+private fun buildMarkdownRenderNodes(blocks: List<AcademicMarkdownBlock>): List<MarkdownRenderNode> {
+    val nodes = mutableListOf<MarkdownRenderNode>()
+    var i = 0
+    while (i < blocks.size) {
+        val block = blocks[i]
+        if (block is AcademicMarkdownBlock.Heading && PROOF_HEADING_REGEX.containsMatchIn(block.text.trim())) {
+            val proofBody = mutableListOf<AcademicMarkdownBlock>()
+            var j = i + 1
+            while (j < blocks.size) {
+                val candidate = blocks[j]
+                if (candidate is AcademicMarkdownBlock.Heading || candidate is AcademicMarkdownBlock.Divider) break
+                proofBody.add(candidate)
+                j++
+            }
+            if (proofBody.isNotEmpty()) {
+                var endsWithQed = false
+                val cleanedBody = proofBody.mapIndexed { idx, b ->
+                    if (idx == proofBody.lastIndex && b is AcademicMarkdownBlock.Paragraph &&
+                        TRAILING_QED_REGEX.containsMatchIn(b.text)
+                    ) {
+                        endsWithQed = true
+                        val stripped = TRAILING_QED_REGEX.replace(b.text, "").trim()
+                        if (stripped.isNotEmpty()) b.copy(text = stripped) else null
+                    } else {
+                        b
+                    }
+                }.filterNotNull()
+                nodes.add(
+                    MarkdownRenderNode.ProofSection(
+                        heading = block,
+                        bodyBlocks = cleanedBody,
+                        endsWithQed = endsWithQed || proofBody.any { it is AcademicMarkdownBlock.DisplayMath }
+                    )
+                )
+                i = j
+                continue
+            }
+        }
+        nodes.add(MarkdownRenderNode.Single(block))
+        i++
+    }
+    return nodes
+}
+
 /**
- * Renders structured academic Markdown (headings, tables, bullets, numbered badge steps,
- * blockquotes, dividers) together with native inline LaTeX and KaTeX display equations
- * using airy, textbook-grade vertical rhythm.
+ * Renders structured academic Markdown (headings, proofs, theorems, tables, bullets,
+ * numbered steps, blockquotes, dividers) together with native inline LaTeX and KaTeX
+ * display equations using textbook-grade Gestalt vertical rhythm.
  */
 @Composable
 fun AcademicMarkdownMathText(
@@ -489,176 +613,400 @@ fun AcademicMarkdownMathText(
     val resolvedAccent = if (accentColor == Color.Unspecified) MaterialTheme.colorScheme.primary else accentColor
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val blocks = remember(text) { parseAcademicMarkdownBlocks(text) }
+    val renderNodes = remember(blocks) { buildMarkdownRenderNodes(blocks) }
 
-    if (blocks.isEmpty()) return
+    if (renderNodes.isEmpty()) return
 
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        blocks.forEachIndexed { index, block ->
-            when (block) {
-                is AcademicMarkdownBlock.Heading -> {
-                    val topSpace = if (index == 0) 0.dp else 12.dp
-                    if (block.level >= 3 && block.text.length <= 42) {
-                        // Crisp textbook eyebrow subheading (e.g., "KEY TAKEAWAYS", "ASSUMPTIONS & PREMISES")
-                        Text(
-                            text = block.text.uppercase(),
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 1.0.sp
-                            ),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = topSpace, bottom = 0.dp)
-                        )
-                    } else {
-                        val headingStyle = when (block.level) {
-                            1 -> MaterialTheme.typography.titleLarge.copy(
-                                fontWeight = FontWeight.Bold,
-                                lineHeight = (style.lineHeight.value.takeIf { it > 0 } ?: 24f).plus(4f).sp
-                            )
-                            else -> MaterialTheme.typography.titleMedium.copy(
-                                fontWeight = FontWeight.Bold,
-                                lineHeight = (style.lineHeight.value.takeIf { it > 0 } ?: 22f).plus(2f).sp
-                            )
-                        }
-                        MathFormattedText(
-                            text = block.text,
-                            style = headingStyle,
-                            color = resolvedColor,
-                            modifier = Modifier.padding(top = topSpace, bottom = 2.dp)
-                        )
+    Column(modifier = modifier.fillMaxWidth()) {
+        var prevBlock: AcademicMarkdownBlock? = null
+        renderNodes.forEachIndexed { idx, node ->
+            when (node) {
+                is MarkdownRenderNode.Single -> {
+                    val topGap = editorialBlockSpacing(prevBlock, node.block)
+                    if (topGap > 0.dp) {
+                        Spacer(modifier = Modifier.height(topGap))
                     }
-                }
-
-                is AcademicMarkdownBlock.Paragraph -> {
-                    val paragraphs = remember(block.text) { splitParagraphForReadability(block.text) }
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        paragraphs.forEach { chunk ->
-                            MathFormattedText(
-                                text = chunk,
-                                style = style,
-                                color = resolvedColor
-                            )
-                        }
-                    }
-                }
-
-                is AcademicMarkdownBlock.BulletItem -> {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.Top
-                    ) {
-                        Text(
-                            text = "•",
-                            style = style.copy(fontWeight = FontWeight.Bold),
-                            color = resolvedAccent,
-                            modifier = Modifier.padding(top = 0.dp)
-                        )
-                        MathFormattedText(
-                            text = block.text,
-                            style = style,
-                            color = resolvedColor,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-
-                is AcademicMarkdownBlock.NumberedItem -> {
-                    val cleanDigit = block.marker.trimEnd('.', ')')
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.Top
-                    ) {
-                        Surface(
-                            color = resolvedAccent.copy(alpha = if (isDark) 0.18f else 0.12f),
-                            shape = CircleShape,
-                            border = BorderStroke(1.dp, resolvedAccent.copy(alpha = 0.35f)),
-                            modifier = Modifier.size(26.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = cleanDigit,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = resolvedAccent
-                                )
-                            }
-                        }
-                        MathFormattedText(
-                            text = block.text,
-                            style = style,
-                            color = resolvedColor,
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(top = 2.dp)
-                        )
-                    }
-                }
-
-                is AcademicMarkdownBlock.Blockquote -> {
-                    val quoteBg = if (isDark) {
-                        ScholarCobalt.copy(alpha = 0.12f)
-                    } else {
-                        ScholarCobalt.copy(alpha = 0.08f)
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(IntrinsicSize.Min)
-                            .clip(RoundedCornerShape(topEnd = 10.dp, bottomEnd = 10.dp))
-                            .background(quoteBg)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .width(3.5.dp)
-                                .fillMaxHeight()
-                                .background(resolvedAccent)
-                        )
-                        MathFormattedText(
-                            text = block.text,
-                            style = style,
-                            color = resolvedColor,
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(horizontal = 14.dp, vertical = 12.dp)
-                        )
-                    }
-                }
-
-                is AcademicMarkdownBlock.DisplayMath -> {
-                    KatexEquationView(
-                        latex = block.latex,
+                    RenderAcademicMarkdownBlock(
+                        block = node.block,
+                        hasPrevious = idx > 0,
                         style = style,
-                        color = resolvedColor,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 10.dp)
-                    )
-                }
-
-                is AcademicMarkdownBlock.Table -> {
-                    AcademicMarkdownTableView(
-                        table = block,
-                        style = style,
-                        textColor = resolvedColor,
+                        resolvedColor = resolvedColor,
+                        resolvedAccent = resolvedAccent,
                         isDark = isDark
                     )
+                    prevBlock = node.block
                 }
 
-                is AcademicMarkdownBlock.Divider -> {
-                    HorizontalDivider(
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-                        modifier = Modifier.padding(vertical = 8.dp)
+                is MarkdownRenderNode.ProofSection -> {
+                    val topGap = if (prevBlock != null) EditorialSpacing.ProofBlockVertical else 0.dp
+                    if (topGap > 0.dp) {
+                        Spacer(modifier = Modifier.height(topGap))
+                    }
+                    RenderProofSectionBlock(
+                        section = node,
+                        style = style,
+                        resolvedColor = resolvedColor,
+                        resolvedAccent = resolvedAccent,
+                        isDark = isDark
                     )
+                    prevBlock = node.bodyBlocks.lastOrNull() ?: node.heading
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun RenderProofSectionBlock(
+    section: MarkdownRenderNode.ProofSection,
+    style: TextStyle,
+    resolvedColor: Color,
+    resolvedAccent: Color,
+    isDark: Boolean
+) {
+    val railColor = resolvedAccent.copy(alpha = if (isDark) 0.52f else 0.42f)
+    val proofBodyStyle = style.withEditorialLineHeight(1.62f)
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(EditorialSpacing.HeadingToBodyGap)
+    ) {
+        MathFormattedText(
+            text = section.heading.text,
+            style = proofBodyStyle.copy(
+                fontFamily = StixTwoMathFontFamily,
+                fontStyle = FontStyle.Italic,
+                fontWeight = FontWeight.SemiBold
+            ),
+            color = resolvedAccent
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min)
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(2.dp)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(1.dp))
+                    .background(railColor)
+            )
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = 14.dp, top = 2.dp, bottom = 2.dp)
+            ) {
+                var prev: AcademicMarkdownBlock? = null
+                section.bodyBlocks.forEach { block ->
+                    val gap = editorialBlockSpacing(prev, block)
+                    if (gap > 0.dp) {
+                        Spacer(modifier = Modifier.height(gap))
+                    }
+                    RenderAcademicMarkdownBlock(
+                        block = block,
+                        hasPrevious = prev != null,
+                        style = proofBodyStyle,
+                        resolvedColor = resolvedColor,
+                        resolvedAccent = resolvedAccent,
+                        isDark = isDark
+                    )
+                    prev = block
+                }
+                if (section.endsWithQed) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp),
+                        contentAlignment = Alignment.CenterEnd
+                    ) {
+                        Text(
+                            text = "∎",
+                            style = proofBodyStyle.copy(fontFamily = StixTwoMathFontFamily),
+                            color = resolvedAccent
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RenderAcademicMarkdownBlock(
+    block: AcademicMarkdownBlock,
+    hasPrevious: Boolean,
+    style: TextStyle,
+    resolvedColor: Color,
+    resolvedAccent: Color,
+    isDark: Boolean
+) {
+    when (block) {
+        is AcademicMarkdownBlock.Heading -> {
+            val hasMathSyntax = block.text.contains('$') ||
+                block.text.contains('\\') ||
+                block.text.contains('_') ||
+                block.text.contains('^')
+            if (block.level >= 3 && block.text.length <= 42 && !hasMathSyntax) {
+                Text(
+                    text = block.text.uppercase(),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = EditorialSpacing.EyebrowTracking
+                    ),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                val headingStyle = when (block.level) {
+                    1 -> MaterialTheme.typography.titleLarge.scaledRelativeTo(
+                        referenceBodyStyle = style,
+                        lineHeightRatio = 1.35f
+                    ).copy(fontWeight = FontWeight.Bold)
+                    else -> MaterialTheme.typography.titleMedium.scaledRelativeTo(
+                        referenceBodyStyle = style,
+                        lineHeightRatio = 1.38f
+                    ).copy(fontWeight = FontWeight.Bold)
+                }
+                MathFormattedText(
+                    text = block.text,
+                    style = headingStyle,
+                    color = resolvedColor
+                )
+            }
+        }
+
+        is AcademicMarkdownBlock.Paragraph -> {
+            val statement = remember(block.text) { parseFormalAcademicStatement(block.text) }
+            if (statement != null) {
+                when (statement.kind) {
+                    AcademicStatementKind.PROOF -> {
+                        val railColor = resolvedAccent.copy(alpha = if (isDark) 0.52f else 0.42f)
+                        val proofStyle = style.withEditorialLineHeight(1.62f)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Min)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(2.dp)
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(1.dp))
+                                    .background(railColor)
+                            )
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(start = 14.dp, top = 2.dp, bottom = 2.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "${statement.label}.",
+                                    style = proofStyle.copy(
+                                        fontFamily = StixTwoMathFontFamily,
+                                        fontStyle = FontStyle.Italic,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = resolvedAccent
+                                )
+                                val paragraphs = remember(statement.body) { splitParagraphForReadability(statement.body) }
+                                Column(verticalArrangement = Arrangement.spacedBy(EditorialSpacing.ParagraphGap)) {
+                                    paragraphs.forEach { chunk ->
+                                        MathFormattedText(
+                                            text = chunk,
+                                            style = proofStyle,
+                                            color = resolvedColor
+                                        )
+                                    }
+                                }
+                                if (statement.hasQedTombstone) {
+                                    Box(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        contentAlignment = Alignment.CenterEnd
+                                    ) {
+                                        Text(
+                                            text = "∎",
+                                            style = proofStyle.copy(fontFamily = StixTwoMathFontFamily),
+                                            color = resolvedAccent
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    AcademicStatementKind.THEOREM -> {
+                        val bg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isDark) 0.28f else 0.36f)
+                        val theoremStyle = style.withEditorialLineHeight(1.58f)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Min)
+                                .clip(RoundedCornerShape(topEnd = 12.dp, bottomEnd = 12.dp))
+                                .background(bg)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(3.dp)
+                                    .fillMaxHeight()
+                                    .background(resolvedAccent)
+                            )
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(
+                                        horizontal = EditorialSpacing.CalloutPaddingH,
+                                        vertical = EditorialSpacing.CalloutPaddingV
+                                    ),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = statement.label.uppercase(),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = EditorialSpacing.EyebrowTracking
+                                    ),
+                                    color = resolvedAccent
+                                )
+                                val paragraphs = remember(statement.body) { splitParagraphForReadability(statement.body) }
+                                Column(verticalArrangement = Arrangement.spacedBy(EditorialSpacing.ParagraphGap)) {
+                                    paragraphs.forEach { chunk ->
+                                        MathFormattedText(
+                                            text = chunk,
+                                            style = theoremStyle,
+                                            color = resolvedColor
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                val paragraphs = remember(block.text) { splitParagraphForReadability(block.text) }
+                Column(verticalArrangement = Arrangement.spacedBy(EditorialSpacing.ParagraphGap)) {
+                    paragraphs.forEach { chunk ->
+                        MathFormattedText(
+                            text = chunk,
+                            style = style,
+                            color = resolvedColor
+                        )
+                    }
+                }
+            }
+        }
+
+        is AcademicMarkdownBlock.BulletItem -> {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                Text(
+                    text = "•",
+                    style = style.copy(fontWeight = FontWeight.Bold),
+                    color = resolvedAccent
+                )
+                MathFormattedText(
+                    text = block.text,
+                    style = style,
+                    color = resolvedColor,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        is AcademicMarkdownBlock.NumberedItem -> {
+            val cleanDigit = block.marker.trimEnd('.', ')')
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = if (hasPrevious) 2.dp else 0.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                Surface(
+                    color = resolvedAccent.copy(alpha = if (isDark) 0.18f else 0.12f),
+                    shape = CircleShape,
+                    modifier = Modifier.size(EditorialSpacing.StepBadgeSize)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = cleanDigit,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = resolvedAccent
+                        )
+                    }
+                }
+                MathFormattedText(
+                    text = block.text,
+                    style = style,
+                    color = resolvedColor,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(top = 2.dp)
+                )
+            }
+        }
+
+        is AcademicMarkdownBlock.Blockquote -> {
+            val quoteBg = if (isDark) {
+                ScholarCobalt.copy(alpha = 0.12f)
+            } else {
+                ScholarCobalt.copy(alpha = 0.08f)
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min)
+                    .clip(RoundedCornerShape(topEnd = 10.dp, bottomEnd = 10.dp))
+                    .background(quoteBg)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(3.5.dp)
+                        .fillMaxHeight()
+                        .background(resolvedAccent)
+                )
+                MathFormattedText(
+                    text = block.text,
+                    style = style,
+                    color = resolvedColor,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(
+                            horizontal = EditorialSpacing.CalloutPaddingH,
+                            vertical = EditorialSpacing.CalloutPaddingV
+                        )
+                )
+            }
+        }
+
+        is AcademicMarkdownBlock.DisplayMath -> {
+            EditorialDisplayMathBand(
+                latex = block.latex,
+                style = style,
+                color = resolvedColor,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        is AcademicMarkdownBlock.Table -> {
+            AcademicMarkdownTableView(
+                table = block,
+                style = style,
+                textColor = resolvedColor,
+                isDark = isDark
+            )
+        }
+
+        is AcademicMarkdownBlock.Divider -> {
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                modifier = Modifier.padding(vertical = 8.dp)
+            )
         }
     }
 }
@@ -701,13 +1049,10 @@ private fun AcademicMarkdownTableView(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 table.rows.forEach { row ->
-                    Card(
+                    Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isDark) 0.35f else 0.45f)
-                        ),
-                        border = BorderStroke(1.dp, headerBorder.copy(alpha = 0.45f))
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isDark) 0.32f else 0.40f)
                     ) {
                         Column(
                             modifier = Modifier
@@ -800,8 +1145,7 @@ private fun AcademicMarkdownTableView(
             val needsHorizontalScroll = totalRequiredWidth > maxWidth.value
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, headerBorder.copy(alpha = 0.5f)),
-                color = MaterialTheme.colorScheme.surface,
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isDark) 0.22f else 0.24f),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 val scrollModifier = if (needsHorizontalScroll) {

@@ -925,6 +925,7 @@ fun TutoringWorkspaceScreen(
 
                             Column(modifier = Modifier.animateItem()) {
                                 StaggeredCardEntrance(index = index) {
+                                    val activeStepTutoringMode = TutoringMode.fromStored(session.tutoringMode)
                                     RoadmapStepItem(
                                         step = step,
                                         isActive = isActive,
@@ -957,6 +958,7 @@ fun TutoringWorkspaceScreen(
                                             pendingCompletedStepFocus = null
                                             onRetryPlan(session.id)
                                         },
+                                        tutoringMode = activeStepTutoringMode,
                                         isReadOnly = isReadOnlySession,
                                         isRegenerating = regeneratingStepIndex == step.stepIndex,
                                         isSpeaking = ttsState.isPlaying && (ttsState.activeHighlightId == "tutor_step_${step.stepIndex}" || ttsState.currentTrack?.id == "tutor_step_${step.stepIndex}"),

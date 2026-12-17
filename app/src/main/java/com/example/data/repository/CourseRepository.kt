@@ -8,8 +8,13 @@ import com.example.domain.ai.CourseCurriculumUnit
 import com.example.domain.ai.CourseFlashcard
 import com.example.domain.ai.CourseSkillLesson
 import com.example.domain.ai.DynamicLessonSection
+import com.example.domain.ai.ExampleGenerationIntent
 import com.example.domain.ai.LessonSectionRole
 import com.example.domain.ai.FlashcardRecallStatus
+import com.example.domain.ai.LessonExample
+import com.example.domain.ai.LessonExampleType
+import com.example.domain.ai.LessonPracticeFormat
+import com.example.domain.ai.LessonPracticeQuestion
 import com.example.domain.ai.WorkedSolutionStep
 import com.example.domain.model.Discipline
 import kotlinx.coroutines.CoroutineScope
@@ -172,6 +177,53 @@ class CourseRepository(
                     if (skill.id == skillId) {
                         updated = true
                         skill.copy(lesson = lesson)
+                    } else {
+                        skill
+                    }
+                }
+                unit.copy(skills = updatedSkills)
+            }
+            if (!updated) return@withLock null
+
+            val updatedCourse = course.copy(
+                units = updatedUnits,
+                updatedAt = System.currentTimeMillis()
+            )
+            current[index] = updatedCourse
+            writeCoursesToFileLocked(current)
+            _courses.value = current
+            updatedCourse
+        }
+    }
+
+    suspend fun appendSkillLessonExample(
+        courseId: String,
+        skillId: String,
+        example: LessonExample,
+        maxExamples: Int = 8
+    ): CognivaCourse? = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val current = _courses.value.toMutableList()
+            val index = current.indexOfFirst { it.id == courseId }
+            if (index < 0) return@withLock null
+
+            val course = current[index]
+            var updated = false
+            val updatedUnits = course.units.map { unit ->
+                val updatedSkills = unit.skills.map { skill ->
+                    if (skill.id == skillId && skill.lesson != null) {
+                        val existing = skill.lesson.resolvedExamples()
+                        if (existing.size >= maxExamples) {
+                            return@withLock course
+                        }
+                        val normalizedNewPrompt = example.contextOrPrompt.trim().lowercase()
+                        val alreadyPresent = existing.any {
+                            it.id == example.id ||
+                                (normalizedNewPrompt.isNotBlank() && it.contextOrPrompt.trim().lowercase() == normalizedNewPrompt)
+                        }
+                        val nextExamples = if (alreadyPresent) existing else existing + example
+                        updated = true
+                        skill.copy(lesson = skill.lesson.copy(examples = nextExamples))
                     } else {
                         skill
                     }
@@ -425,158 +477,11 @@ class CourseRepository(
         return list
     }
 
-    private fun serializeLesson(lesson: CourseSkillLesson): JSONObject {
-        val lObj = JSONObject()
-        lObj.put("summaryOverview", lesson.summaryOverview)
-        lObj.put("coreExplanation", lesson.coreExplanation)
-        lObj.put("keyFormulasAndUnits", lesson.keyFormulasAndUnits)
-        lObj.put("applicableConditions", lesson.applicableConditions)
-        lObj.put("workedExampleProblem", lesson.workedExampleProblem)
-        lObj.put("workedExampleSolution", lesson.workedExampleSolution)
-        lObj.put("commonPitfalls", lesson.commonPitfalls)
-        lObj.put("quickCheckQuestion", lesson.quickCheckQuestion)
-        val choicesArr = JSONArray()
-        for (c in lesson.quickCheckChoices) {
-            choicesArr.put(c)
-        }
-        lObj.put("quickCheckChoices", choicesArr)
-        lObj.put("correctChoiceIndex", lesson.correctChoiceIndex)
-        lObj.put("quickCheckExplanation", lesson.quickCheckExplanation)
-        lObj.put("estimatedReadMinutes", lesson.estimatedReadMinutes)
-        lObj.put("generatedAt", lesson.generatedAt)
-        if (lesson.workedExampleSteps.isNotEmpty()) {
-            val stepsArr = JSONArray()
-            for (step in lesson.workedExampleSteps) {
-                val sObj = JSONObject()
-                sObj.put("stepNumber", step.stepNumber)
-                sObj.put("title", step.title)
-                sObj.put("explanation", step.explanation)
-                val eqArr = JSONArray()
-                for (eq in step.equationsLatex) {
-                    eqArr.put(eq)
-                }
-                sObj.put("equationsLatex", eqArr)
-                stepsArr.put(sObj)
-            }
-            lObj.put("workedExampleSteps", stepsArr)
-        }
-        lObj.put("workedExampleFinalAnswer", lesson.workedExampleFinalAnswer ?: JSONObject.NULL)
-        lObj.put("workedExampleConclusion", lesson.workedExampleConclusion ?: JSONObject.NULL)
-        lObj.put("whyItMatters", lesson.whyItMatters)
-        lObj.put("exampleLabel", lesson.exampleLabel)
-        val prereqArr = JSONArray()
-        lesson.prerequisites.forEach { prereqArr.put(it) }
-        lObj.put("prerequisites", prereqArr)
-        val takeawaysArr = JSONArray()
-        lesson.quickTakeaways.forEach { takeawaysArr.put(it) }
-        lObj.put("quickTakeaways", takeawaysArr)
-        if (lesson.sections.isNotEmpty()) {
-            val secArr = JSONArray()
-            for (sec in lesson.sections) {
-                val secObj = JSONObject()
-                secObj.put("title", sec.title)
-                secObj.put("role", sec.role.name)
-                secObj.put("body", sec.body)
-                secArr.put(secObj)
-            }
-            lObj.put("sections", secArr)
-        }
-        return lObj
-    }
+    private fun serializeLesson(lesson: CourseSkillLesson): JSONObject =
+        serializeSkillLessonToJson(lesson)
 
-    private fun parseLesson(lObj: JSONObject): CourseSkillLesson? {
-        val parsedSections = mutableListOf<DynamicLessonSection>()
-        val secArr = lObj.optJSONArray("sections")
-        if (secArr != null) {
-            for (idx in 0 until secArr.length()) {
-                val secObj = secArr.optJSONObject(idx) ?: continue
-                val secTitle = secObj.optString("title", "").trim()
-                val secBody = secObj.optString("body", "").trim()
-                if (secTitle.isNotEmpty() && secBody.isNotEmpty()) {
-                    parsedSections.add(
-                        DynamicLessonSection(
-                            title = secTitle,
-                            role = LessonSectionRole.fromRaw(secObj.optString("role", "CONCEPT")),
-                            body = secBody
-                        )
-                    )
-                }
-            }
-        }
-
-        val core = lObj.optString("coreExplanation", "")
-        if (core.isBlank() && parsedSections.isEmpty()) return null
-
-        val choicesArr = lObj.optJSONArray("quickCheckChoices") ?: JSONArray()
-        val choices = (0 until choicesArr.length())
-            .map { idx -> choicesArr.optString(idx, "").trim() }
-            .filter { it.isNotEmpty() }
-
-        val prereqArr = lObj.optJSONArray("prerequisites") ?: JSONArray()
-        val prereqs = (0 until prereqArr.length())
-            .map { idx -> prereqArr.optString(idx, "").trim() }
-            .filter { it.isNotEmpty() }
-
-        val takeawaysArr = lObj.optJSONArray("quickTakeaways") ?: JSONArray()
-        val takeaways = (0 until takeawaysArr.length())
-            .map { idx -> takeawaysArr.optString(idx, "").trim() }
-            .filter { it.isNotEmpty() }
-
-        val workedSteps = mutableListOf<WorkedSolutionStep>()
-        val stepsArr = lObj.optJSONArray("workedExampleSteps")
-        if (stepsArr != null) {
-            for (idx in 0 until stepsArr.length()) {
-                val sObj = stepsArr.optJSONObject(idx) ?: continue
-                val eqArr = sObj.optJSONArray("equationsLatex") ?: JSONArray()
-                val eqList = (0 until eqArr.length())
-                    .map { eIdx -> eqArr.optString(eIdx, "").trim() }
-                    .filter { it.isNotEmpty() }
-                workedSteps.add(
-                    WorkedSolutionStep(
-                        stepNumber = sObj.optInt("stepNumber", idx + 1),
-                        title = sObj.optString("title", "Step ${idx + 1}"),
-                        explanation = sObj.optString("explanation", ""),
-                        equationsLatex = eqList
-                    )
-                )
-            }
-        }
-
-        val finalAns = if (lObj.isNull("workedExampleFinalAnswer")) {
-            null
-        } else {
-            lObj.optString("workedExampleFinalAnswer", "").trim().takeIf { it.isNotEmpty() }
-        }
-        val conclusion = if (lObj.isNull("workedExampleConclusion")) {
-            null
-        } else {
-            lObj.optString("workedExampleConclusion", "").trim().takeIf { it.isNotEmpty() }
-        }
-
-        return CourseSkillLesson(
-            summaryOverview = lObj.optString("summaryOverview", ""),
-            coreExplanation = core,
-            keyFormulasAndUnits = lObj.optString("keyFormulasAndUnits", ""),
-            applicableConditions = lObj.optString("applicableConditions", ""),
-            workedExampleProblem = lObj.optString("workedExampleProblem", ""),
-            workedExampleSolution = lObj.optString("workedExampleSolution", ""),
-            commonPitfalls = lObj.optString("commonPitfalls", ""),
-            quickCheckQuestion = lObj.optString("quickCheckQuestion", ""),
-            quickCheckChoices = choices,
-            correctChoiceIndex = if (choices.isNotEmpty()) lObj.optInt("correctChoiceIndex", 0).coerceIn(0, choices.lastIndex) else 0,
-            quickCheckExplanation = lObj.optString("quickCheckExplanation", ""),
-            estimatedReadMinutes = lObj.optInt("estimatedReadMinutes", 4).coerceAtLeast(1),
-            generatedAt = lObj.optLong("generatedAt", System.currentTimeMillis()),
-            workedExampleSteps = workedSteps,
-            workedExampleFinalAnswer = finalAns,
-            workedExampleConclusion = conclusion,
-            whyItMatters = lObj.optString("whyItMatters", ""),
-            prerequisites = prereqs,
-            sections = parsedSections,
-            exampleLabel = lObj.optString("exampleLabel", ""),
-            quickTakeaways = takeaways
-        )
-    }
+    private fun parseLesson(lObj: JSONObject): CourseSkillLesson? =
+        parseSkillLessonFromJson(lObj)
 
     private fun serializeFlashcard(card: CourseFlashcard): JSONObject {
         val fObj = JSONObject()
@@ -620,4 +525,281 @@ class CourseRepository(
             recallStatus = recallStatus
         )
     }
+}
+
+internal fun serializeSkillLessonToJson(lesson: CourseSkillLesson): JSONObject {
+    val lObj = JSONObject()
+    lObj.put("summaryOverview", lesson.summaryOverview)
+    lObj.put("coreExplanation", lesson.coreExplanation)
+    lObj.put("keyFormulasAndUnits", lesson.keyFormulasAndUnits)
+    lObj.put("applicableConditions", lesson.applicableConditions)
+    lObj.put("workedExampleProblem", lesson.workedExampleProblem)
+    lObj.put("workedExampleSolution", lesson.workedExampleSolution)
+    lObj.put("commonPitfalls", lesson.commonPitfalls)
+    lObj.put("quickCheckQuestion", lesson.quickCheckQuestion)
+    val choicesArr = JSONArray()
+    for (c in lesson.quickCheckChoices) {
+        choicesArr.put(c)
+    }
+    lObj.put("quickCheckChoices", choicesArr)
+    lObj.put("correctChoiceIndex", lesson.correctChoiceIndex)
+    lObj.put("quickCheckExplanation", lesson.quickCheckExplanation)
+    lObj.put("estimatedReadMinutes", lesson.estimatedReadMinutes)
+    lObj.put("generatedAt", lesson.generatedAt)
+    if (lesson.workedExampleSteps.isNotEmpty()) {
+        lObj.put("workedExampleSteps", serializeWorkedStepsToJsonArray(lesson.workedExampleSteps))
+    }
+    lObj.put("workedExampleFinalAnswer", lesson.workedExampleFinalAnswer ?: JSONObject.NULL)
+    lObj.put("workedExampleConclusion", lesson.workedExampleConclusion ?: JSONObject.NULL)
+    lObj.put("whyItMatters", lesson.whyItMatters)
+    lObj.put("exampleLabel", lesson.exampleLabel)
+    val prereqArr = JSONArray()
+    lesson.prerequisites.forEach { prereqArr.put(it) }
+    lObj.put("prerequisites", prereqArr)
+    val takeawaysArr = JSONArray()
+    lesson.quickTakeaways.forEach { takeawaysArr.put(it) }
+    lObj.put("quickTakeaways", takeawaysArr)
+    if (lesson.sections.isNotEmpty()) {
+        val secArr = JSONArray()
+        for (sec in lesson.sections) {
+            val secObj = JSONObject()
+            secObj.put("title", sec.title)
+            secObj.put("role", sec.role.name)
+            secObj.put("body", sec.body)
+            secArr.put(secObj)
+        }
+        lObj.put("sections", secArr)
+    }
+    if (lesson.examples.isNotEmpty()) {
+        val exArr = JSONArray()
+        for (ex in lesson.examples) {
+            val exObj = JSONObject()
+            exObj.put("id", ex.id)
+            exObj.put("exampleType", ex.exampleType.name)
+            exObj.put("typeLabel", ex.typeLabel)
+            exObj.put("title", ex.title)
+            exObj.put("contextOrPrompt", ex.contextOrPrompt)
+            val obsArr = JSONArray()
+            ex.observations.forEach { obsArr.put(it) }
+            exObj.put("observations", obsArr)
+            exObj.put("steps", serializeWorkedStepsToJsonArray(ex.steps))
+            exObj.put("finalAnswer", ex.finalAnswer ?: JSONObject.NULL)
+            exObj.put("takeaway", ex.takeaway ?: JSONObject.NULL)
+            exObj.put("solutionSummary", ex.solutionSummary)
+            exObj.put("intentTag", ex.intentTag?.name ?: JSONObject.NULL)
+            exArr.put(exObj)
+        }
+        lObj.put("examples", exArr)
+    }
+    if (lesson.practiceQuestions.isNotEmpty()) {
+        val pArr = JSONArray()
+        for (q in lesson.practiceQuestions) {
+            val qObj = JSONObject()
+            qObj.put("id", q.id)
+            qObj.put("format", q.format.name)
+            qObj.put("difficultyLabel", q.difficultyLabel)
+            qObj.put("prompt", q.prompt)
+            val qcArr = JSONArray()
+            q.choices.forEach { qcArr.put(it) }
+            qObj.put("choices", qcArr)
+            qObj.put("correctChoiceIndex", q.correctChoiceIndex)
+            qObj.put("acceptedNumericValue", q.acceptedNumericValue ?: JSONObject.NULL)
+            qObj.put("numericToleranceFraction", q.numericToleranceFraction)
+            qObj.put("expectedUnit", q.expectedUnit ?: JSONObject.NULL)
+            qObj.put("rubricAnswer", q.rubricAnswer)
+            qObj.put("hint", q.hint)
+            qObj.put("explanation", q.explanation)
+            qObj.put("targetedMisconception", q.targetedMisconception ?: JSONObject.NULL)
+            pArr.put(qObj)
+        }
+        lObj.put("practiceQuestions", pArr)
+    }
+    return lObj
+}
+
+private fun serializeWorkedStepsToJsonArray(steps: List<WorkedSolutionStep>): JSONArray {
+    val stepsArr = JSONArray()
+    for (step in steps) {
+        val sObj = JSONObject()
+        sObj.put("stepNumber", step.stepNumber)
+        sObj.put("title", step.title)
+        sObj.put("explanation", step.explanation)
+        val eqArr = JSONArray()
+        for (eq in step.equationsLatex) {
+            eqArr.put(eq)
+        }
+        sObj.put("equationsLatex", eqArr)
+        stepsArr.put(sObj)
+    }
+    return stepsArr
+}
+
+private fun parseWorkedStepsFromJsonArray(stepsArr: JSONArray?): List<WorkedSolutionStep> {
+    val workedSteps = mutableListOf<WorkedSolutionStep>()
+    if (stepsArr == null) return workedSteps
+    for (idx in 0 until stepsArr.length()) {
+        val sObj = stepsArr.optJSONObject(idx) ?: continue
+        val eqArr = sObj.optJSONArray("equationsLatex") ?: JSONArray()
+        val eqList = (0 until eqArr.length())
+            .map { eIdx -> eqArr.optString(eIdx, "").trim() }
+            .filter { it.isNotEmpty() }
+        workedSteps.add(
+            WorkedSolutionStep(
+                stepNumber = sObj.optInt("stepNumber", idx + 1),
+                title = sObj.optString("title", "Step ${idx + 1}"),
+                explanation = sObj.optString("explanation", ""),
+                equationsLatex = eqList
+            )
+        )
+    }
+    return workedSteps
+}
+
+internal fun parseSkillLessonFromJson(lObj: JSONObject): CourseSkillLesson? {
+    val parsedSections = mutableListOf<DynamicLessonSection>()
+    val secArr = lObj.optJSONArray("sections")
+    if (secArr != null) {
+        for (idx in 0 until secArr.length()) {
+            val secObj = secArr.optJSONObject(idx) ?: continue
+            val secTitle = secObj.optString("title", "").trim()
+            val secBody = secObj.optString("body", "").trim()
+            if (secTitle.isNotEmpty() && secBody.isNotEmpty()) {
+                parsedSections.add(
+                    DynamicLessonSection(
+                        title = secTitle,
+                        role = LessonSectionRole.fromRaw(secObj.optString("role", "CONCEPT")),
+                        body = secBody
+                    )
+                )
+            }
+        }
+    }
+
+    val core = lObj.optString("coreExplanation", "")
+    if (core.isBlank() && parsedSections.isEmpty()) return null
+
+    val choicesArr = lObj.optJSONArray("quickCheckChoices") ?: JSONArray()
+    val choices = (0 until choicesArr.length())
+        .map { idx -> choicesArr.optString(idx, "").trim() }
+        .filter { it.isNotEmpty() }
+
+    val prereqArr = lObj.optJSONArray("prerequisites") ?: JSONArray()
+    val prereqs = (0 until prereqArr.length())
+        .map { idx -> prereqArr.optString(idx, "").trim() }
+        .filter { it.isNotEmpty() }
+
+    val takeawaysArr = lObj.optJSONArray("quickTakeaways") ?: JSONArray()
+    val takeaways = (0 until takeawaysArr.length())
+        .map { idx -> takeawaysArr.optString(idx, "").trim() }
+        .filter { it.isNotEmpty() }
+
+    val workedSteps = parseWorkedStepsFromJsonArray(lObj.optJSONArray("workedExampleSteps"))
+
+    val finalAns = if (lObj.isNull("workedExampleFinalAnswer")) {
+        null
+    } else {
+        lObj.optString("workedExampleFinalAnswer", "").trim().takeIf { it.isNotEmpty() }
+    }
+    val conclusion = if (lObj.isNull("workedExampleConclusion")) {
+        null
+    } else {
+        lObj.optString("workedExampleConclusion", "").trim().takeIf { it.isNotEmpty() }
+    }
+
+    val parsedExamples = mutableListOf<LessonExample>()
+    val exArr = lObj.optJSONArray("examples")
+    if (exArr != null) {
+        for (idx in 0 until exArr.length()) {
+            val exObj = exArr.optJSONObject(idx) ?: continue
+            val obsArr = exObj.optJSONArray("observations") ?: JSONArray()
+            val obs = (0 until obsArr.length())
+                .map { oIdx -> obsArr.optString(oIdx, "").trim() }
+                .filter { it.isNotEmpty() }
+            val intentRaw = if (exObj.isNull("intentTag")) null else exObj.optString("intentTag", "").trim()
+            val intentTag = intentRaw?.let { raw ->
+                ExampleGenerationIntent.entries.firstOrNull { it.name.equals(raw, ignoreCase = true) }
+            }
+            val exFinalAns = if (exObj.isNull("finalAnswer")) null else exObj.optString("finalAnswer", "").trim().takeIf { it.isNotEmpty() }
+            val exTakeaway = if (exObj.isNull("takeaway")) null else exObj.optString("takeaway", "").trim().takeIf { it.isNotEmpty() }
+            parsedExamples.add(
+                LessonExample(
+                    id = exObj.optString("id", "ex_${idx + 1}"),
+                    exampleType = LessonExampleType.fromRaw(exObj.optString("exampleType", "QUANTITATIVE_WALKTHROUGH")),
+                    typeLabel = exObj.optString("typeLabel", ""),
+                    title = exObj.optString("title", ""),
+                    contextOrPrompt = exObj.optString("contextOrPrompt", ""),
+                    observations = obs,
+                    steps = parseWorkedStepsFromJsonArray(exObj.optJSONArray("steps")),
+                    finalAnswer = exFinalAns,
+                    takeaway = exTakeaway,
+                    solutionSummary = exObj.optString("solutionSummary", ""),
+                    intentTag = intentTag
+                )
+            )
+        }
+    }
+
+    val parsedPractice = mutableListOf<LessonPracticeQuestion>()
+    val pArr = lObj.optJSONArray("practiceQuestions")
+    if (pArr != null) {
+        for (idx in 0 until pArr.length()) {
+            val qObj = pArr.optJSONObject(idx) ?: continue
+            val prompt = qObj.optString("prompt", "").trim()
+            if (prompt.isBlank()) continue
+            val qcArr = qObj.optJSONArray("choices") ?: JSONArray()
+            val qChoices = (0 until qcArr.length())
+                .map { cIdx -> qcArr.optString(cIdx, "").trim() }
+                .filter { it.isNotEmpty() }
+            val acceptedNum = if (!qObj.has("acceptedNumericValue") || qObj.isNull("acceptedNumericValue")) {
+                null
+            } else {
+                qObj.optDouble("acceptedNumericValue").takeIf { !it.isNaN() && !it.isInfinite() }
+            }
+            val expUnit = if (qObj.isNull("expectedUnit")) null else qObj.optString("expectedUnit", "").trim().takeIf { it.isNotEmpty() }
+            val misc = if (qObj.isNull("targetedMisconception")) null else qObj.optString("targetedMisconception", "").trim().takeIf { it.isNotEmpty() }
+            parsedPractice.add(
+                LessonPracticeQuestion(
+                    id = qObj.optString("id", "cp_${idx + 1}"),
+                    format = LessonPracticeFormat.fromRaw(qObj.optString("format", "MULTIPLE_CHOICE")),
+                    difficultyLabel = qObj.optString("difficultyLabel", ""),
+                    prompt = prompt,
+                    choices = qChoices,
+                    correctChoiceIndex = if (qChoices.isNotEmpty()) qObj.optInt("correctChoiceIndex", 0).coerceIn(0, qChoices.lastIndex) else 0,
+                    acceptedNumericValue = acceptedNum,
+                    numericToleranceFraction = qObj.optDouble("numericToleranceFraction", 0.03).let { if (it.isNaN() || it <= 0.0) 0.03 else it },
+                    expectedUnit = expUnit,
+                    rubricAnswer = qObj.optString("rubricAnswer", ""),
+                    hint = qObj.optString("hint", ""),
+                    explanation = qObj.optString("explanation", ""),
+                    targetedMisconception = misc
+                )
+            )
+        }
+    }
+
+    return CourseSkillLesson(
+        summaryOverview = lObj.optString("summaryOverview", ""),
+        coreExplanation = core,
+        keyFormulasAndUnits = lObj.optString("keyFormulasAndUnits", ""),
+        applicableConditions = lObj.optString("applicableConditions", ""),
+        workedExampleProblem = lObj.optString("workedExampleProblem", ""),
+        workedExampleSolution = lObj.optString("workedExampleSolution", ""),
+        commonPitfalls = lObj.optString("commonPitfalls", ""),
+        quickCheckQuestion = lObj.optString("quickCheckQuestion", ""),
+        quickCheckChoices = choices,
+        correctChoiceIndex = if (choices.isNotEmpty()) lObj.optInt("correctChoiceIndex", 0).coerceIn(0, choices.lastIndex) else 0,
+        quickCheckExplanation = lObj.optString("quickCheckExplanation", ""),
+        estimatedReadMinutes = lObj.optInt("estimatedReadMinutes", 4).coerceAtLeast(1),
+        generatedAt = lObj.optLong("generatedAt", System.currentTimeMillis()),
+        workedExampleSteps = workedSteps,
+        workedExampleFinalAnswer = finalAns,
+        workedExampleConclusion = conclusion,
+        whyItMatters = lObj.optString("whyItMatters", ""),
+        prerequisites = prereqs,
+        sections = parsedSections,
+        exampleLabel = lObj.optString("exampleLabel", ""),
+        quickTakeaways = takeaways,
+        examples = parsedExamples,
+        practiceQuestions = parsedPractice
+    )
 }

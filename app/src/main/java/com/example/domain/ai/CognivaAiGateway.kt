@@ -385,6 +385,27 @@ interface CognivaAiGateway {
         sourceContext: String
     ): Result<List<CourseFlashcard>>
 
+    suspend fun generateLessonExample(
+        courseTitle: String,
+        unitTitle: String,
+        skillName: String,
+        skillDescription: String,
+        discipline: Discipline,
+        lessonSummary: String,
+        intent: ExampleGenerationIntent,
+        existingExamples: List<LessonExample> = emptyList(),
+        recentMisconceptions: List<String> = emptyList(),
+        failedCheckpointPrompts: List<String> = emptyList()
+    ): Result<LessonExample>
+
+    suspend fun evaluateLessonPracticeAnswer(
+        courseTitle: String,
+        skillName: String,
+        discipline: Discipline,
+        question: LessonPracticeQuestion,
+        studentAnswer: String
+    ): LessonPracticeEvaluation
+
     fun streamLessonChatReply(
         courseTitle: String,
         unitTitle: String,
@@ -392,7 +413,8 @@ interface CognivaAiGateway {
         discipline: Discipline,
         lesson: CourseSkillLesson,
         history: List<LessonChatMessage>,
-        userMessage: String
+        userMessage: String,
+        activeMisconceptions: List<String> = emptyList()
     ): Flow<String>
 }
 
@@ -426,6 +448,99 @@ data class WorkedSolutionStep(
     val title: String,
     val explanation: String = "",
     val equationsLatex: List<String> = emptyList()
+)
+
+enum class LessonExampleType(val defaultLabel: String) {
+    QUANTITATIVE_WALKTHROUGH("Worked Problem"),
+    PROOF_DERIVATION("Proof & Derivation"),
+    CODE_TRACE("Code Trace"),
+    MECHANISM_TRACE("Mechanism Trace"),
+    CASE_ANALYSIS("Case Analysis"),
+    EXPERIMENTAL_DESIGN("Lab Investigation"),
+    CLINICAL_CASE("Clinical Reasoning");
+
+    companion object {
+        fun fromRaw(raw: String): LessonExampleType =
+            entries.firstOrNull { it.name.equals(raw.trim(), ignoreCase = true) } ?: QUANTITATIVE_WALKTHROUGH
+    }
+}
+
+enum class ExampleGenerationIntent(
+    val label: String,
+    val subtitle: String,
+    val promptInstruction: String
+) {
+    SIMPLER(
+        label = "Simpler example",
+        subtitle = "Reinforce the fundamentals.",
+        promptInstruction = "SIMPLER FUNDAMENTAL EXAMPLE: Strip away multi-step algebraic/conceptual distractions and illustrate the core mechanism cleanly at an intuitive level."
+    ),
+    DIFFERENT_VARIATION(
+        label = "Different variation",
+        subtitle = "Explore another application.",
+        promptInstruction = "DIFFERENT VARIATION: Test the exact same underlying principle under a fresh configuration, reverse unknown, boundary case, or contrasting context."
+    ),
+    MORE_CHALLENGING(
+        label = "More challenging",
+        subtitle = "Increase problem complexity.",
+        promptInstruction = "MORE CHALLENGING UNIVERSITY EXAM LEVEL: Combine subtle constraints, multi-stage reasoning, or edge-case traps requiring careful justification."
+    ),
+    REAL_WORLD_APPLICATION(
+        label = "Real-world application",
+        subtitle = "Connect theory to practice.",
+        promptInstruction = "REAL-WORLD ENGINEERING / RESEARCH / CLINICAL / PRACTICAL APPLICATION: Ground the concept in an authentic professional or everyday scenario with realistic parameters or observations."
+    )
+}
+
+data class LessonExample(
+    val id: String = java.util.UUID.randomUUID().toString(),
+    val exampleType: LessonExampleType = LessonExampleType.QUANTITATIVE_WALKTHROUGH,
+    val typeLabel: String = "",
+    val title: String = "",
+    val contextOrPrompt: String = "",
+    val observations: List<String> = emptyList(),
+    val steps: List<WorkedSolutionStep> = emptyList(),
+    val finalAnswer: String? = null,
+    val takeaway: String? = null,
+    val solutionSummary: String = "",
+    val intentTag: ExampleGenerationIntent? = null
+)
+
+enum class LessonPracticeFormat(val label: String) {
+    MULTIPLE_CHOICE("Multiple Choice"),
+    NUMERIC_INPUT("Numerical Calculation"),
+    SHORT_ANSWER("Short Explanation"),
+    PREDICT_OUTCOME("Predict the Outcome"),
+    SCENARIO_REASONING("Case & Mechanism");
+
+    companion object {
+        fun fromRaw(raw: String): LessonPracticeFormat =
+            entries.firstOrNull { it.name.equals(raw.trim(), ignoreCase = true) } ?: MULTIPLE_CHOICE
+    }
+}
+
+data class LessonPracticeQuestion(
+    val id: String = java.util.UUID.randomUUID().toString(),
+    val format: LessonPracticeFormat = LessonPracticeFormat.MULTIPLE_CHOICE,
+    val difficultyLabel: String = "",
+    val prompt: String = "",
+    val choices: List<String> = emptyList(),
+    val correctChoiceIndex: Int = 0,
+    val acceptedNumericValue: Double? = null,
+    val numericToleranceFraction: Double = 0.03,
+    val expectedUnit: String? = null,
+    val rubricAnswer: String = "",
+    val hint: String = "",
+    val explanation: String = "",
+    val targetedMisconception: String? = null
+)
+
+data class LessonPracticeEvaluation(
+    val isCorrect: Boolean,
+    val scoreFraction: Float,
+    val feedbackText: String,
+    val diagnosedMisconception: String? = null,
+    val verificationStatus: VerificationStatus = VerificationStatus.VERIFIED
 )
 
 enum class LessonSectionRole {
@@ -470,7 +585,9 @@ data class CourseSkillLesson(
     val prerequisites: List<String> = emptyList(),
     val sections: List<DynamicLessonSection> = emptyList(),
     val exampleLabel: String = "",
-    val quickTakeaways: List<String> = emptyList()
+    val quickTakeaways: List<String> = emptyList(),
+    val examples: List<LessonExample> = emptyList(),
+    val practiceQuestions: List<LessonPracticeQuestion> = emptyList()
 ) {
     /**
      * Returns the AI-generated dynamic sections when present; for legacy cached lessons stored
@@ -493,6 +610,51 @@ data class CourseSkillLesson(
                 add(DynamicLessonSection("Common Mistakes & Exam Traps", LessonSectionRole.TRAPS, commonPitfalls))
             }
         }
+    }
+
+    /**
+     * Returns the dynamic `0..N` typed examples when present, or cleanly adapts legacy single-example
+     * fields for backwards compatibility with cached lessons without inventing absent content.
+     */
+    fun resolvedExamples(): List<LessonExample> {
+        if (examples.isNotEmpty()) return examples
+        val hasLegacy = workedExampleProblem.isNotBlank() ||
+            workedExampleSteps.isNotEmpty() ||
+            workedExampleSolution.isNotBlank()
+        if (!hasLegacy) return emptyList()
+        return listOf(
+            LessonExample(
+                id = "legacy_primary_example",
+                exampleType = LessonExampleType.QUANTITATIVE_WALKTHROUGH,
+                typeLabel = exampleLabel.ifBlank { LessonExampleType.QUANTITATIVE_WALKTHROUGH.defaultLabel },
+                title = exampleLabel.ifBlank { "Applied Example" },
+                contextOrPrompt = workedExampleProblem,
+                steps = workedExampleSteps,
+                finalAnswer = workedExampleFinalAnswer,
+                takeaway = workedExampleConclusion,
+                solutionSummary = workedExampleSolution
+            )
+        )
+    }
+
+    /**
+     * Returns progressive in-lesson practice questions when present, or adapts a legacy single
+     * quick-check item without fabricating additional questions.
+     */
+    fun resolvedPracticeQuestions(): List<LessonPracticeQuestion> {
+        if (practiceQuestions.isNotEmpty()) return practiceQuestions
+        if (quickCheckQuestion.isBlank() || quickCheckChoices.isEmpty()) return emptyList()
+        return listOf(
+            LessonPracticeQuestion(
+                id = "legacy_quick_check",
+                format = LessonPracticeFormat.MULTIPLE_CHOICE,
+                difficultyLabel = "Checkpoint",
+                prompt = quickCheckQuestion,
+                choices = quickCheckChoices,
+                correctChoiceIndex = correctChoiceIndex.coerceIn(0, quickCheckChoices.lastIndex),
+                explanation = quickCheckExplanation
+            )
+        )
     }
 }
 

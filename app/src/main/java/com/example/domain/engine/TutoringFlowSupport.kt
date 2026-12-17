@@ -9,6 +9,7 @@ import com.example.domain.ai.ReasoningEvaluation
 import com.example.domain.model.AssistanceType
 import com.example.domain.model.ResponseClassification
 import com.example.domain.model.SessionState
+import com.example.domain.model.TutoringMode
 
 data class ProgressionDecision(
     val classification: ResponseClassification,
@@ -320,6 +321,25 @@ object TutoringFlowSupport {
             }
         }.trim()
     }
+
+    /**
+     * Returns true when the step has real worked-solution material (explanation, rationale,
+     * formula, or expected output) suitable for Worked Solution display.
+     */
+    fun hasWorkedStepContent(step: ProblemStepEntity): Boolean =
+        step.fullExplanation.isNotBlank() ||
+            step.validityRationale.isNotBlank() ||
+            step.keyFormulaLatex.isNotBlank() ||
+            step.requiredOutputSummary.isNotBlank()
+
+    /**
+     * Declarative goal summary for unrevealed/upcoming steps when browsing in Worked Solution mode
+     * so students are never shown Socratic questions in Worked Solution mode.
+     */
+    fun resolveWorkedStepPreview(step: ProblemStepEntity): String =
+        step.objective.trim()
+            .ifBlank { step.operationSummary.trim() }
+            .ifBlank { step.title.trim() }
 
     /**
      * Returns whether the student may switch between Guided Socratic and Worked Solution modes.

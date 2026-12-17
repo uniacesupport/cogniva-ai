@@ -34,11 +34,15 @@ import com.example.domain.ai.CurriculumDepth
 import com.example.domain.ai.DrillEvaluationResult
 import com.example.domain.ai.DrillQuestion
 import com.example.domain.ai.DrillType
+import com.example.domain.ai.ExampleGenerationIntent
 import com.example.domain.ai.FirebaseAiGateway
 import com.example.domain.ai.FlashcardRecallStatus
 import com.example.domain.ai.LessonChatMessage
+import com.example.domain.ai.LessonPracticeQuestion
 import com.example.domain.ai.StepChoicesResult
 import com.example.domain.engine.DocumentAttachmentProcessor
+import com.example.domain.engine.LessonAdaptiveSupport
+import com.example.domain.engine.LessonCheckpointAttemptState
 import com.example.domain.engine.TutoringFlowSupport
 import com.example.domain.model.AdaptiveRecommendation
 import com.example.domain.model.AttachmentInfo
@@ -2054,6 +2058,7 @@ class CognivaViewModel(
 
     private var lessonLoadJob: kotlinx.coroutines.Job? = null
     private var lessonChatJob: kotlinx.coroutines.Job? = null
+    private var exampleGenJob: kotlinx.coroutines.Job? = null
 
     private val _lessonChatMessagesBySkill = MutableStateFlow<Map<String, List<LessonChatMessage>>>(emptyMap())
     val lessonChatMessagesBySkill: StateFlow<Map<String, List<LessonChatMessage>>> = _lessonChatMessagesBySkill.asStateFlow()
@@ -2063,6 +2068,22 @@ class CognivaViewModel(
 
     private val _lessonChatError = MutableStateFlow<String?>(null)
     val lessonChatError: StateFlow<String?> = _lessonChatError.asStateFlow()
+
+    private val _checkpointStatesBySkill =
+        MutableStateFlow<Map<String, Map<String, LessonCheckpointAttemptState>>>(emptyMap())
+    val checkpointStatesBySkill: StateFlow<Map<String, Map<String, LessonCheckpointAttemptState>>> =
+        _checkpointStatesBySkill.asStateFlow()
+
+    private val _activeExampleIntentBySkill =
+        MutableStateFlow<Map<String, ExampleGenerationIntent?>>(emptyMap())
+    val activeExampleIntentBySkill: StateFlow<Map<String, ExampleGenerationIntent?>> =
+        _activeExampleIntentBySkill.asStateFlow()
+
+    private val _exampleErrorBySkill = MutableStateFlow<Map<String, String?>>(emptyMap())
+    val exampleErrorBySkill: StateFlow<Map<String, String?>> = _exampleErrorBySkill.asStateFlow()
+
+    private val _lessonMisconceptionsBySkill = MutableStateFlow<Map<String, List<String>>>(emptyMap())
+    val lessonMisconceptionsBySkill: StateFlow<Map<String, List<String>>> = _lessonMisconceptionsBySkill.asStateFlow()
 
     fun openCourseDetail(course: CognivaCourse) {
         lessonLoadJob?.cancel()
@@ -2092,6 +2113,11 @@ class CognivaViewModel(
     ) {
         val unit = course.units.getOrNull(unitIndex) ?: return
         val skill = unit.skills.getOrNull(skillIndex) ?: return
+
+        viewModelScope.launch {
+            val recent = repository.getRecentMisconceptionsForCourseSkill(course, skill.name)
+            _lessonMisconceptionsBySkill.value = _lessonMisconceptionsBySkill.value + (skill.id to recent)
+        }
 
         if (!forceRegenerate && skill.lesson != null) {
             lessonLoadJob?.cancel()
@@ -2415,6 +2441,7 @@ class CognivaViewModel(
         lessonChatJob = viewModelScope.launch {
             val acc = StringBuilder()
             try {
+                val misconceptions = _lessonMisconceptionsBySkill.value[skillId].orEmpty()
                 repository.aiGateway.streamLessonChatReply(
                     courseTitle = current.course.courseTitle,
                     unitTitle = "Unit ${unit.unitNumber}: ${unit.title}",
@@ -2422,7 +2449,8 @@ class CognivaViewModel(
                     discipline = current.course.discipline,
                     lesson = lesson,
                     history = priorMessages,
-                    userMessage = trimmed
+                    userMessage = trimmed,
+                    activeMisconceptions = misconceptions
                 ).collect { delta ->
                     acc.append(delta)
                     val updatedList = _lessonChatMessagesBySkill.value[skillId].orEmpty().map { item ->
@@ -2483,6 +2511,151 @@ class CognivaViewModel(
         stopLessonChatStreaming()
         _lessonChatError.value = null
         _lessonChatMessagesBySkill.value = _lessonChatMessagesBySkill.value - skillId
+    }
+
+    fun generateAdditionalLessonExample(intent: ExampleGenerationIntent) {
+        val current = _courseFlowState.value as? CourseGenerationFlowState.LessonReader ?: return
+        val unit = current.currentUnit ?: return
+        val skill = current.currentSkill ?: return
+        val lesson = skill.lesson ?: return
+        val skillId = skill.id
+        if (_activeExampleIntentBySkill.value[skillId] != null) return
+
+        val cpStates = _checkpointStatesBySkill.value[skillId].orEmpty()
+        val failedPrompts = lesson.resolvedPracticeQuestions()
+            .filter { q -> cpStates[q.id]?.evaluation?.isCorrect == false }
+            .map { it.prompt }
+
+        _exampleErrorBySkill.value = _exampleErrorBySkill.value - skillId
+        _activeExampleIntentBySkill.value = _activeExampleIntentBySkill.value + (skillId to intent)
+
+        exampleGenJob?.cancel()
+        exampleGenJob = viewModelScope.launch {
+            val result = repository.generateAdditionalLessonExample(
+                courseId = current.course.id,
+                unitId = unit.id,
+                skillId = skillId,
+                intent = intent,
+                failedCheckpointPrompts = failedPrompts
+            )
+            _activeExampleIntentBySkill.value = _activeExampleIntentBySkill.value - skillId
+            result.onSuccess { updatedCourse ->
+                val latestState = _courseFlowState.value
+                if (latestState is CourseGenerationFlowState.LessonReader && latestState.course.id == updatedCourse.id) {
+                    _courseFlowState.value = latestState.copy(course = updatedCourse)
+                }
+            }.onFailure { err ->
+                _exampleErrorBySkill.value = _exampleErrorBySkill.value + (
+                    skillId to (err.localizedMessage ?: "Couldn't generate another example. Please try again.")
+                )
+            }
+        }
+    }
+
+    fun clearExampleGenerationError(skillId: String) {
+        _exampleErrorBySkill.value = _exampleErrorBySkill.value - skillId
+    }
+
+    fun selectCheckpointChoice(skillId: String, questionId: String, choiceIndex: Int) {
+        val skillMap = _checkpointStatesBySkill.value[skillId].orEmpty()
+        val prev = skillMap[questionId] ?: LessonCheckpointAttemptState()
+        if (prev.evaluation != null || prev.isEvaluating) return
+        _checkpointStatesBySkill.value = _checkpointStatesBySkill.value + (
+            skillId to (skillMap + (questionId to prev.copy(selectedChoiceIndex = choiceIndex)))
+        )
+    }
+
+    fun updateCheckpointText(skillId: String, questionId: String, text: String) {
+        val skillMap = _checkpointStatesBySkill.value[skillId].orEmpty()
+        val prev = skillMap[questionId] ?: LessonCheckpointAttemptState()
+        if (prev.evaluation != null || prev.isEvaluating) return
+        _checkpointStatesBySkill.value = _checkpointStatesBySkill.value + (
+            skillId to (skillMap + (questionId to prev.copy(textAnswer = text)))
+        )
+    }
+
+    fun toggleCheckpointHint(skillId: String, questionId: String) {
+        val skillMap = _checkpointStatesBySkill.value[skillId].orEmpty()
+        val prev = skillMap[questionId] ?: LessonCheckpointAttemptState()
+        val nextVisible = !prev.isHintVisible
+        _checkpointStatesBySkill.value = _checkpointStatesBySkill.value + (
+            skillId to (
+                skillMap + (
+                    questionId to prev.copy(
+                        isHintVisible = nextVisible,
+                        usedHint = prev.usedHint || nextVisible
+                    )
+                )
+            )
+        )
+    }
+
+    fun resetCheckpointAttempt(skillId: String, questionId: String) {
+        val skillMap = _checkpointStatesBySkill.value[skillId].orEmpty()
+        val prev = skillMap[questionId] ?: return
+        _checkpointStatesBySkill.value = _checkpointStatesBySkill.value + (
+            skillId to (
+                skillMap + (
+                    questionId to prev.copy(
+                        selectedChoiceIndex = null,
+                        textAnswer = "",
+                        isHintVisible = false,
+                        isEvaluating = false,
+                        evaluation = null
+                    )
+                )
+            )
+        )
+    }
+
+    fun submitCheckpointAttempt(question: LessonPracticeQuestion) {
+        val current = _courseFlowState.value as? CourseGenerationFlowState.LessonReader ?: return
+        val unit = current.currentUnit ?: return
+        val skill = current.currentSkill ?: return
+        val lesson = skill.lesson ?: return
+        val skillId = skill.id
+        val prev = _checkpointStatesBySkill.value[skillId].orEmpty()[question.id] ?: LessonCheckpointAttemptState()
+        if (prev.isEvaluating) return
+
+        val evaluatingState = prev.copy(isEvaluating = true)
+        _checkpointStatesBySkill.value = _checkpointStatesBySkill.value + (
+            skillId to (_checkpointStatesBySkill.value[skillId].orEmpty() + (question.id to evaluatingState))
+        )
+
+        viewModelScope.launch {
+            val evaluation = repository.submitLessonPracticeCheckpoint(
+                course = current.course,
+                unit = unit,
+                skill = skill,
+                question = question,
+                selectedChoiceIndex = prev.selectedChoiceIndex,
+                rawAnswer = prev.textAnswer,
+                usedHint = prev.usedHint
+            )
+            val latestMap = _checkpointStatesBySkill.value[skillId].orEmpty()
+            val updatedMap = latestMap + (
+                question.id to evaluatingState.copy(isEvaluating = false, evaluation = evaluation)
+            )
+            _checkpointStatesBySkill.value = _checkpointStatesBySkill.value + (skillId to updatedMap)
+
+            if (!evaluation.isCorrect) {
+                val tag = evaluation.diagnosedMisconception ?: question.targetedMisconception
+                if (!tag.isNullOrBlank()) {
+                    val existingTags = _lessonMisconceptionsBySkill.value[skillId].orEmpty()
+                    _lessonMisconceptionsBySkill.value = _lessonMisconceptionsBySkill.value + (
+                        skillId to (listOf(tag) + existingTags).distinct().take(5)
+                    )
+                }
+            }
+
+            val allIndependent = LessonAdaptiveSupport.areAllCheckpointsPassedIndependently(
+                questions = lesson.resolvedPracticeQuestions(),
+                statesByQuestionId = updatedMap
+            )
+            if (allIndependent && skill.id !in current.course.masteredSkillIds) {
+                setCourseSkillMastery(current.course.id, skill.id, isMastered = true)
+            }
+        }
     }
 
     fun toggleCourseSkillMastery(courseId: String, skillId: String) {

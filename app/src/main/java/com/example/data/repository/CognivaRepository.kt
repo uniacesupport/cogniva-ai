@@ -27,6 +27,11 @@ import com.example.domain.ai.SynthesizedKnowledgeResult
 import com.example.domain.ai.CognivaCourse
 import com.example.domain.ai.CourseCurriculumSkill
 import com.example.domain.ai.CourseCurriculumUnit
+import com.example.domain.ai.ExampleGenerationIntent
+import com.example.domain.ai.LessonPracticeEvaluation
+import com.example.domain.ai.LessonPracticeFormat
+import com.example.domain.ai.LessonPracticeQuestion
+import com.example.domain.engine.LessonAdaptiveSupport
 import com.example.domain.engine.TutoringFlowSupport
 import com.example.domain.model.AdaptiveRecommendation
 import com.example.domain.model.AssistanceType
@@ -1625,6 +1630,24 @@ class CognivaRepository(
             updatedAt = System.currentTimeMillis()
         )
         dao.updateSession(updated)
+        if (mode == TutoringMode.WORKED_SOLUTION) {
+            val steps = dao.getStepsForSession(sessionId)
+            val activeStep = steps.getOrNull(session.currentStepIndex)
+            if (activeStep != null && !activeStep.completed) {
+                val upgradedAssistance = AssistanceType.highest(
+                    AssistanceType.fromStored(activeStep.assistanceType),
+                    AssistanceType.REVEALED
+                )
+                if (upgradedAssistance.name != activeStep.assistanceType || activeStep.completedIndependently) {
+                    dao.updateStep(
+                        activeStep.copy(
+                            assistanceType = upgradedAssistance.name,
+                            completedIndependently = false
+                        )
+                    )
+                }
+            }
+        }
         syncSessionRemote(updated)
         dao.insertAuditLog(
             AuditLogEntity(
@@ -2546,14 +2569,22 @@ class CognivaRepository(
                 kc.conceptName.equals(skill.name, ignoreCase = true)
         }
         if (existingKc != null) {
+            val primaryEx = lesson.resolvedExamples().firstOrNull()
+            val exText = if (primaryEx != null) {
+                "${primaryEx.contextOrPrompt}\n\n${primaryEx.solutionSummary}".trim()
+            } else {
+                "${lesson.workedExampleProblem}\n\n${lesson.workedExampleSolution}".trim()
+            }
+            val firstQuestionPrompt = lesson.resolvedPracticeQuestions().firstOrNull()?.prompt
+                ?: lesson.quickCheckQuestion
             val enrichedKc = existingKc.copy(
                 definition = lesson.summaryOverview.ifBlank { existingKc.definition },
                 conceptualExplanation = lesson.coreExplanation,
                 symbolDefinitions = lesson.keyFormulasAndUnits.ifBlank { existingKc.symbolDefinitions },
                 applicableConditions = lesson.applicableConditions.ifBlank { existingKc.applicableConditions },
-                workedExample = "${lesson.workedExampleProblem}\n\n${lesson.workedExampleSolution}".trim(),
+                workedExample = exText.ifBlank { existingKc.workedExample },
                 commonMisconceptions = lesson.commonPitfalls.ifBlank { existingKc.commonMisconceptions },
-                comprehensionCheckQuestion = lesson.quickCheckQuestion.ifBlank { existingKc.comprehensionCheckQuestion }
+                comprehensionCheckQuestion = firstQuestionPrompt.ifBlank { existingKc.comprehensionCheckQuestion }
             )
             dao.insertKnowledgeComponent(enrichedKc)
         }
@@ -2568,6 +2599,214 @@ class CognivaRepository(
         )
 
         return Result.success(updatedCourse)
+    }
+
+    suspend fun getRecentMisconceptionsForCourseSkill(
+        course: CognivaCourse,
+        skillName: String
+    ): List<String> {
+        val attempts = dao.getAllLearningAttempts()
+            .filter { !it.isCorrect && !it.misconceptionTag.isNullOrBlank() }
+        val skillMatched = attempts
+            .filter { it.conceptName.equals(skillName, ignoreCase = true) }
+            .sortedByDescending { it.timestamp }
+            .mapNotNull { it.misconceptionTag?.trim()?.takeIf(String::isNotEmpty) }
+        val courseOrDisciplineMatched = attempts
+            .filter {
+                it.topic.contains(course.courseTitle, ignoreCase = true) ||
+                    it.discipline.equals(course.discipline.label, ignoreCase = true)
+            }
+            .sortedByDescending { it.timestamp }
+            .mapNotNull { it.misconceptionTag?.trim()?.takeIf(String::isNotEmpty) }
+        return (skillMatched + courseOrDisciplineMatched).distinct().take(5)
+    }
+
+    suspend fun generateAdditionalLessonExample(
+        courseId: String,
+        unitId: String,
+        skillId: String,
+        intent: ExampleGenerationIntent,
+        failedCheckpointPrompts: List<String> = emptyList()
+    ): Result<CognivaCourse> {
+        val repo = courseRepository
+            ?: return Result.failure(IllegalStateException("Course storage unavailable."))
+        val course = repo.getCourseById(courseId)
+            ?: return Result.failure(IllegalStateException("Course not found."))
+        val unit = course.units.firstOrNull { it.id == unitId }
+            ?: return Result.failure(IllegalStateException("Course unit not found."))
+        val skill = unit.skills.firstOrNull { it.id == skillId }
+            ?: return Result.failure(IllegalStateException("Course skill not found."))
+        val lesson = skill.lesson
+            ?: return Result.failure(IllegalStateException("Generate or open the lesson before adding extra examples."))
+
+        val existing = lesson.resolvedExamples()
+        if (existing.size >= LessonAdaptiveSupport.MAX_EXAMPLES_PER_SKILL) {
+            return Result.failure(
+                IllegalStateException("Maximum of ${LessonAdaptiveSupport.MAX_EXAMPLES_PER_SKILL} examples reached for this lesson.")
+            )
+        }
+
+        val recentMisconceptions = getRecentMisconceptionsForCourseSkill(course, skill.name)
+        val generated = aiGateway.generateLessonExample(
+            courseTitle = course.courseTitle,
+            unitTitle = "Unit ${unit.unitNumber}: ${unit.title}",
+            skillName = skill.name,
+            skillDescription = skill.description,
+            discipline = course.discipline,
+            lessonSummary = lesson.whyItMatters.ifBlank { lesson.summaryOverview },
+            intent = intent,
+            existingExamples = existing,
+            recentMisconceptions = recentMisconceptions,
+            failedCheckpointPrompts = failedCheckpointPrompts
+        ).getOrElse { err ->
+            return Result.failure(err)
+        }
+
+        val updatedCourse = repo.appendSkillLessonExample(
+            courseId = course.id,
+            skillId = skill.id,
+            example = generated,
+            maxExamples = LessonAdaptiveSupport.MAX_EXAMPLES_PER_SKILL
+        ) ?: return Result.failure(IllegalStateException("Failed to persist generated example locally."))
+
+        dao.insertAuditLog(
+            AuditLogEntity(
+                category = "COURSE_CURRICULUM",
+                eventName = "Dynamic Example Added (${intent.label})",
+                verificationStatus = VerificationStatus.VERIFIED.name,
+                detail = "Added '${generated.title}' (${generated.exampleType.name}) to '${skill.name}'."
+            )
+        )
+
+        return Result.success(updatedCourse)
+    }
+
+    suspend fun submitLessonPracticeCheckpoint(
+        course: CognivaCourse,
+        unit: CourseCurriculumUnit,
+        skill: CourseCurriculumSkill,
+        question: LessonPracticeQuestion,
+        selectedChoiceIndex: Int?,
+        rawAnswer: String,
+        usedHint: Boolean
+    ): LessonPracticeEvaluation {
+        val evaluation = when {
+            question.choices.isNotEmpty() -> {
+                val chosen = selectedChoiceIndex ?: -1
+                val isCorrect = chosen == question.correctChoiceIndex
+                LessonPracticeEvaluation(
+                    isCorrect = isCorrect,
+                    scoreFraction = if (isCorrect) 1f else 0f,
+                    feedbackText = question.explanation.ifBlank {
+                        if (isCorrect) "Correct — well reasoned!" else "Review the lesson concept and try again."
+                    },
+                    diagnosedMisconception = if (!isCorrect) question.targetedMisconception else null,
+                    verificationStatus = VerificationStatus.VERIFIED
+                )
+            }
+            question.format == LessonPracticeFormat.NUMERIC_INPUT && question.acceptedNumericValue != null -> {
+                LessonAdaptiveSupport.evaluateNumericPracticeAnswer(
+                    rawInput = rawAnswer,
+                    acceptedValue = question.acceptedNumericValue,
+                    toleranceFraction = question.numericToleranceFraction,
+                    expectedUnit = question.expectedUnit,
+                    explanation = question.explanation
+                ) ?: aiGateway.evaluateLessonPracticeAnswer(
+                    courseTitle = course.courseTitle,
+                    skillName = skill.name,
+                    discipline = course.discipline,
+                    question = question,
+                    studentAnswer = rawAnswer
+                )
+            }
+            else -> {
+                aiGateway.evaluateLessonPracticeAnswer(
+                    courseTitle = course.courseTitle,
+                    skillName = skill.name,
+                    discipline = course.discipline,
+                    question = question,
+                    studentAnswer = rawAnswer
+                )
+            }
+        }
+
+        if (evaluation.verificationStatus != VerificationStatus.FAILED &&
+            evaluation.verificationStatus != VerificationStatus.UNAVAILABLE
+        ) {
+            val cpSessionId = "lesson_cp_${course.id}_${skill.id}"
+            if (dao.getSessionById(cpSessionId) == null) {
+                val now = System.currentTimeMillis()
+                val session = TutoringSessionEntity(
+                    id = cpSessionId,
+                    title = "Lesson · ${skill.name.take(120)}",
+                    rawInputText = skill.description.ifBlank { skill.name },
+                    confirmedProblemText = skill.name,
+                    givenSummary = "${course.courseTitle} · Unit ${unit.unitNumber}",
+                    requiredSummary = question.prompt.take(160),
+                    missingInfoNotes = "",
+                    attachmentUri = null,
+                    attachmentFileName = null,
+                    attachmentMimeType = null,
+                    attachmentPageCount = 0,
+                    discipline = course.discipline.label,
+                    university = null,
+                    faculty = null,
+                    course = course.courseTitle,
+                    topic = skill.name,
+                    subtopic = unit.title,
+                    activeKnowledgeComponentId = null,
+                    sessionState = SessionState.SESSION_COMPLETED.name,
+                    pausedFromState = null,
+                    pausedStepIndex = null,
+                    currentStepIndex = 1,
+                    totalSteps = 1,
+                    extractionStatus = VerificationStatus.VERIFIED.name,
+                    aiCapabilityStatus = evaluation.verificationStatus.name,
+                    independentCompleted = evaluation.isCorrect && !usedHint,
+                    hintsUsedCount = if (usedHint) 1 else 0,
+                    clarificationCount = 0,
+                    createdAt = now,
+                    updatedAt = now
+                )
+                dao.insertSession(session)
+            }
+
+            val matchingKcId = dao.getAllKnowledgeComponents().firstOrNull { kc ->
+                kc.provenanceType == "COURSE_CURRICULUM" &&
+                    kc.course.equals(course.courseTitle, ignoreCase = true) &&
+                    kc.conceptName.equals(skill.name, ignoreCase = true)
+            }?.id ?: "kc_lesson_${course.id}_${skill.id}"
+
+            insertAndSyncLearningAttempt(
+                LearningAttemptEntity(
+                    sessionId = cpSessionId,
+                    knowledgeComponentId = matchingKcId,
+                    conceptName = skill.name,
+                    discipline = course.discipline.label,
+                    topic = "${course.courseTitle} · ${unit.title}",
+                    isEligibleIndependent = !usedHint,
+                    isCorrect = evaluation.isCorrect,
+                    usedHint = usedHint,
+                    maxHintLevel = if (usedHint) 1 else 0,
+                    clarificationRequested = false,
+                    misconceptionTag = if (!evaluation.isCorrect) {
+                        evaluation.diagnosedMisconception ?: question.targetedMisconception
+                    } else null,
+                    timestamp = System.currentTimeMillis(),
+                    assistanceType = if (usedHint) AssistanceType.HINT.name else AssistanceType.NONE.name
+                )
+            )
+            dao.insertAuditLog(
+                AuditLogEntity(
+                    category = "COURSE_LESSON_CHECKPOINT",
+                    eventName = if (evaluation.isCorrect) "Lesson Checkpoint Passed" else "Lesson Checkpoint Missed",
+                    verificationStatus = evaluation.verificationStatus.name,
+                    detail = "${skill.name} (${question.format.label}) · score=${(evaluation.scoreFraction * 100).toInt()}%, hint=$usedHint"
+                )
+            )
+        }
+
+        return evaluation
     }
 
     suspend fun generateOrLoadUnitFlashcards(

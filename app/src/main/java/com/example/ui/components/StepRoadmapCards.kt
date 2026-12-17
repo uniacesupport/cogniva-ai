@@ -74,9 +74,11 @@ import androidx.compose.ui.unit.sp
 import com.example.data.local.entity.DialogueTurnEntity
 import com.example.data.local.entity.ProblemStepEntity
 import com.example.domain.ai.StepChoicesResult
+import com.example.domain.engine.TutoringFlowSupport
 import com.example.domain.model.DialogueMessageType
 import com.example.domain.model.DialogueRole
 import com.example.domain.model.StepInstructionalRole
+import com.example.domain.model.TutoringMode
 import com.example.domain.model.VerificationStatus
 import com.example.ui.theme.ScholarCobalt
 import com.example.ui.theme.ScholarCobaltDark
@@ -103,6 +105,7 @@ fun RoadmapStepItem(
     onDismissChoices: () -> Unit,
     onRetryAttempt: (String) -> Unit,
     onRetryPlan: () -> Unit = {},
+    tutoringMode: TutoringMode = TutoringMode.GUIDED_SOCRATIC,
     isReadOnly: Boolean = false,
     isRegenerating: Boolean = false,
     isSpeaking: Boolean = false,
@@ -312,6 +315,7 @@ fun RoadmapStepItem(
                                 it.messageType == DialogueMessageType.HINT.name &&
                                     it.content.contains("Revealed ·")
                             }
+                            val isWorkedMode = tutoringMode == TutoringMode.WORKED_SOLUTION
                             val cleanFormula = step.keyFormulaLatex.trim()
                                 .removePrefix("$$").removeSuffix("$$")
                                 .removePrefix("$").removeSuffix("$")
@@ -324,12 +328,43 @@ fun RoadmapStepItem(
                                         accentColor = StatusVerifiedGreen
                                     )
                                 }
-                                MathFormattedText(
-                                    text = step.promptQuestion,
-                                    style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    elevateStructuralInlineMath = true
-                                )
+                                if (isWorkedMode) {
+                                    val workedGoal = TutoringFlowSupport.resolveWorkedStepPreview(step)
+                                    if (workedGoal.isNotBlank() && !workedGoal.equals(step.title.trim(), ignoreCase = true)) {
+                                        MathFormattedText(
+                                            text = workedGoal,
+                                            style = MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (!hasRevealedTurn && TutoringFlowSupport.hasWorkedStepContent(step)) {
+                                        val parsedWorked = remember(
+                                            step.id,
+                                            step.fullExplanation,
+                                            step.validityRationale,
+                                            step.keyFormulaLatex,
+                                            step.requiredOutputSummary
+                                        ) {
+                                            parseRevealedStepContent(
+                                                TutoringFlowSupport.formatRevealedStepContent(step),
+                                                step.promptQuestion
+                                            )
+                                        }
+                                        RevealedStepBlock(
+                                            parsed = parsedWorked,
+                                            headerLabel = "WORKED STEP ${step.stepIndex + 1}",
+                                            onSpeakStep = onSpeakStep,
+                                            isSpeaking = isSpeaking
+                                        )
+                                    }
+                                } else {
+                                    MathFormattedText(
+                                        text = step.promptQuestion,
+                                        style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        elevateStructuralInlineMath = true
+                                    )
+                                }
                                 StepDialogueList(
                                     turns = turnsForStep,
                                     isProcessing = isProcessing,
@@ -339,7 +374,7 @@ fun RoadmapStepItem(
                                     onSpeakRevealedTurn = onSpeakRevealedTurn,
                                     speakingTurnId = speakingTurnId
                                 )
-                                if (!hasRevealedTurn && cleanFormula.isNotBlank()) {
+                                if (!isWorkedMode && !hasRevealedTurn && cleanFormula.isNotBlank()) {
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
                                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
@@ -354,7 +389,7 @@ fun RoadmapStepItem(
                                         )
                                     }
                                 }
-                                if (!hasRevealedTurn && step.requiredOutputSummary.isNotBlank()) {
+                                if (!isWorkedMode && !hasRevealedTurn && step.requiredOutputSummary.isNotBlank()) {
                                     Row(
                                         verticalAlignment = Alignment.Top,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -393,6 +428,20 @@ fun RoadmapStepItem(
                             .animateContentSize(animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing)),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        val isWorkedMode = tutoringMode == TutoringMode.WORKED_SOLUTION
+                        val isPlanFailed = step.verificationStatus == VerificationStatus.FAILED.name
+                        val hasActiveRevealedTurn = isPhaseActive && turnsForStep.any {
+                            it.messageType == DialogueMessageType.HINT.name &&
+                                it.content.contains("Revealed ·") &&
+                                it.verificationStatus != VerificationStatus.FAILED.name
+                        }
+                        val hasWorkedPreview = isPhaseActive &&
+                            isWorkedMode &&
+                            !isPlanFailed &&
+                            TutoringFlowSupport.hasWorkedStepContent(step)
+                        val showActiveOverflowMenu = (hasActiveRevealedTurn || hasWorkedPreview) &&
+                            (onClarifyStep != null || onSpeakStep != null || (!isReadOnly && (onDisputeStep != null || onRegenerateStep != null)))
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -423,14 +472,6 @@ fun RoadmapStepItem(
                                     )
                                 }
                             }
-
-                            val hasActiveRevealedTurn = isPhaseActive && turnsForStep.any {
-                                it.messageType == DialogueMessageType.HINT.name &&
-                                    it.content.contains("Revealed ·") &&
-                                    it.verificationStatus != VerificationStatus.FAILED.name
-                            }
-                            val showActiveOverflowMenu = hasActiveRevealedTurn &&
-                                (onClarifyStep != null || onSpeakStep != null || (!isReadOnly && (onDisputeStep != null || onRegenerateStep != null)))
 
                             AnimatedContent(
                                 targetState = Triple(isPhaseActive && (isProcessing || isRegenerating), showActiveOverflowMenu, step.stepIndex),
@@ -495,28 +536,78 @@ fun RoadmapStepItem(
                             )
                         }
 
-                        val isPlanFailed = step.verificationStatus == VerificationStatus.FAILED.name
                         val hasFailedTurn = turnsForStep.any { it.verificationStatus == VerificationStatus.FAILED.name }
 
-                        if (isPhaseActive &&
-                            !isPlanFailed &&
-                            step.objective.isNotBlank() &&
-                            !step.objective.trim().equals(step.promptQuestion.trim(), ignoreCase = true)
-                        ) {
-                            MathFormattedText(
-                                text = step.objective.trim(),
-                                style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                        if (isWorkedMode) {
+                            val stepSummary = TutoringFlowSupport.resolveWorkedStepPreview(step)
+                            if (stepSummary.isNotBlank() &&
+                                (!stepSummary.equals(step.title.trim(), ignoreCase = true) || !isPhaseActive)
+                            ) {
+                                MathFormattedText(
+                                    text = stepSummary,
+                                    style = if (isPhaseActive) {
+                                        MaterialTheme.typography.bodySmall.copy(lineHeight = 19.sp)
+                                    } else {
+                                        MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp)
+                                    },
+                                    color = if (isPhaseActive) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    }
+                                )
+                            }
+                            if (isPhaseActive && !isPlanFailed && !hasActiveRevealedTurn) {
+                                if (TutoringFlowSupport.hasWorkedStepContent(step)) {
+                                    val parsedWorked = remember(
+                                        step.id,
+                                        step.fullExplanation,
+                                        step.validityRationale,
+                                        step.keyFormulaLatex,
+                                        step.requiredOutputSummary
+                                    ) {
+                                        parseRevealedStepContent(
+                                            TutoringFlowSupport.formatRevealedStepContent(step),
+                                            step.promptQuestion
+                                        )
+                                    }
+                                    RevealedStepBlock(
+                                        parsed = parsedWorked,
+                                        headerLabel = "WORKED STEP ${step.stepIndex + 1}",
+                                        onSpeakStep = onSpeakStep,
+                                        isSpeaking = isSpeaking,
+                                        modifier = Modifier.testTag("active_worked_step_block_${step.stepIndex}")
+                                    )
+                                } else {
+                                    MathFormattedText(
+                                        text = step.promptQuestion,
+                                        style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        elevateStructuralInlineMath = true
+                                    )
+                                }
+                            }
+                        } else {
+                            if (isPhaseActive &&
+                                !isPlanFailed &&
+                                step.objective.isNotBlank() &&
+                                !step.objective.trim().equals(step.promptQuestion.trim(), ignoreCase = true)
+                            ) {
+                                MathFormattedText(
+                                    text = step.objective.trim(),
+                                    style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
 
-                        if (!(isPlanFailed && hasFailedTurn)) {
-                            MathFormattedText(
-                                text = step.promptQuestion,
-                                style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                elevateStructuralInlineMath = true
-                            )
+                            if (!(isPlanFailed && hasFailedTurn)) {
+                                MathFormattedText(
+                                    text = step.promptQuestion,
+                                    style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 24.sp),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    elevateStructuralInlineMath = true
+                                )
+                            }
                         }
 
                         if (isPhaseActive && turnsForStep.isNotEmpty()) {

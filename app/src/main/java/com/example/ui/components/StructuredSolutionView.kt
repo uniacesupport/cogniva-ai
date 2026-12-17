@@ -10,7 +10,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,14 +28,12 @@ import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -53,11 +50,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.example.ui.theme.EditorialSpacing
 import com.example.ui.theme.ScholarCobalt
 import com.example.ui.theme.StatusVerifiedContainer
 import com.example.ui.theme.StatusVerifiedGreen
 import com.example.ui.theme.StixTwoMathFontFamily
+import com.example.ui.theme.withEditorialLineHeight
 
 /**
  * Universal smart renderer: renders multi-step mathematical/STEM solutions in an airy textbook layout
@@ -129,20 +127,23 @@ fun StructuredSolutionView(
     }
     val allStepsVisible = visibleCount >= totalSteps
 
+    val bodyProseStyle = style.withEditorialLineHeight(1.58f)
+    val stepTitleStyle = style.withEditorialLineHeight(1.46f).copy(fontWeight = FontWeight.SemiBold)
+
     Column(
         modifier = modifier
             .fillMaxWidth()
             .animateContentSize(animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing)),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(EditorialSpacing.ProofStepGap)
     ) {
         // Optional intro (e.g., problem statement before Step 1 in Knowledge Base entries)
         solution.intro?.takeIf { it.isNotBlank() }?.let { introText ->
             MathFormattedText(
                 text = introText,
-                style = style.copy(fontWeight = FontWeight.Medium, lineHeight = 22.sp),
+                style = bodyProseStyle.copy(fontWeight = FontWeight.Medium),
                 color = resolvedColor
             )
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
         }
 
         // Progressive Reveal & Audio Mode Switcher
@@ -156,6 +157,7 @@ fun StructuredSolutionView(
                     FilterChip(
                         selected = !stepByStepMode,
                         onClick = { stepByStepMode = false },
+                        border = null,
                         label = { Text("All Steps", style = MaterialTheme.typography.labelMedium) },
                         modifier = Modifier.testTag("solution_mode_all_chip")
                     )
@@ -165,6 +167,7 @@ fun StructuredSolutionView(
                             stepByStepMode = true
                             revealedStepCount = 1
                         },
+                        border = null,
                         label = { Text("Step-by-Step", style = MaterialTheme.typography.labelMedium) },
                         modifier = Modifier.testTag("solution_mode_progressive_chip")
                     )
@@ -173,6 +176,7 @@ fun StructuredSolutionView(
                     FilterChip(
                         selected = isPlayingAll,
                         onClick = onTogglePlayAll,
+                        border = null,
                         leadingIcon = {
                             Icon(
                                 imageVector = if (isPlayingAll) Icons.Rounded.Pause else Icons.Outlined.VolumeUp,
@@ -215,10 +219,9 @@ fun StructuredSolutionView(
                     Surface(
                         color = badgeBgColor,
                         shape = CircleShape,
-                        border = BorderStroke(1.dp, stepAccent.copy(alpha = if (isThisStepSpeaking) 0.85f else 0.4f)),
                         modifier = Modifier
                             .padding(top = 1.dp)
-                            .size(26.dp)
+                            .size(EditorialSpacing.StepBadgeSize)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Text(
@@ -232,10 +235,7 @@ fun StructuredSolutionView(
 
                     MathFormattedText(
                         text = step.title.ifBlank { "Step ${step.stepNumber}" },
-                        style = style.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            lineHeight = 22.sp
-                        ),
+                        style = stepTitleStyle,
                         color = resolvedColor,
                         modifier = Modifier
                             .weight(1f)
@@ -251,35 +251,29 @@ fun StructuredSolutionView(
                     }
                 }
 
-                // Step Body Blocks (Prose + Spacious Centered Display Equations)
+                // Step Body Blocks (Prose + Spacious Tonal Display Equations)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 38.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        .padding(start = EditorialSpacing.StepContentIndent),
+                    verticalArrangement = Arrangement.spacedBy(EditorialSpacing.ProofInnerGap)
                 ) {
                     step.blocks.forEach { block ->
                         when (block) {
                             is SolutionContentBlock.Explanation -> {
                                 MathFormattedText(
                                     text = block.text,
-                                    style = style.copy(lineHeight = 23.sp),
+                                    style = bodyProseStyle,
                                     color = resolvedColor.copy(alpha = 0.92f)
                                 )
                             }
                             is SolutionContentBlock.Equation -> {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 8.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    KatexEquationView(
-                                        latex = block.latex,
-                                        style = style.copy(fontFamily = StixTwoMathFontFamily),
-                                        color = resolvedColor
-                                    )
-                                }
+                                EditorialDisplayMathBand(
+                                    latex = block.latex,
+                                    style = style.copy(fontFamily = StixTwoMathFontFamily),
+                                    color = resolvedColor,
+                                    modifier = Modifier.padding(vertical = 2.dp)
+                                )
                             }
                         }
                     }
@@ -332,20 +326,22 @@ fun StructuredSolutionView(
                 StatusVerifiedContainer.copy(alpha = 0.45f)
             }
             val resultAccent = if (isDark) Color(0xFF4ADE80) else StatusVerifiedGreen
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(EditorialSpacing.ParagraphGap)) {
                 solution.finalAnswerLatex?.takeIf { it.isNotBlank() }?.let { finalLatex ->
                     Surface(
                         color = resultBg,
                         shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.25.dp, resultAccent.copy(alpha = 0.55f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 14.dp),
+                                .padding(
+                                    horizontal = EditorialSpacing.CalloutPaddingH,
+                                    vertical = EditorialSpacing.CalloutPaddingV
+                                ),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                            verticalArrangement = Arrangement.spacedBy(EditorialSpacing.CalloutInnerGap)
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -362,7 +358,7 @@ fun StructuredSolutionView(
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = resultAccent,
-                                    letterSpacing = 1.0.sp
+                                    letterSpacing = EditorialSpacing.EyebrowTracking
                                 )
                             }
                             KatexEquationView(
@@ -378,22 +374,19 @@ fun StructuredSolutionView(
                 }
 
                 solution.conclusion?.takeIf { it.isNotBlank() }?.let { conclusionText ->
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(EditorialSpacing.HeadingToBodyGap)) {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
                         Text(
                             text = "CONCLUSION",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = stepAccent,
-                            letterSpacing = 1.0.sp,
+                            letterSpacing = EditorialSpacing.EyebrowTracking,
                             modifier = Modifier.padding(top = 6.dp)
                         )
                         MathFormattedText(
                             text = conclusionText,
-                            style = style.copy(
-                                fontWeight = FontWeight.Normal,
-                                lineHeight = 23.sp
-                            ),
+                            style = bodyProseStyle.copy(fontWeight = FontWeight.Normal),
                             color = resolvedColor
                         )
                     }
@@ -407,12 +400,9 @@ fun StructuredSolutionView(
             enter = fadeIn(tween(220)) + expandVertically(tween(220, easing = FastOutSlowInEasing))
         ) {
             onPracticeExample?.let { practiceAction ->
-                OutlinedButton(
+                FilledTonalButton(
                     onClick = practiceAction,
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        contentColor = MaterialTheme.colorScheme.primary
-                    ),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .defaultMinSize(minHeight = 48.dp)
