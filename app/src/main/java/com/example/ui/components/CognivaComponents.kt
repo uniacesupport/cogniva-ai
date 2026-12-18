@@ -39,14 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.domain.model.SessionState
 import com.example.domain.model.VerificationStatus
-import com.example.ui.theme.StatusPartialAmber
-import com.example.ui.theme.StatusPartialContainer
-import com.example.ui.theme.StatusUnavailableContainer
-import com.example.ui.theme.StatusUnavailableCrimson
-import com.example.ui.theme.StatusUnverifiedContainer
-import com.example.ui.theme.StatusUnverifiedSlate
-import com.example.ui.theme.StatusVerifiedContainer
-import com.example.ui.theme.StatusVerifiedGreen
+import com.example.ui.theme.cognivaColors
 import com.example.ui.theme.StixTwoMathFontFamily
 
 @Composable
@@ -56,16 +49,16 @@ fun VerificationBadge(
 ) {
     val (containerColor, contentColor, icon) = when (status) {
         VerificationStatus.VERIFIED ->
-            Triple(StatusVerifiedContainer, StatusVerifiedGreen, Icons.Rounded.Verified)
+            Triple(MaterialTheme.cognivaColors.verifiedContainer, MaterialTheme.cognivaColors.verified, Icons.Rounded.Verified)
         VerificationStatus.PARTIALLY_VERIFIED ->
-            Triple(StatusPartialContainer, StatusPartialAmber, Icons.Rounded.WarningAmber)
+            Triple(MaterialTheme.cognivaColors.partialContainer, MaterialTheme.cognivaColors.partial, Icons.Rounded.WarningAmber)
         VerificationStatus.UNVERIFIED ->
-            Triple(StatusUnverifiedContainer, StatusUnverifiedSlate, Icons.Outlined.Info)
+            Triple(MaterialTheme.cognivaColors.unverifiedContainer, MaterialTheme.cognivaColors.unverified, Icons.Outlined.Info)
         VerificationStatus.PENDING_REVIEW ->
-            Triple(StatusPartialContainer, StatusPartialAmber, Icons.Rounded.HourglassTop)
+            Triple(MaterialTheme.cognivaColors.partialContainer, MaterialTheme.cognivaColors.partial, Icons.Rounded.HourglassTop)
         VerificationStatus.FAILED,
         VerificationStatus.UNAVAILABLE ->
-            Triple(StatusUnavailableContainer, StatusUnavailableCrimson, Icons.Rounded.ErrorOutline)
+            Triple(MaterialTheme.cognivaColors.unavailableContainer, MaterialTheme.cognivaColors.unavailable, Icons.Rounded.ErrorOutline)
     }
 
     Surface(
@@ -105,9 +98,9 @@ fun AiCapabilityBanner(
         modifier = modifier
             .fillMaxWidth()
             .testTag("ai_capability_banner"),
-        color = StatusPartialContainer.copy(alpha = 0.72f),
+        color = MaterialTheme.cognivaColors.partialContainer.copy(alpha = 0.72f),
         shape = MaterialTheme.shapes.medium,
-        border = BorderStroke(1.dp, StatusPartialAmber.copy(alpha = 0.35f))
+        border = BorderStroke(1.dp, MaterialTheme.cognivaColors.partial.copy(alpha = 0.35f))
     ) {
         Row(
             modifier = Modifier.padding(12.dp),
@@ -117,7 +110,7 @@ fun AiCapabilityBanner(
             Icon(
                 imageVector = Icons.Rounded.WarningAmber,
                 contentDescription = "AI capability notice",
-                tint = StatusPartialAmber,
+                tint = MaterialTheme.cognivaColors.partial,
                 modifier = Modifier
                     .padding(top = 2.dp)
                     .size(20.dp)
@@ -155,13 +148,13 @@ fun SessionStateRibbon(
     val isClarifying = sessionState == SessionState.CLARIFICATION_REQUESTED
     val isDone = sessionState == SessionState.SESSION_COMPLETED
     val containerColor = when {
-        isDone -> StatusVerifiedContainer
-        isClarifying -> StatusPartialContainer
+        isDone -> MaterialTheme.cognivaColors.verifiedContainer
+        isClarifying -> MaterialTheme.cognivaColors.partialContainer
         else -> MaterialTheme.colorScheme.primaryContainer
     }
     val contentColor = when {
-        isDone -> StatusVerifiedGreen
-        isClarifying -> StatusPartialAmber
+        isDone -> MaterialTheme.cognivaColors.verified
+        isClarifying -> MaterialTheme.cognivaColors.partial
         else -> MaterialTheme.colorScheme.onPrimaryContainer
     }
 

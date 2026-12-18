@@ -75,7 +75,7 @@ import com.example.domain.ai.CourseCurriculumSkill
 import com.example.domain.ai.FlashcardRecallStatus
 import com.example.domain.model.Discipline
 import com.example.ui.theme.ScholarCobalt
-import com.example.ui.theme.StatusVerifiedGreen
+import com.example.ui.theme.cognivaColors
 import com.example.ui.theme.StixTwoMathFontFamily
 
 @Composable
@@ -229,7 +229,7 @@ fun CourseDetailOverlay(
                                         text = "${(progressPct * 100).toInt()}% Mastered",
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
-                                        color = if (progressPct >= 1f) StatusVerifiedGreen else MaterialTheme.colorScheme.primary
+                                        color = if (progressPct >= 1f) MaterialTheme.cognivaColors.verified else MaterialTheme.colorScheme.primary
                                     )
                                 }
 
@@ -239,7 +239,7 @@ fun CourseDetailOverlay(
                                         .fillMaxWidth()
                                         .height(6.dp)
                                         .clip(RoundedCornerShape(999.dp)),
-                                    color = if (progressPct >= 1f) StatusVerifiedGreen else MaterialTheme.colorScheme.primary,
+                                    color = if (progressPct >= 1f) MaterialTheme.cognivaColors.verified else MaterialTheme.colorScheme.primary,
                                     trackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
                                     strokeCap = StrokeCap.Round
                                 )
@@ -322,7 +322,7 @@ fun CourseDetailOverlay(
                                             text = "$unitMastered/${unitSkills.size} mastered",
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.SemiBold,
-                                            color = if (unitComplete) StatusVerifiedGreen else MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = if (unitComplete) MaterialTheme.cognivaColors.verified else MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                         LinearProgressIndicator(
                                             progress = { unitProgress },
@@ -330,7 +330,7 @@ fun CourseDetailOverlay(
                                                 .width(64.dp)
                                                 .height(3.dp)
                                                 .clip(RoundedCornerShape(999.dp)),
-                                            color = if (unitComplete) StatusVerifiedGreen else ScholarCobalt,
+                                            color = if (unitComplete) MaterialTheme.cognivaColors.verified else ScholarCobalt,
                                             trackColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
                                             strokeCap = StrokeCap.Round
                                         )
@@ -531,7 +531,7 @@ private fun SyllabusSkillRow(
                 Icon(
                     imageVector = if (isMastered) Icons.Default.CheckCircle else Icons.Outlined.CheckCircleOutline,
                     contentDescription = if (isMastered) "Marked Mastered" else "Mark as Mastered",
-                    tint = if (isMastered) StatusVerifiedGreen else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    tint = if (isMastered) MaterialTheme.cognivaColors.verified else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                     modifier = Modifier.size(22.dp)
                 )
             }

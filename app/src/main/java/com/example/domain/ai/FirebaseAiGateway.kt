@@ -287,6 +287,73 @@ internal fun parseAndReconcileEvaluationJson(
     )
 }
 
+internal fun parseScratchWorkCheckJson(rawJson: String): ScratchWorkCheckResult {
+    if (rawJson.isBlank()) {
+        return ScratchWorkCheckResult(
+            success = false,
+            verdict = ScratchWorkVerdict.ILLEGIBLE,
+            verificationStatus = VerificationStatus.FAILED,
+            errorMessage = "Received an empty response while analyzing the photo."
+        )
+    }
+    return try {
+        val json = parseAiJsonObject(rawJson)
+        val rawVerdict = json.optString("verdict", "ILLEGIBLE").trim().uppercase(Locale.ROOT)
+        val verdict = ScratchWorkVerdict.entries.firstOrNull { it.name == rawVerdict }
+            ?: ScratchWorkVerdict.ILLEGIBLE
+        val transcribed = json.optString("transcribedWork", "")
+            .trim()
+            .takeUnless { it.equals("null", ignoreCase = true) }
+            .orEmpty()
+        val firstError = json.optString("firstErrorStep", "")
+            .trim()
+            .takeUnless { it.equals("null", ignoreCase = true) }
+            .orEmpty()
+        val diagnosis = json.optString("diagnosis", "")
+            .trim()
+            .takeUnless { it.equals("null", ignoreCase = true) }
+            .orEmpty()
+        val hint = json.optString("hintToFix", "")
+            .trim()
+            .takeUnless { it.equals("null", ignoreCase = true) }
+            .orEmpty()
+        val errorCategory = json.optString("errorCategory", "NONE")
+            .trim()
+            .uppercase(Locale.ROOT)
+
+        ScratchWorkCheckResult(
+            success = true,
+            verdict = verdict,
+            transcribedWork = transcribed,
+            firstErrorStep = firstError,
+            diagnosis = diagnosis.ifBlank {
+                if (verdict == ScratchWorkVerdict.ILLEGIBLE) {
+                    "The handwriting could not be read reliably. Please take a brighter, closer photo."
+                } else {
+                    ""
+                }
+            },
+            hintToFix = hint,
+            errorCategory = errorCategory,
+            verificationStatus = if (verdict == ScratchWorkVerdict.ILLEGIBLE) {
+                VerificationStatus.PARTIALLY_VERIFIED
+            } else {
+                VerificationStatus.VERIFIED
+            }
+        )
+    } catch (e: Exception) {
+        ScratchWorkCheckResult(
+            success = false,
+            verdict = ScratchWorkVerdict.ILLEGIBLE,
+            verificationStatus = VerificationStatus.FAILED,
+            errorMessage = CognivaBrandSanitizer.sanitizeErrorOrStatus(
+                e.localizedMessage,
+                "Could not parse scratch-work evaluation."
+            )
+        )
+    }
+}
+
 /**
  * Escapes single-backslash LaTeX commands inside Gemini JSON string literals (such as `\rho`, `\nu`,
  * `\theta`, `\frac`, `\beta`, `\gamma`, `\vec`) before [JSONObject] parses them so `\r`/`\n`/`\t`/`\f`/`\b`
@@ -1672,6 +1739,73 @@ class FirebaseAiGateway(
         }
     }
 
+    override suspend fun gradeScratchWorkPhoto(
+        context: Context?,
+        imageUriString: String,
+        problemText: String,
+        currentStepText: String,
+        discipline: Discipline
+    ): ScratchWorkCheckResult {
+        if (context == null || imageUriString.isBlank()) {
+            return ScratchWorkCheckResult(
+                success = false,
+                verdict = ScratchWorkVerdict.ILLEGIBLE,
+                verificationStatus = VerificationStatus.FAILED,
+                errorMessage = "No image was provided to check."
+            )
+        }
+        val bitmap = decodeScaledBitmap(context, Uri.parse(imageUriString))
+            ?: return ScratchWorkCheckResult(
+                success = false,
+                verdict = ScratchWorkVerdict.ILLEGIBLE,
+                verificationStatus = VerificationStatus.FAILED,
+                errorMessage = "Could not decode the selected image. Please try another photo."
+            )
+
+        val promptText = """
+            You are Cogniva AI inspecting a university student's handwritten scratch-work photo for the current tutoring step.
+            STRICT HONESTY RULES:
+            - If the handwriting is blurry, cropped, dark, or unreadable, set verdict="ILLEGIBLE", errorCategory="ILLEGIBLE", and explain clearly what needs to be retaken. NEVER guess symbols.
+            - Transcribe what is genuinely visible in transcribedWork using clean LaTeX ($...$) for math expressions.
+            - Compare the student's work carefully against the problem statement and current step objective.
+            - Set verdict="CORRECT" ONLY when the work for this step is mathematically/conceptually sound.
+            - Set verdict="PARTIAL" when the direction is valid but incomplete or missing units/justification.
+            - Set verdict="ERROR_FOUND" when there is a sign, algebra, unit, arithmetic, or conceptual error; quote the first wrong line in firstErrorStep.
+            - Write diagnosis in 2–4 concise, encouraging sentences. If an error exists, give ONE non-spoiling nudge in hintToFix.
+
+            Discipline: ${discipline.label}
+            Problem Statement:
+            $problemText
+
+            Current Step Objective / Prompt:
+            $currentStepText
+        """.trimIndent()
+
+        return try {
+            val rawJson = generateJson(
+                schema = AiGatewaySchemas.scratchWorkCheckSchema,
+                promptText = promptText,
+                bitmaps = listOf(bitmap),
+                taskType = AiTaskType.VISION_OCR
+            )
+            parseScratchWorkCheckJson(rawJson)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Scratch-work photo grading failed", e)
+            val cleanErr = CognivaBrandSanitizer.sanitizeErrorOrStatus(
+                e.localizedMessage,
+                "Could not analyze scratch-work photo."
+            )
+            ScratchWorkCheckResult(
+                success = false,
+                verdict = ScratchWorkVerdict.ILLEGIBLE,
+                verificationStatus = VerificationStatus.FAILED,
+                errorMessage = cleanErr
+            )
+        }
+    }
+
     private suspend fun decodeScaledBitmap(context: Context, uri: Uri): Bitmap? =
         withContext(Dispatchers.IO) {
             try {
@@ -1855,7 +1989,7 @@ class FirebaseAiGateway(
             append("${depth.promptGuideline}\n\n")
             append("PEDAGOGICAL & FORMATTING RULES:\n")
             append("- Title: Crisp, official academic course title (preserve course code if present, e.g. 'GET 209: Engineering Mathematics').\n")
-            append("- Skills: Start each skillName with an active Bloom's verb ('Define', 'Calculate', 'Derive', 'Apply', 'Analyze', 'Evaluate', 'Distinguish').\n")
+            append("- Subtopics / Skills: Write each `skillName` as a specific, numbered academic syllabus subtopic title matching its unit number (format: `<unitNumber>.<subtopicNumber> <Specific Topic Title>`, e.g., `1.1 Definition of force and applied mechanics`, `1.2 Classification of engineering mechanics`, `1.3 Statics and dynamics`, `1.4 Kinematics and kinetics`, `1.5 Newton's laws of motion (introduction)`). NEVER output bare standalone verbs like 'Define', 'Distinguish', 'Compare', 'Classify', 'Analyze', or generic labels like 'Overview' or 'Skill 1'.\n")
             append("- Conciseness: Keep each description to 1 crisp sentence (12–20 words max) so outlines with 10+ units never truncate.\n")
             append("- Math formatting: Use clean LaTeX (\$...\$) for formulas.\n")
             append("- Zero fabrication: Never invent topics not supported by the source/subject, and report uncertainties honestly in sourceNotes.")
@@ -1944,23 +2078,38 @@ class FirebaseAiGateway(
 
             val unitsArray = json.optJSONArray("units") ?: JSONArray()
             val parsedUnits = mutableListOf<CourseCurriculumUnit>()
+            val rejectedBareVerbSamples = mutableListOf<String>()
             var skillCount = 0
 
             for (u in 0 until unitsArray.length()) {
                 val uObj = unitsArray.optJSONObject(u) ?: continue
-                val unitTitle = uObj.optString("unitTitle", "Unit ${u + 1}").ifBlank { "Unit ${u + 1}" }
+                val unitNumber = u + 1
+                val unitTitle = uObj.optString("unitTitle", "Unit $unitNumber").ifBlank { "Unit $unitNumber" }
                 val skillsArray = uObj.optJSONArray("skills") ?: JSONArray()
                 val unitSkills = mutableListOf<CourseCurriculumSkill>()
 
                 for (s in 0 until skillsArray.length()) {
                     val sObj = skillsArray.optJSONObject(s) ?: continue
-                    val skillName = sObj.optString("skillName", "").trim()
-                    if (skillName.isNotBlank()) {
+                    val rawSkillName = sObj.optString("skillName", "").trim()
+                    if (rawSkillName.isBlank()) continue
+                    if (CurriculumSubtopicFormatting.isBareVerbOrGenericLabel(rawSkillName)) {
+                        if (rejectedBareVerbSamples.size < 4) {
+                            rejectedBareVerbSamples.add(rawSkillName)
+                        }
+                        continue
+                    }
+                    val subtopicIndex = unitSkills.size + 1
+                    val formattedName = CurriculumSubtopicFormatting.normalizeSubtopicTitle(
+                        rawName = rawSkillName,
+                        unitNumber = unitNumber,
+                        subtopicIndex = subtopicIndex
+                    )
+                    if (formattedName.isNotBlank()) {
                         skillCount++
                         unitSkills.add(
                             CourseCurriculumSkill(
-                                id = "skill_${u + 1}_${s + 1}_${System.currentTimeMillis()}_$skillCount",
-                                name = skillName,
+                                id = "skill_${unitNumber}_${subtopicIndex}_${System.currentTimeMillis()}_$skillCount",
+                                name = formattedName,
                                 description = sObj.optString("description", "").trim(),
                                 formulaSnippet = sObj.optString("formulaSnippet", "").trim().takeIf { it.isNotBlank() },
                                 isSelected = true
@@ -1971,8 +2120,8 @@ class FirebaseAiGateway(
                 if (unitSkills.isNotEmpty()) {
                     parsedUnits.add(
                         CourseCurriculumUnit(
-                            id = "unit_${u + 1}_${System.currentTimeMillis()}",
-                            unitNumber = u + 1,
+                            id = "unit_${unitNumber}_${System.currentTimeMillis()}",
+                            unitNumber = unitNumber,
                             title = unitTitle,
                             skills = unitSkills
                         )
@@ -1983,41 +2132,51 @@ class FirebaseAiGateway(
             val detectedTopicCount = json.optInt("detectedTopicCount", parsedUnits.size).coerceAtLeast(parsedUnits.size)
 
             if (parsedUnits.isEmpty()) {
-                CourseOutlinePlan(
+                val bareVerbNote = if (rejectedBareVerbSamples.isNotEmpty()) {
+                    "Cogniva AI returned bare action labels (${rejectedBareVerbSamples.joinToString(", ") { "\"$it\"" }}) instead of numbered syllabus subtopics. Please tap Generate Draft again."
+                } else {
+                    "Live AI returned an empty curriculum outline. Please clarify the topic or upload a clearer image."
+                }
+                return@withContext CourseOutlinePlan(
                     courseTitle = title,
                     detectedDiscipline = disc,
                     totalUnits = 0,
                     totalSkills = 0,
                     units = emptyList(),
                     aiStatus = VerificationStatus.FAILED,
-                    coverageMode = coverageMode,
-                    detectedTopicCount = 0,
                     depth = depth,
                     unitScope = unitScope,
-                    sourceNotes = combinedNotes,
-                    errorMessage = "Cogniva AI was unable to extract valid units and skills from the provided input."
-                )
-            } else {
-                val finalNotes = combinedNotes.toMutableList()
-                if (coverageMode == CurriculumCoverageMode.PRESERVED_OUTLINE && parsedUnits.size < detectedTopicCount) {
-                    finalNotes.add(
-                        "Detected $detectedTopicCount topics in your outline, extracted ${parsedUnits.size} units. Review below and use Refine if anything should be split out."
-                    )
-                }
-                CourseOutlinePlan(
-                    courseTitle = title,
-                    detectedDiscipline = disc,
-                    totalUnits = parsedUnits.size,
-                    totalSkills = skillCount,
-                    units = parsedUnits,
-                    aiStatus = VerificationStatus.VERIFIED,
                     coverageMode = coverageMode,
                     detectedTopicCount = detectedTopicCount,
-                    depth = depth,
-                    unitScope = unitScope,
-                    sourceNotes = finalNotes
+                    sourceNotes = combinedNotes,
+                    errorMessage = bareVerbNote
                 )
             }
+
+            val finalNotes = combinedNotes.toMutableList()
+            if (rejectedBareVerbSamples.isNotEmpty()) {
+                finalNotes.add(
+                    "Filtered incomplete bare-verb labels (${rejectedBareVerbSamples.joinToString(", ") { "\"$it\"" }}). Regenerate for fuller subtopic coverage if needed."
+                )
+            }
+            if (coverageMode == CurriculumCoverageMode.PRESERVED_OUTLINE && parsedUnits.size < detectedTopicCount) {
+                finalNotes.add(
+                    "Detected $detectedTopicCount topics in your outline, extracted ${parsedUnits.size} units. Review below and use Refine if anything should be split out."
+                )
+            }
+            CourseOutlinePlan(
+                courseTitle = title,
+                detectedDiscipline = disc,
+                totalUnits = parsedUnits.size,
+                totalSkills = skillCount,
+                units = parsedUnits,
+                aiStatus = VerificationStatus.VERIFIED,
+                coverageMode = coverageMode,
+                detectedTopicCount = detectedTopicCount,
+                depth = depth,
+                unitScope = unitScope,
+                sourceNotes = finalNotes
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

@@ -1059,4 +1059,17 @@ class FirebaseDeclinedAiGateway : CognivaAiGateway {
         verificationStatus = VerificationStatus.UNAVAILABLE,
         errorMessage = "Live AI evaluation is unavailable."
     )
+
+    override suspend fun gradeScratchWorkPhoto(
+        context: android.content.Context?,
+        imageUriString: String,
+        problemText: String,
+        currentStepText: String,
+        discipline: Discipline
+    ): ScratchWorkCheckResult = ScratchWorkCheckResult(
+        success = false,
+        verdict = ScratchWorkVerdict.ILLEGIBLE,
+        verificationStatus = VerificationStatus.UNAVAILABLE,
+        errorMessage = "Handwritten scratch-work grading requires live Vision AI. Under Cogniva's ZeroMock Policy, grades are never fabricated."
+    )
 }

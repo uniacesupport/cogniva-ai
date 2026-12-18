@@ -77,10 +77,7 @@ import com.example.ui.components.MetricSummaryTile
 import com.example.ui.components.ProfileAvatarButton
 import com.example.ui.components.StaggeredCardEntrance
 import com.example.ui.components.VerificationBadge
-import com.example.ui.theme.StatusPartialAmber
-import com.example.ui.theme.StatusPartialContainer
-import com.example.ui.theme.StatusVerifiedContainer
-import com.example.ui.theme.StatusVerifiedGreen
+import com.example.ui.theme.cognivaColors
 import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -311,7 +308,7 @@ fun ProgressDashboardScreen(
                                     }
                                     Surface(
                                         shape = RoundedCornerShape(999.dp),
-                                        color = if (dueReviewItems.isNotEmpty()) StatusPartialContainer else StatusVerifiedContainer
+                                        color = if (dueReviewItems.isNotEmpty()) MaterialTheme.cognivaColors.partialContainer else MaterialTheme.cognivaColors.verifiedContainer
                                     ) {
                                         Text(
                                             text = if (dueReviewItems.isNotEmpty()) {
@@ -320,7 +317,7 @@ fun ProgressDashboardScreen(
                                                 "All Caught Up"
                                             },
                                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                            color = if (dueReviewItems.isNotEmpty()) StatusPartialAmber else StatusVerifiedGreen,
+                                            color = if (dueReviewItems.isNotEmpty()) MaterialTheme.cognivaColors.partial else MaterialTheme.cognivaColors.verified,
                                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                         )
                                     }
@@ -731,9 +728,9 @@ private fun StruggleProfileCard(
 ) {
     val (trendBg, trendFg) = when (profile.trend) {
         StruggleTrend.REPEATED_STRUGGLE -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
-        StruggleTrend.STAGNATING -> StatusPartialContainer to StatusPartialAmber
+        StruggleTrend.STAGNATING -> MaterialTheme.cognivaColors.partialContainer to MaterialTheme.cognivaColors.partial
         StruggleTrend.IMPROVING -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
-        StruggleTrend.MASTERED -> StatusVerifiedContainer to StatusVerifiedGreen
+        StruggleTrend.MASTERED -> MaterialTheme.cognivaColors.verifiedContainer to MaterialTheme.cognivaColors.verified
     }
 
     Card(

@@ -59,7 +59,7 @@ import com.example.domain.model.QuizMode
 import com.example.domain.model.QuizQuestionTypePreference
 import com.example.ui.theme.ScholarCobalt
 import com.example.ui.theme.ScholarCobaltDark
-import com.example.ui.theme.StatusVerifiedGreen
+import com.example.ui.theme.cognivaColors
 import com.example.ui.viewmodel.PracticeQuizFlowState
 
 @Composable
@@ -458,7 +458,7 @@ private fun QuizModeCard(
                 if (recommended) {
                     Surface(
                         shape = RoundedCornerShape(999.dp),
-                        color = StatusVerifiedGreen.copy(alpha = if (isDark) 0.2f else 0.14f)
+                        color = MaterialTheme.cognivaColors.verified.copy(alpha = if (isDark) 0.2f else 0.14f)
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -468,7 +468,7 @@ private fun QuizModeCard(
                             Icon(
                                 imageVector = Icons.Rounded.AutoAwesome,
                                 contentDescription = null,
-                                tint = StatusVerifiedGreen,
+                                tint = MaterialTheme.cognivaColors.verified,
                                 modifier = Modifier.size(11.dp)
                             )
                             Text(
@@ -477,7 +477,7 @@ private fun QuizModeCard(
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 10.sp
                                 ),
-                                color = StatusVerifiedGreen
+                                color = MaterialTheme.cognivaColors.verified
                             )
                         }
                     }

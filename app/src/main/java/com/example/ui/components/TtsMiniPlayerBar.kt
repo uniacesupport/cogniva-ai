@@ -60,8 +60,7 @@ import androidx.compose.ui.unit.sp
 import com.example.domain.tts.CognivaTtsManager
 import com.example.domain.tts.TtsPlaybackState
 import com.example.ui.theme.ScholarCobalt
-import com.example.ui.theme.StatusUnavailableContainer
-import com.example.ui.theme.StatusUnavailableCrimson
+import com.example.ui.theme.cognivaColors
 
 @Composable
 fun TtsMiniPlayerBar(
@@ -98,7 +97,7 @@ fun TtsMiniPlayerBar(
                 if (!state.isSupported || state.errorMessage != null) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
-                        color = StatusUnavailableContainer.copy(alpha = 0.8f),
+                        color = MaterialTheme.cognivaColors.unavailableContainer.copy(alpha = 0.8f),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -114,13 +113,13 @@ fun TtsMiniPlayerBar(
                                 Icon(
                                     imageVector = Icons.Outlined.VolumeOff,
                                     contentDescription = null,
-                                    tint = StatusUnavailableCrimson,
+                                    tint = MaterialTheme.cognivaColors.unavailable,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Text(
                                     text = state.errorMessage ?: "Voice playback requires installed speech data.",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = StatusUnavailableCrimson,
+                                    color = MaterialTheme.cognivaColors.unavailable,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )

@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -65,6 +66,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.Functions
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -118,6 +120,7 @@ import com.example.data.local.entity.ProblemStepEntity
 import com.example.data.local.entity.TutoringSessionEntity
 import com.example.domain.ai.ClarificationResponse
 import com.example.domain.ai.RegeneratedStepResult
+import com.example.domain.ai.ScratchWorkCheckResult
 import com.example.domain.ai.StepChoicesResult
 import com.example.domain.ai.StepDisputeResult
 import com.example.domain.engine.TutoringFlowSupport
@@ -132,6 +135,7 @@ import com.example.ui.components.ContextualStemMathToolbar
 import com.example.ui.components.MathFormattedText
 import com.example.ui.components.MathSymbolBar
 import com.example.ui.components.RoadmapStepItem
+import com.example.ui.components.ScratchWorkFeedbackCard
 import com.example.ui.components.insertSymbolIntoFieldValue
 import com.example.ui.components.SessionStateRibbon
 import com.example.ui.components.Stage6VerificationCard
@@ -139,12 +143,7 @@ import com.example.ui.components.StaggeredCardEntrance
 import com.example.ui.components.StepClarifyDialog
 import com.example.ui.components.StepDisputeDialog
 import com.example.ui.components.VerificationBadge
-import com.example.ui.theme.NightScholarBg
-import com.example.ui.theme.ScholarCobalt
-import com.example.ui.theme.ScholarCobaltDark
-import com.example.ui.theme.StatusUnavailableContainer
-import com.example.ui.theme.StatusUnavailableCrimson
-import com.example.ui.theme.StatusVerifiedGreen
+import com.example.ui.theme.cognivaColors
 import com.example.ui.viewmodel.PendingTutorSessionState
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.domain.speech.TutoringSpeechController
@@ -194,6 +193,10 @@ fun TutoringWorkspaceScreen(
     onOpenSession: (sessionId: String) -> Unit = {},
     onNewProblem: () -> Unit = onNavigateToStudy,
     onViewMastery: () -> Unit = onNavigateToProgress,
+    isCheckingScratchWork: Boolean = false,
+    scratchWorkResult: ScratchWorkCheckResult? = null,
+    onCheckScratchWorkPhoto: (sessionId: String, imageUriString: String) -> Unit = { _, _ -> },
+    onDismissScratchWorkResult: () -> Unit = {},
     ttsManager: CognivaTtsManager? = null,
     modifier: Modifier = Modifier
 ) {
@@ -267,6 +270,13 @@ fun TutoringWorkspaceScreen(
             speechController.startListening()
         } else {
             micNotice = micPermissionRationale
+        }
+    }
+    val scratchWorkPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            onCheckScratchWorkPhoto(session.id, uri.toString())
         }
     }
     DisposableEffect(speechController) {
@@ -583,11 +593,8 @@ fun TutoringWorkspaceScreen(
         }
     }
 
-    val accentBlue = if (MaterialTheme.colorScheme.background == NightScholarBg) {
-        ScholarCobaltDark
-    } else {
-        ScholarCobalt
-    }
+    val semantic = MaterialTheme.cognivaColors
+    val accentBlue = semantic.accentCobalt
 
     BoxWithConstraints(
         modifier = modifier.fillMaxSize(),
@@ -664,7 +671,7 @@ fun TutoringWorkspaceScreen(
                             ) {
                                 accentBlue
                             } else {
-                                StatusVerifiedGreen
+                                semantic.verified
                             }
                             Surface(
                                 color = badgeColor.copy(alpha = 0.12f),
@@ -749,7 +756,7 @@ fun TutoringWorkspaceScreen(
                                         state != SessionState.INDEPENDENT_CHECK
                                     val segmentColor by animateColorAsState(
                                         targetValue = when {
-                                            step.completed -> StatusVerifiedGreen
+                                            step.completed -> semantic.verified
                                             isCurrent -> accentBlue
                                             else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
                                         },
@@ -905,18 +912,18 @@ fun TutoringWorkspaceScreen(
                     ) {
                         itemsIndexed(errorNotices, key = { _, turn -> "notice_${turn.id}" }) { _, notice ->
                             Surface(
-                                color = StatusUnavailableContainer.copy(alpha = 0.6f),
+                                color = semantic.unavailableContainer.copy(alpha = 0.85f),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 16.dp, vertical = 8.dp)
                                     .animateItem(),
                                 shape = MaterialTheme.shapes.medium,
-                                border = BorderStroke(1.dp, StatusUnavailableCrimson.copy(alpha = 0.3f))
+                                border = BorderStroke(1.dp, semantic.unavailable.copy(alpha = 0.35f))
                             ) {
                                 Text(
                                     text = notice.content,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = StatusUnavailableCrimson,
+                                    color = semantic.unavailable,
                                     modifier = Modifier.padding(12.dp)
                                 )
                             }
@@ -1254,8 +1261,41 @@ fun TutoringWorkspaceScreen(
                                                 Spacer(Modifier.width(6.dp))
                                                 Text("Why?", maxLines = 1)
                                             }
+
+                                            OutlinedButton(
+                                                onClick = {
+                                                    scratchWorkPicker.launch(
+                                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                    )
+                                                },
+                                                enabled = !isProcessing && !isCheckingScratchWork && state != SessionState.CLARIFICATION_REQUESTED,
+                                                shape = RoundedCornerShape(12.dp),
+                                                contentPadding = PaddingValues(horizontal = 12.dp),
+                                                modifier = Modifier
+                                                    .defaultMinSize(minHeight = 48.dp)
+                                                    .testTag("check_scratch_work_photo_button")
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.PhotoCamera,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(
+                                                    text = if (isCheckingScratchWork) "Checking…" else "Check Photo",
+                                                    maxLines = 1
+                                                )
+                                            }
                                         }
                                     }
+                                }
+
+                                AnimatedVisibility(visible = isCheckingScratchWork || scratchWorkResult != null) {
+                                    ScratchWorkFeedbackCard(
+                                        isChecking = isCheckingScratchWork,
+                                        result = scratchWorkResult,
+                                        onDismiss = onDismissScratchWorkResult
+                                    )
                                 }
 
                                 AnimatedVisibility(visible = showMathSymbols) {
@@ -1284,12 +1324,12 @@ fun TutoringWorkspaceScreen(
                                         color = if (speechState.isListening) {
                                             accentBlue.copy(alpha = 0.1f)
                                         } else {
-                                            StatusUnavailableContainer
+                                            semantic.unavailableContainer
                                         },
                                         border = BorderStroke(
                                             1.dp,
                                             if (speechState.isListening) accentBlue.copy(alpha = 0.35f)
-                                            else StatusUnavailableCrimson.copy(alpha = 0.35f)
+                                            else semantic.unavailable.copy(alpha = 0.35f)
                                         ),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
@@ -1331,13 +1371,13 @@ fun TutoringWorkspaceScreen(
                                                 Icon(
                                                     imageVector = Icons.Outlined.ErrorOutline,
                                                     contentDescription = null,
-                                                    tint = StatusUnavailableCrimson,
+                                                    tint = semantic.unavailable,
                                                     modifier = Modifier.size(18.dp)
                                                 )
                                                 Text(
                                                     text = activeVoiceNotice.orEmpty(),
                                                     style = MaterialTheme.typography.bodySmall,
-                                                    color = StatusUnavailableCrimson,
+                                                    color = semantic.unavailable,
                                                     modifier = Modifier.weight(1f)
                                                 )
                                                 IconButton(
@@ -1350,7 +1390,7 @@ fun TutoringWorkspaceScreen(
                                                     Icon(
                                                         imageVector = Icons.Rounded.Close,
                                                         contentDescription = "Dismiss voice notice",
-                                                        tint = StatusUnavailableCrimson,
+                                                        tint = semantic.unavailable,
                                                         modifier = Modifier.size(18.dp)
                                                     )
                                                 }
@@ -1791,11 +1831,8 @@ private fun PendingTutorLaunchView(
     onCancel: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val accentBlue = if (MaterialTheme.colorScheme.background == NightScholarBg) {
-        ScholarCobaltDark
-    } else {
-        ScholarCobalt
-    }
+    val semantic = MaterialTheme.cognivaColors
+    val accentBlue = semantic.accentCobalt
     val hasError = !pendingLaunch.errorMessage.isNullOrBlank()
 
     Column(
@@ -1858,13 +1895,13 @@ private fun PendingTutorLaunchView(
                             modifier = Modifier
                                 .size(64.dp)
                                 .clip(CircleShape)
-                                .background(StatusUnavailableContainer),
+                                .background(semantic.unavailableContainer),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.ErrorOutline,
                                 contentDescription = null,
-                                tint = StatusUnavailableCrimson,
+                                tint = semantic.unavailable,
                                 modifier = Modifier.size(32.dp)
                             )
                         }

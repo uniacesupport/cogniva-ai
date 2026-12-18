@@ -24,7 +24,7 @@ val NightBrass = Color(0xFFF0B254)
 val NightTeal = Color(0xFF6BC2C7)
 val NightNavyContainer = Color(0xFF223B54)
 
-// Verification Status Semantic Colors
+// Verification Status Semantic Colors (Light)
 val StatusVerifiedGreen = Color(0xFF1D6F42)
 val StatusVerifiedContainer = Color(0xFFE3F4EA)
 val StatusPartialAmber = Color(0xFFB26A00)
@@ -33,6 +33,16 @@ val StatusUnverifiedSlate = Color(0xFF475569)
 val StatusUnverifiedContainer = Color(0xFFE8EEF5)
 val StatusUnavailableCrimson = Color(0xFFB3261E)
 val StatusUnavailableContainer = Color(0xFFFCEAE8)
+
+// Verification Status Semantic Colors (Dark — WCAG AA contrast on NightScholar surfaces)
+val DarkStatusVerifiedGreen = Color(0xFF7CE0A6)
+val DarkStatusVerifiedContainer = Color(0xFF143525)
+val DarkStatusPartialAmber = Color(0xFFF6C667)
+val DarkStatusPartialContainer = Color(0xFF3E2C0D)
+val DarkStatusUnverifiedSlate = Color(0xFFB5C7DA)
+val DarkStatusUnverifiedContainer = Color(0xFF213144)
+val DarkStatusUnavailableCrimson = Color(0xFFF5A39E)
+val DarkStatusUnavailableContainer = Color(0xFF471B19)
 
 // Auth Welcome Screen Cobalt Accent Tokens
 val ScholarCobalt = Color(0xFF2B59FF)

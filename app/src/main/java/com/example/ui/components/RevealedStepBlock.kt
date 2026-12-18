@@ -28,7 +28,7 @@ import androidx.compose.ui.unit.sp
 import com.example.domain.math.MathDelimiterSanitizer
 import com.example.ui.theme.EditorialSpacing
 import com.example.ui.theme.ScholarCobalt
-import com.example.ui.theme.StatusVerifiedGreen
+import com.example.ui.theme.cognivaColors
 import com.example.ui.theme.withEditorialLineHeight
 
 internal data class ParsedRevealedStep(
@@ -155,7 +155,7 @@ internal fun RevealedStepBlock(
 ) {
     val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val accent = if (isDark) Color(0xFF93C5FD) else ScholarCobalt
-    val resultAccent = if (isDark) Color(0xFF4ADE80) else StatusVerifiedGreen
+    val resultAccent = if (isDark) Color(0xFF4ADE80) else MaterialTheme.cognivaColors.verified
     val containerBg = if (isDark) {
         MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f)
     } else {
@@ -269,7 +269,7 @@ internal fun RevealedStepBlock(
             }
 
             if (parsed.result.isNotBlank()) {
-                val resultBg = StatusVerifiedGreen.copy(alpha = if (isDark) 0.14f else 0.10f)
+                val resultBg = MaterialTheme.cognivaColors.verified.copy(alpha = if (isDark) 0.14f else 0.10f)
                 Surface(
                     color = resultBg,
                     shape = RoundedCornerShape(10.dp),

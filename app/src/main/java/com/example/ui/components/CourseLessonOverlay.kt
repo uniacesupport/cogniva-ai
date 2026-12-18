@@ -120,11 +120,7 @@ import com.example.domain.engine.LessonCheckpointAttemptState
 import com.example.domain.model.Discipline
 import com.example.ui.theme.EditorialSpacing
 import com.example.ui.theme.ScholarCobalt
-import com.example.ui.theme.StatusPartialAmber
-import com.example.ui.theme.StatusPartialContainer
-import com.example.ui.theme.StatusUnavailableCrimson
-import com.example.ui.theme.StatusVerifiedContainer
-import com.example.ui.theme.StatusVerifiedGreen
+import com.example.ui.theme.cognivaColors
 import com.example.ui.theme.StixTwoMathFontFamily
 import com.example.ui.theme.scaledRelativeTo
 import com.example.ui.theme.withEditorialLineHeight
@@ -600,7 +596,7 @@ fun CourseLessonOverlay(
                                     onClick = { onToggleMastery(course.id, skill.id) },
                                     shape = RoundedCornerShape(999.dp),
                                     color = if (isMastered) {
-                                        StatusVerifiedGreen.copy(alpha = 0.14f)
+                                        MaterialTheme.cognivaColors.verified.copy(alpha = 0.14f)
                                     } else {
                                         MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
                                     },
@@ -616,14 +612,14 @@ fun CourseLessonOverlay(
                                         Icon(
                                             imageVector = if (isMastered) Icons.Default.CheckCircle else Icons.Outlined.CheckCircleOutline,
                                             contentDescription = null,
-                                            tint = if (isMastered) StatusVerifiedGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            tint = if (isMastered) MaterialTheme.cognivaColors.verified else MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.size(16.dp)
                                         )
                                         Text(
                                             text = if (isMastered) "Mastered" else "Mark Mastered",
                                             style = MaterialTheme.typography.labelMedium,
                                             fontWeight = if (isMastered) FontWeight.SemiBold else FontWeight.Medium,
-                                            color = if (isMastered) StatusVerifiedGreen else MaterialTheme.colorScheme.onSurface
+                                            color = if (isMastered) MaterialTheme.cognivaColors.verified else MaterialTheme.colorScheme.onSurface
                                         )
                                     }
                                 }
@@ -700,7 +696,7 @@ fun CourseLessonOverlay(
                                 EditorialAccentCallout(
                                     label = "COULDN'T LOAD LIVE LESSON",
                                     icon = Icons.Rounded.ErrorOutline,
-                                    accentColor = StatusUnavailableCrimson,
+                                    accentColor = MaterialTheme.cognivaColors.unavailable,
                                     containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
                                 ) {
                                     Text(
@@ -1124,7 +1120,7 @@ private fun DynamicSectionBlock(
                 label = section.title.uppercase(),
                 icon = icon,
                 accentColor = trapAccent,
-                containerColor = if (isDark) Color(0xFFF59E0B).copy(alpha = 0.12f) else StatusPartialContainer.copy(alpha = 0.65f),
+                containerColor = if (isDark) Color(0xFFF59E0B).copy(alpha = 0.12f) else MaterialTheme.cognivaColors.partialContainer.copy(alpha = 0.65f),
                 isSpeaking = isSpeaking,
                 onSpeak = onSpeak
             ) {

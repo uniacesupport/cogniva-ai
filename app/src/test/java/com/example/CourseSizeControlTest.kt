@@ -4,9 +4,11 @@ import com.example.domain.ai.CourseOutlinePlan
 import com.example.domain.ai.CourseUnitScope
 import com.example.domain.ai.CurriculumCoverageMode
 import com.example.domain.ai.CurriculumDepth
+import com.example.domain.ai.CurriculumSubtopicFormatting
 import com.example.domain.model.Discipline
 import com.example.domain.model.VerificationStatus
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -65,5 +67,32 @@ class CourseSizeControlTest {
         )
         assertEquals(CurriculumDepth.DEEP_DIVE, plan.depth)
         assertEquals(CourseUnitScope.FULL_COURSE, plan.unitScope)
+    }
+
+    @Test
+    fun curriculumSubtopicFormattingRejectsBareVerbsAndNormalizesNumberedSubtopics() {
+        assertTrue(CurriculumSubtopicFormatting.isBareVerbOrGenericLabel("Define"))
+        assertTrue(CurriculumSubtopicFormatting.isBareVerbOrGenericLabel("Distinguish"))
+        assertTrue(CurriculumSubtopicFormatting.isBareVerbOrGenericLabel("Compare"))
+        assertTrue(CurriculumSubtopicFormatting.isBareVerbOrGenericLabel("Classify"))
+        assertTrue(CurriculumSubtopicFormatting.isBareVerbOrGenericLabel("1.2 Calculate"))
+        assertTrue(CurriculumSubtopicFormatting.isBareVerbOrGenericLabel("   "))
+
+        assertFalse(CurriculumSubtopicFormatting.isBareVerbOrGenericLabel("Definition of force and applied mechanics"))
+        assertFalse(CurriculumSubtopicFormatting.isBareVerbOrGenericLabel("1.3 Statics and dynamics"))
+        assertFalse(CurriculumSubtopicFormatting.isBareVerbOrGenericLabel("1.5 Newton's laws of motion (introduction)"))
+
+        assertEquals(
+            "1.1 Definition of force and applied mechanics",
+            CurriculumSubtopicFormatting.normalizeSubtopicTitle("Definition of force and applied mechanics", 1, 1)
+        )
+        assertEquals(
+            "1.2 Classification of engineering mechanics",
+            CurriculumSubtopicFormatting.normalizeSubtopicTitle("1.9 Classification of engineering mechanics", 1, 2)
+        )
+        assertEquals(
+            "1.7 Types of forces",
+            CurriculumSubtopicFormatting.normalizeSubtopicTitle("1.7   Types of forces", 1, 7)
+        )
     }
 }

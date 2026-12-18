@@ -78,7 +78,7 @@ import com.example.ui.components.MathSymbolBar
 import com.example.ui.components.PhotoProblemEditor
 import com.example.ui.theme.ScholarCobalt
 import com.example.ui.theme.ScholarCobaltDark
-import com.example.ui.theme.StatusUnavailableCrimson
+import com.example.ui.theme.cognivaColors
 import com.example.ui.viewmodel.PhotoCaptureFlowState
 
 @Composable
@@ -644,7 +644,7 @@ private fun CaptureErrorScreen(
                             Icon(
                                 imageVector = Icons.Outlined.ErrorOutline,
                                 contentDescription = null,
-                                tint = StatusUnavailableCrimson
+                                tint = MaterialTheme.cognivaColors.unavailable
                             )
                             Text(
                                 text = "Could not analyze image",

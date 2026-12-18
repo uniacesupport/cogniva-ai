@@ -67,11 +67,7 @@ import com.example.domain.engine.LessonCheckpointAttemptState
 import com.example.domain.model.VerificationStatus
 import com.example.ui.theme.EditorialSpacing
 import com.example.ui.theme.ScholarCobalt
-import com.example.ui.theme.StatusPartialAmber
-import com.example.ui.theme.StatusPartialContainer
-import com.example.ui.theme.StatusUnavailableCrimson
-import com.example.ui.theme.StatusVerifiedContainer
-import com.example.ui.theme.StatusVerifiedGreen
+import com.example.ui.theme.cognivaColors
 import com.example.ui.theme.withEditorialLineHeight
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -142,7 +138,7 @@ fun LessonPracticeCheckpointsBlock(
             if (questions.size > 1) {
                 Surface(
                     color = if (passedCount == questions.size) {
-                        StatusVerifiedGreen.copy(alpha = 0.14f)
+                        MaterialTheme.cognivaColors.verified.copy(alpha = 0.14f)
                     } else {
                         MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
                     },
@@ -152,7 +148,7 @@ fun LessonPracticeCheckpointsBlock(
                         text = "$passedCount / ${questions.size} passed",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (passedCount == questions.size) StatusVerifiedGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (passedCount == questions.size) MaterialTheme.cognivaColors.verified else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                     )
                 }
@@ -173,8 +169,8 @@ fun LessonPracticeCheckpointsBlock(
                     val eval = st?.evaluation
                     val selected = idx == clampedIdx
                     val pillColor = when {
-                        eval?.isCorrect == true -> StatusVerifiedGreen.copy(alpha = if (selected) 0.22f else 0.12f)
-                        eval != null && !eval.isCorrect -> StatusUnavailableCrimson.copy(alpha = if (selected) 0.2f else 0.11f)
+                        eval?.isCorrect == true -> MaterialTheme.cognivaColors.verified.copy(alpha = if (selected) 0.22f else 0.12f)
+                        eval != null && !eval.isCorrect -> MaterialTheme.cognivaColors.unavailable.copy(alpha = if (selected) 0.2f else 0.11f)
                         selected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
                         else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
                     }
@@ -196,14 +192,14 @@ fun LessonPracticeCheckpointsBlock(
                                 Icon(
                                     imageVector = Icons.Default.CheckCircle,
                                     contentDescription = null,
-                                    tint = StatusVerifiedGreen,
+                                    tint = MaterialTheme.cognivaColors.verified,
                                     modifier = Modifier.size(14.dp)
                                 )
                             } else if (eval != null && !eval.isCorrect) {
                                 Icon(
                                     imageVector = Icons.Rounded.WarningAmber,
                                     contentDescription = null,
-                                    tint = StatusPartialAmber,
+                                    tint = MaterialTheme.cognivaColors.partial,
                                     modifier = Modifier.size(14.dp)
                                 )
                             }
@@ -256,8 +252,8 @@ fun LessonPracticeCheckpointsBlock(
                     val isSelected = activeState.selectedChoiceIndex == idx
                     val isCorrectChoice = idx == activeQuestion.correctChoiceIndex
                     val targetBgCol = when {
-                        isSubmitted && isCorrectChoice -> if (isDark) StatusVerifiedGreen.copy(alpha = 0.18f) else StatusVerifiedContainer.copy(alpha = 0.65f)
-                        isSubmitted && isSelected && !isCorrectChoice -> if (isDark) StatusUnavailableCrimson.copy(alpha = 0.2f) else MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.4f)
+                        isSubmitted && isCorrectChoice -> if (isDark) MaterialTheme.cognivaColors.verified.copy(alpha = 0.18f) else MaterialTheme.cognivaColors.verifiedContainer.copy(alpha = 0.65f)
+                        isSubmitted && isSelected && !isCorrectChoice -> if (isDark) MaterialTheme.cognivaColors.unavailable.copy(alpha = 0.2f) else MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.4f)
                         isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (isDark) 0.46f else 0.6f)
                         else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.36f)
                     }
@@ -285,8 +281,8 @@ fun LessonPracticeCheckpointsBlock(
                         ) {
                             Surface(
                                 color = when {
-                                    isSubmitted && isCorrectChoice -> StatusVerifiedGreen
-                                    isSubmitted && isSelected && !isCorrectChoice -> StatusUnavailableCrimson
+                                    isSubmitted && isCorrectChoice -> MaterialTheme.cognivaColors.verified
+                                    isSubmitted && isSelected && !isCorrectChoice -> MaterialTheme.cognivaColors.unavailable
                                     isSelected -> MaterialTheme.colorScheme.primary
                                     else -> MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
                                 },
@@ -395,7 +391,7 @@ fun LessonPracticeCheckpointsBlock(
                 Icon(
                     imageVector = Icons.Outlined.Lightbulb,
                     contentDescription = null,
-                    tint = StatusPartialAmber,
+                    tint = MaterialTheme.cognivaColors.partial,
                     modifier = Modifier.size(16.dp)
                 )
                 Spacer(Modifier.width(6.dp))
@@ -407,7 +403,7 @@ fun LessonPracticeCheckpointsBlock(
                     } else {
                         "Need a hint? (marks checkpoint as assisted)"
                     },
-                    color = StatusPartialAmber
+                    color = MaterialTheme.cognivaColors.partial
                 )
             }
 
@@ -415,8 +411,8 @@ fun LessonPracticeCheckpointsBlock(
                 EditorialAccentCallout(
                     label = "SOCRATIC HINT",
                     icon = Icons.Outlined.Lightbulb,
-                    accentColor = StatusPartialAmber,
-                    containerColor = StatusPartialContainer.copy(alpha = 0.4f)
+                    accentColor = MaterialTheme.cognivaColors.partial,
+                    containerColor = MaterialTheme.cognivaColors.partialContainer.copy(alpha = 0.4f)
                 ) {
                     SmartMathContent(
                         text = activeQuestion.hint,
@@ -466,14 +462,14 @@ fun LessonPracticeCheckpointsBlock(
                     eval.verificationStatus == VerificationStatus.UNAVAILABLE
                 val gotItRight = eval.isCorrect
                 val accent = when {
-                    isUnavailable -> StatusUnavailableCrimson
-                    gotItRight -> StatusVerifiedGreen
-                    else -> StatusPartialAmber
+                    isUnavailable -> MaterialTheme.cognivaColors.unavailable
+                    gotItRight -> MaterialTheme.cognivaColors.verified
+                    else -> MaterialTheme.cognivaColors.partial
                 }
                 val bg = when {
                     isUnavailable -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
-                    gotItRight -> StatusVerifiedContainer.copy(alpha = if (isDark) 0.25f else 0.55f)
-                    else -> StatusPartialContainer.copy(alpha = if (isDark) 0.22f else 0.45f)
+                    gotItRight -> MaterialTheme.cognivaColors.verifiedContainer.copy(alpha = if (isDark) 0.25f else 0.55f)
+                    else -> MaterialTheme.cognivaColors.partialContainer.copy(alpha = if (isDark) 0.22f else 0.45f)
                 }
                 val label = when {
                     isUnavailable -> "GRADING UNAVAILABLE"
@@ -512,7 +508,7 @@ fun LessonPracticeCheckpointsBlock(
                     ) {
                         if (isMastered || allPassedIndependently) {
                             Surface(
-                                color = StatusVerifiedGreen.copy(alpha = 0.14f),
+                                color = MaterialTheme.cognivaColors.verified.copy(alpha = 0.14f),
                                 shape = RoundedCornerShape(999.dp)
                             ) {
                                 Row(
@@ -523,7 +519,7 @@ fun LessonPracticeCheckpointsBlock(
                                     Icon(
                                         imageVector = Icons.Default.CheckCircle,
                                         contentDescription = null,
-                                        tint = StatusVerifiedGreen,
+                                        tint = MaterialTheme.cognivaColors.verified,
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Text(
@@ -534,19 +530,19 @@ fun LessonPracticeCheckpointsBlock(
                                         },
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = StatusVerifiedGreen
+                                        color = MaterialTheme.cognivaColors.verified
                                     )
                                 }
                             }
                         } else if (gotItRight && activeState.usedHint) {
                             Surface(
-                                color = StatusPartialAmber.copy(alpha = 0.14f),
+                                color = MaterialTheme.cognivaColors.partial.copy(alpha = 0.14f),
                                 shape = RoundedCornerShape(10.dp)
                             ) {
                                 Text(
                                     text = "Assisted · Complete all checkpoints hint-free or pass Practice Quiz to earn automatic mastery",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = StatusPartialAmber,
+                                    color = MaterialTheme.cognivaColors.partial,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                                 )
                             }

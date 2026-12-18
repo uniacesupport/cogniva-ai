@@ -21,12 +21,17 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -40,14 +45,21 @@ import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Publish
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.ArrowDownward
+import androidx.compose.material.icons.outlined.ArrowUpward
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.Notes
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Unarchive
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -95,18 +107,17 @@ import com.example.domain.ai.CourseCurriculumUnit
 import com.example.domain.ai.CourseOutlinePlan
 import com.example.domain.ai.CourseUnitScope
 import com.example.domain.ai.CurriculumDepth
+import com.example.domain.ai.CurriculumSubtopicFormatting
 import com.example.domain.ai.DailyAiUsageSummary
 import com.example.domain.ai.ProviderScanState
+import com.example.domain.engine.CurriculumReorderHelper
 import com.example.domain.model.CatalogCourse
 import com.example.domain.model.CatalogFaculty
 import com.example.domain.model.CatalogSearchEngine
 import com.example.domain.model.CourseAnalyticsOverview
 import com.example.domain.model.CurriculumVersion
 import com.example.domain.model.VerificationStatus
-import com.example.ui.theme.StatusPartialAmber
-import com.example.ui.theme.StatusPartialContainer
-import com.example.ui.theme.StatusVerifiedContainer
-import com.example.ui.theme.StatusVerifiedGreen
+import com.example.ui.theme.cognivaColors
 import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
@@ -215,10 +226,12 @@ fun AdminStudioOverlay(
         color = MaterialTheme.colorScheme.background,
         modifier = modifier.fillMaxSize()
     ) {
+        val bottomInsets = WindowInsets.navigationBars.union(WindowInsets.ime)
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .navigationBarsPadding(),
+                .windowInsetsPadding(bottomInsets)
+                .consumeWindowInsets(bottomInsets),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             // Admin Studio Header (dynamically themed via MaterialTheme.colorScheme for light/dark/dynamic palettes)
@@ -323,11 +336,12 @@ fun AdminStudioOverlay(
                 enter = fadeIn(tween(AcademicMotion.ENTER_DURATION_MS)) + expandVertically(),
                 exit = fadeOut(tween(AcademicMotion.EXIT_DURATION_MS)) + shrinkVertically()
             ) {
+                val semantic = MaterialTheme.cognivaColors
                 Surface(
                     color = if (bannerIsError) {
                         MaterialTheme.colorScheme.errorContainer
                     } else {
-                        StatusVerifiedContainer
+                        semantic.verifiedContainer
                     },
                     tonalElevation = 2.dp,
                     modifier = Modifier.fillMaxWidth()
@@ -342,13 +356,13 @@ fun AdminStudioOverlay(
                         Icon(
                             imageVector = if (bannerIsError) Icons.Outlined.ErrorOutline else Icons.Outlined.Info,
                             contentDescription = null,
-                            tint = if (bannerIsError) MaterialTheme.colorScheme.onErrorContainer else StatusVerifiedGreen,
+                            tint = if (bannerIsError) MaterialTheme.colorScheme.onErrorContainer else semantic.verified,
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
                             text = bannerMessage.orEmpty(),
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (bannerIsError) MaterialTheme.colorScheme.onErrorContainer else StatusVerifiedGreen,
+                            color = if (bannerIsError) MaterialTheme.colorScheme.onErrorContainer else semantic.verified,
                             modifier = Modifier.weight(1f)
                         )
                         IconButton(
@@ -358,7 +372,7 @@ fun AdminStudioOverlay(
                             Icon(
                                 imageVector = Icons.Outlined.Close,
                                 contentDescription = "Dismiss message",
-                                tint = if (bannerIsError) MaterialTheme.colorScheme.onErrorContainer else StatusVerifiedGreen
+                                tint = if (bannerIsError) MaterialTheme.colorScheme.onErrorContainer else semantic.verified
                             )
                         }
                     }
@@ -373,7 +387,8 @@ fun AdminStudioOverlay(
                 label = "admin_tab_transition",
                 modifier = Modifier
                     .widthIn(max = 760.dp)
-                    .fillMaxSize()
+                    .weight(1f)
+                    .fillMaxWidth()
             ) { tabIdx ->
                 when (tabIdx) {
                     0 -> AdminCoursesTab(
@@ -592,8 +607,9 @@ private fun AdminCoursesTab(
 
         if (faculties.none { !it.isArchived }) {
             item(key = "admin_no_categories_banner") {
+                val semantic = MaterialTheme.cognivaColors
                 Surface(
-                    color = StatusPartialContainer,
+                    color = semantic.partialContainer,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -606,7 +622,7 @@ private fun AdminCoursesTab(
                     Text(
                         text = "Add at least one category in the Categories tab before creating a course.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = StatusPartialAmber,
+                        color = semantic.partial,
                         modifier = Modifier.padding(12.dp)
                     )
                 }
@@ -686,6 +702,7 @@ private fun AdminCoursesTab(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            val semantic = MaterialTheme.cognivaColors
                             val (label, bg, fg) = when {
                                 course.isArchived -> Triple(
                                     "Archived",
@@ -694,13 +711,13 @@ private fun AdminCoursesTab(
                                 )
                                 course.isPublished -> Triple(
                                     "Published",
-                                    StatusVerifiedContainer,
-                                    StatusVerifiedGreen
+                                    semantic.verifiedContainer,
+                                    semantic.verified
                                 )
                                 else -> Triple(
                                     "Draft",
-                                    StatusPartialContainer,
-                                    StatusPartialAmber
+                                    semantic.partialContainer,
+                                    semantic.partial
                                 )
                             }
                             Surface(color = bg, shape = RoundedCornerShape(6.dp)) {
@@ -1224,6 +1241,9 @@ private fun AdminCurriculumInspectorTab(
     var selectedUnitScope by remember(selectedCourseId) { mutableStateOf(CourseUnitScope.AUTO) }
     var lastGeneratedDepth by remember(selectedCourseId) { mutableStateOf<CurriculumDepth?>(null) }
     var lastGeneratedScope by remember(selectedCourseId) { mutableStateOf<CourseUnitScope?>(null) }
+    var showPasteSyllabusDialog by remember { mutableStateOf(false) }
+    var showDraftPreviewDialog by remember { mutableStateOf(false) }
+    var expandedNoteSkillIds by remember(selectedCourseId) { mutableStateOf<Set<String>>(emptySet()) }
     var isLoadingVersions by remember { mutableStateOf(false) }
     var isBusy by remember { mutableStateOf(false) }
 
@@ -1252,9 +1272,60 @@ private fun AdminCurriculumInspectorTab(
         isLoadingVersions = false
     }
 
+    if (showDraftPreviewDialog && selectedCourse != null) {
+        val codePrefix = selectedCourse.courseCode?.takeIf { it.isNotBlank() }?.let { "$it — " }.orEmpty()
+        AdminDraftPreviewDialog(
+            courseTitle = "$codePrefix${selectedCourse.title}",
+            modules = editableModules,
+            onDismiss = { showDraftPreviewDialog = false }
+        )
+    }
+
+    if (showPasteSyllabusDialog && selectedCourse != null) {
+        PasteSyllabusDialog(
+            hasExistingModules = editableModules.isNotEmpty(),
+            existingUnitCount = editableModules.size,
+            isAiAvailable = isAiAvailable,
+            onDismiss = { showPasteSyllabusDialog = false },
+            onFormatWithAi = { rawSyllabus ->
+                val plan = onGenerateDraft(
+                    selectedCourse,
+                    CurriculumDepth.DEEP_DIVE,
+                    CourseUnitScope.AUTO,
+                    rawSyllabus
+                )
+                if (plan.aiStatus == VerificationStatus.VERIFIED && plan.units.isNotEmpty()) {
+                    Result.success(plan.units)
+                } else {
+                    Result.failure(
+                        IllegalStateException(
+                            plan.errorMessage ?: "Cogniva AI could not structure this pasted syllabus."
+                        )
+                    )
+                }
+            },
+            onImportUnits = { importedUnits, replaceExisting, usedAiFormat ->
+                val updated = if (replaceExisting || editableModules.isEmpty()) {
+                    importedUnits.mapIndexed { idx, u -> u.copy(unitNumber = idx + 1) }
+                } else {
+                    (editableModules + importedUnits).mapIndexed { idx, u -> u.copy(unitNumber = idx + 1) }
+                }
+                editableModules = updated
+                activeGeneratedBy = if (usedAiFormat) activeProvider.id else "admin"
+                showPasteSyllabusDialog = false
+                val totalSubtopics = importedUnits.sumOf { it.skills.size }
+                val actionWord = if (replaceExisting) "Imported" else "Appended"
+                onFeedback(
+                    "$actionWord ${importedUnits.size} unit(s) and $totalSubtopics subtopic(s) into the draft. Review and tap Save Draft or Publish.",
+                    false
+                )
+            }
+        )
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 32.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         if (courses.isEmpty()) {
@@ -1441,6 +1512,30 @@ private fun AdminCurriculumInspectorTab(
                 }
 
                 OutlinedButton(
+                    onClick = { showPasteSyllabusDialog = true },
+                    enabled = !isBusy && selectedCourse != null,
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("admin_paste_syllabus_button")
+                ) {
+                    Icon(Icons.Outlined.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Paste Syllabus")
+                }
+
+                OutlinedButton(
+                    onClick = { showDraftPreviewDialog = true },
+                    enabled = editableModules.isNotEmpty() && selectedCourse != null,
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("admin_preview_draft_button")
+                ) {
+                    Icon(Icons.Outlined.Visibility, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Preview Draft")
+                }
+
+                OutlinedButton(
                     onClick = {
                         val nextNum = editableModules.size + 1
                         editableModules = editableModules + CourseCurriculumUnit(
@@ -1450,7 +1545,7 @@ private fun AdminCurriculumInspectorTab(
                             skills = listOf(
                                 CourseCurriculumSkill(
                                     id = "skill_${UUID.randomUUID().toString().take(8)}",
-                                    name = "Core Concept",
+                                    name = "",
                                     description = ""
                                 )
                             )
@@ -1468,10 +1563,11 @@ private fun AdminCurriculumInspectorTab(
 
         if (!isAiAvailable) {
             item {
+                val semantic = MaterialTheme.cognivaColors
                 Text(
                     text = "Live AI engine is currently unavailable; you can still author and publish modules manually.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = StatusPartialAmber
+                    color = semantic.partial
                 )
             }
         }
@@ -1493,6 +1589,40 @@ private fun AdminCurriculumInspectorTab(
             }
         }
 
+        val legacyBareVerbCount = editableModules.sumOf { unit ->
+            unit.skills.count { CurriculumSubtopicFormatting.isBareVerbOrGenericLabel(it.name) }
+        }
+        if (legacyBareVerbCount > 0) {
+            item {
+                val semantic = MaterialTheme.cognivaColors
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = semantic.partialContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_legacy_subtopic_warning")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Info,
+                            contentDescription = null,
+                            tint = semantic.partial,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "This draft has $legacyBareVerbCount incomplete subtopic label(s) (like \"Define\" or \"Distinguish\"). Tap Generate Draft to rebuild numbered syllabus subtopics or edit them below.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = semantic.partial
+                        )
+                    }
+                }
+            }
+        }
+
         items(editableModules.indices.toList(), key = { editableModules[it].id }) { unitIdx ->
             val unit = editableModules[unitIdx]
             Card(
@@ -1508,7 +1638,7 @@ private fun AdminCurriculumInspectorTab(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         OutlinedTextField(
                             value = unit.title,
@@ -1523,50 +1653,196 @@ private fun AdminCurriculumInspectorTab(
                         )
                         IconButton(
                             onClick = {
-                                editableModules = editableModules
-                                    .filterIndexed { i, _ -> i != unitIdx }
-                                    .mapIndexed { i, u -> u.copy(unitNumber = i + 1) }
+                                editableModules = CurriculumReorderHelper.moveUnit(editableModules, unitIdx, -1)
+                            },
+                            enabled = unitIdx > 0,
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .testTag("admin_move_unit_up_$unitIdx")
+                        ) {
+                            Icon(Icons.Outlined.ArrowUpward, contentDescription = "Move unit ${unitIdx + 1} up", modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(
+                            onClick = {
+                                editableModules = CurriculumReorderHelper.moveUnit(editableModules, unitIdx, 1)
+                            },
+                            enabled = unitIdx < editableModules.lastIndex,
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .testTag("admin_move_unit_down_$unitIdx")
+                        ) {
+                            Icon(Icons.Outlined.ArrowDownward, contentDescription = "Move unit ${unitIdx + 1} down", modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(
+                            onClick = {
+                                editableModules = CurriculumReorderHelper.removeUnit(editableModules, unitIdx)
                             },
                             modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                         ) {
-                            Icon(Icons.Outlined.DeleteOutline, contentDescription = "Remove module")
+                            Icon(Icons.Outlined.DeleteOutline, contentDescription = "Remove module", modifier = Modifier.size(18.dp))
                         }
                     }
 
                     unit.skills.forEachIndexed { skillIdx, skill ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        val isBare = CurriculumSubtopicFormatting.isBareVerbOrGenericLabel(skill.name)
+                        val notesExpanded = skill.id in expandedNoteSkillIds
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .animateContentSize(),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            OutlinedTextField(
-                                value = skill.name,
-                                onValueChange = { newName ->
-                                    editableModules = editableModules.mapIndexed { i, u ->
-                                        if (i == unitIdx) {
-                                            u.copy(
-                                                skills = u.skills.mapIndexed { j, s ->
-                                                    if (j == skillIdx) s.copy(name = newName) else s
-                                                }
-                                            )
-                                        } else u
-                                    }
-                                },
-                                label = { Text("Skill ${skillIdx + 1}") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                            IconButton(
-                                onClick = {
-                                    editableModules = editableModules.mapIndexed { i, u ->
-                                        if (i == unitIdx) {
-                                            u.copy(skills = u.skills.filterIndexed { j, _ -> j != skillIdx })
-                                        } else u
-                                    }
-                                },
-                                modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                Icon(Icons.Outlined.Close, contentDescription = "Remove skill")
+                                OutlinedTextField(
+                                    value = skill.name,
+                                    onValueChange = { newName ->
+                                        editableModules = editableModules.mapIndexed { i, u ->
+                                            if (i == unitIdx) {
+                                                u.copy(
+                                                    skills = u.skills.mapIndexed { j, s ->
+                                                        if (j == skillIdx) s.copy(name = newName) else s
+                                                    }
+                                                )
+                                            } else u
+                                        }
+                                    },
+                                    label = { Text("Subtopic ${unit.unitNumber}.${skillIdx + 1}") },
+                                    placeholder = {
+                                        Text("e.g. ${unit.unitNumber}.${skillIdx + 1} Specific topic title")
+                                    },
+                                    isError = skill.name.isNotBlank() && isBare,
+                                    supportingText = if (skill.name.isNotBlank() && isBare) {
+                                        { Text("Enter a specific subtopic title, not a standalone verb.") }
+                                    } else null,
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = {
+                                        expandedNoteSkillIds = if (notesExpanded) {
+                                            expandedNoteSkillIds - skill.id
+                                        } else {
+                                            expandedNoteSkillIds + skill.id
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                        .testTag("admin_toggle_notes_${unitIdx}_$skillIdx")
+                                ) {
+                                    Icon(
+                                        imageVector = if (notesExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.Notes,
+                                        contentDescription = if (notesExpanded) "Hide subtopic notes" else "Edit subtopic notes",
+                                        tint = if (skill.description.isNotBlank() || notesExpanded) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        editableModules = editableModules.mapIndexed { i, u ->
+                                            if (i == unitIdx) {
+                                                u.copy(skills = u.skills.filterIndexed { j, _ -> j != skillIdx })
+                                            } else u
+                                        }
+                                    },
+                                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                ) {
+                                    Icon(Icons.Outlined.Close, contentDescription = "Remove subtopic", modifier = Modifier.size(18.dp))
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        expandedNoteSkillIds = if (notesExpanded) {
+                                            expandedNoteSkillIds - skill.id
+                                        } else {
+                                            expandedNoteSkillIds + skill.id
+                                        }
+                                    },
+                                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (notesExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = when {
+                                            notesExpanded -> "Hide notes"
+                                            skill.description.isNotBlank() -> {
+                                                val lineCount = skill.description.lines().count { it.isNotBlank() }
+                                                "Notes ($lineCount line${if (lineCount == 1) "" else "s"})"
+                                            }
+                                            else -> "Add notes / bullets"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = {
+                                            editableModules = CurriculumReorderHelper.moveSkill(editableModules, unitIdx, skillIdx, -1)
+                                        },
+                                        enabled = skillIdx > 0,
+                                        modifier = Modifier
+                                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                            .testTag("admin_move_skill_up_${unitIdx}_$skillIdx")
+                                    ) {
+                                        Icon(Icons.Outlined.ArrowUpward, contentDescription = "Move subtopic up", modifier = Modifier.size(16.dp))
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            editableModules = CurriculumReorderHelper.moveSkill(editableModules, unitIdx, skillIdx, 1)
+                                        },
+                                        enabled = skillIdx < unit.skills.lastIndex,
+                                        modifier = Modifier
+                                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                            .testTag("admin_move_skill_down_${unitIdx}_$skillIdx")
+                                    ) {
+                                        Icon(Icons.Outlined.ArrowDownward, contentDescription = "Move subtopic down", modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+
+                            AnimatedVisibility(visible = notesExpanded) {
+                                OutlinedTextField(
+                                    value = skill.description,
+                                    onValueChange = { newDesc ->
+                                        editableModules = editableModules.mapIndexed { i, u ->
+                                            if (i == unitIdx) {
+                                                u.copy(
+                                                    skills = u.skills.mapIndexed { j, s ->
+                                                        if (j == skillIdx) s.copy(description = newDesc) else s
+                                                    }
+                                                )
+                                            } else u
+                                        }
+                                    },
+                                    label = { Text("Subtopic notes / nested bullets") },
+                                    placeholder = { Text("e.g.\n• Collinear forces\n• Coplanar forces") },
+                                    minLines = 2,
+                                    maxLines = 6,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(bottom = 4.dp)
+                                        .testTag("admin_skill_notes_input_${unitIdx}_$skillIdx")
+                                )
                             }
                         }
                     }
@@ -1589,7 +1865,7 @@ private fun AdminCurriculumInspectorTab(
                     ) {
                         Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Add Skill")
+                        Text("Add Subtopic")
                     }
                 }
             }

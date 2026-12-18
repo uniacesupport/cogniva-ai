@@ -71,7 +71,7 @@ import com.example.domain.tts.TtsPlaybackState
 import com.example.domain.tts.TtsTrackItem
 import com.example.ui.theme.EditorialSpacing
 import com.example.ui.theme.ScholarCobalt
-import com.example.ui.theme.StatusUnavailableCrimson
+import com.example.ui.theme.cognivaColors
 import com.example.ui.theme.scaledRelativeTo
 import com.example.ui.theme.withEditorialLineHeight
 
@@ -557,7 +557,7 @@ private fun GenerateAnotherExampleSection(
             EditorialAccentCallout(
                 label = "COULDN'T GENERATE EXAMPLE",
                 icon = Icons.Rounded.ErrorOutline,
-                accentColor = StatusUnavailableCrimson,
+                accentColor = MaterialTheme.cognivaColors.unavailable,
                 containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.32f)
             ) {
                 Text(

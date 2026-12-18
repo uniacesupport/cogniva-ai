@@ -82,7 +82,7 @@ import com.example.domain.model.TutoringMode
 import com.example.domain.model.VerificationStatus
 import com.example.ui.theme.ScholarCobalt
 import com.example.ui.theme.ScholarCobaltDark
-import com.example.ui.theme.StatusVerifiedGreen
+import com.example.ui.theme.cognivaColors
 
 private enum class StepCardPhase {
     UPCOMING,
@@ -230,7 +230,7 @@ fun RoadmapStepItem(
                                 Icon(
                                     imageVector = Icons.Outlined.CheckCircle,
                                     contentDescription = "Step ${step.stepIndex + 1} completed",
-                                    tint = StatusVerifiedGreen,
+                                    tint = MaterialTheme.cognivaColors.verified,
                                     modifier = Modifier
                                         .size(20.dp)
                                         .graphicsLayer {
@@ -241,7 +241,7 @@ fun RoadmapStepItem(
                                 Text(
                                     text = "Step ${step.stepIndex + 1}",
                                     style = MaterialTheme.typography.titleMedium,
-                                    color = StatusVerifiedGreen,
+                                    color = MaterialTheme.cognivaColors.verified,
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 MathFormattedText(
@@ -325,7 +325,7 @@ fun RoadmapStepItem(
                                     StepMetaPillsRow(
                                         roleLabel = roleLabel,
                                         dependencyBadge = dependencyBadge,
-                                        accentColor = StatusVerifiedGreen
+                                        accentColor = MaterialTheme.cognivaColors.verified
                                     )
                                 }
                                 if (isWorkedMode) {
@@ -398,7 +398,7 @@ fun RoadmapStepItem(
                                         Text(
                                             text = "Result:",
                                             style = MaterialTheme.typography.labelMedium,
-                                            color = StatusVerifiedGreen,
+                                            color = MaterialTheme.cognivaColors.verified,
                                             fontWeight = FontWeight.SemiBold
                                         )
                                         MathFormattedText(
@@ -746,13 +746,13 @@ fun Stage6VerificationCard(
     modifier: Modifier = Modifier
 ) {
     val accentColor by animateColorAsState(
-        targetValue = if (isCompleted) StatusVerifiedGreen else ScholarCobalt,
+        targetValue = if (isCompleted) MaterialTheme.cognivaColors.verified else ScholarCobalt,
         animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
         label = "stage6_accent"
     )
     val bgTint by animateColorAsState(
         targetValue = if (isCompleted) {
-            StatusVerifiedGreen.copy(alpha = 0.05f)
+            MaterialTheme.cognivaColors.verified.copy(alpha = 0.05f)
         } else {
             ScholarCobalt.copy(alpha = 0.035f)
         },
@@ -812,7 +812,7 @@ fun Stage6VerificationCard(
                         Icon(
                             imageVector = Icons.Outlined.CheckCircle,
                             contentDescription = "Session mastered",
-                            tint = StatusVerifiedGreen,
+                            tint = MaterialTheme.cognivaColors.verified,
                             modifier = Modifier
                                 .size(22.dp)
                                 .graphicsLayer {

@@ -53,7 +53,7 @@ import com.example.ui.components.StaggeredCardEntrance
 import com.example.ui.theme.NightScholarBg
 import com.example.ui.theme.ScholarCobalt
 import com.example.ui.theme.ScholarCobaltDark
-import com.example.ui.theme.StatusVerifiedGreen
+import com.example.ui.theme.cognivaColors
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -213,7 +213,7 @@ fun TutorHubView(
                     TutorHubSectionHeader(
                         title = "Recently Completed",
                         count = hubSections.recentlyCompleted.size,
-                        accentColor = StatusVerifiedGreen
+                        accentColor = MaterialTheme.cognivaColors.verified
                     )
                 }
 
@@ -226,7 +226,7 @@ fun TutorHubView(
                         TutorHubSessionCard(
                             session = session,
                             isCompleted = true,
-                            accentColor = StatusVerifiedGreen,
+                            accentColor = MaterialTheme.cognivaColors.verified,
                             actionLabel = "Review Session",
                             showTimestamp = titleKey in duplicateCompletedTitles,
                             onClick = { onReviewSession(session.id) },

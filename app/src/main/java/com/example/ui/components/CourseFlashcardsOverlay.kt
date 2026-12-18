@@ -75,11 +75,7 @@ import com.example.domain.ai.CourseFlashcard
 import com.example.domain.ai.FlashcardRecallStatus
 import com.example.domain.model.Discipline
 import com.example.ui.theme.ScholarCobalt
-import com.example.ui.theme.StatusPartialAmber
-import com.example.ui.theme.StatusPartialContainer
-import com.example.ui.theme.StatusUnavailableCrimson
-import com.example.ui.theme.StatusVerifiedContainer
-import com.example.ui.theme.StatusVerifiedGreen
+import com.example.ui.theme.cognivaColors
 import com.example.ui.theme.StixTwoMathFontFamily
 import com.example.ui.viewmodel.CourseGenerationFlowState
 
@@ -271,7 +267,7 @@ fun CourseFlashcardsOverlay(
                                 colors = CardDefaults.cardColors(
                                     containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
                                 ),
-                                border = BorderStroke(1.dp, StatusUnavailableCrimson.copy(alpha = 0.4f)),
+                                border = BorderStroke(1.dp, MaterialTheme.cognivaColors.unavailable.copy(alpha = 0.4f)),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(
@@ -285,13 +281,13 @@ fun CourseFlashcardsOverlay(
                                         Icon(
                                             imageVector = Icons.Rounded.ErrorOutline,
                                             contentDescription = null,
-                                            tint = StatusUnavailableCrimson
+                                            tint = MaterialTheme.cognivaColors.unavailable
                                         )
                                         Text(
                                             text = "Couldn't generate flashcards",
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.Bold,
-                                            color = StatusUnavailableCrimson
+                                            color = MaterialTheme.cognivaColors.unavailable
                                         )
                                     }
                                     Text(
@@ -355,7 +351,7 @@ fun CourseFlashcardsOverlay(
 
                                 Surface(
                                     color = if (state.masteredInUnitCount == cards.size && cards.isNotEmpty()) {
-                                        StatusVerifiedContainer
+                                        MaterialTheme.cognivaColors.verifiedContainer
                                     } else {
                                         MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
                                     },
@@ -366,7 +362,7 @@ fun CourseFlashcardsOverlay(
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Bold,
                                         color = if (state.masteredInUnitCount == cards.size && cards.isNotEmpty()) {
-                                            StatusVerifiedGreen
+                                            MaterialTheme.cognivaColors.verified
                                         } else {
                                             MaterialTheme.colorScheme.onSecondaryContainer
                                         },
@@ -421,9 +417,9 @@ fun CourseFlashcardsOverlay(
                                     OutlinedButton(
                                         onClick = { onGradeCard(false) },
                                         shape = RoundedCornerShape(14.dp),
-                                        border = BorderStroke(1.5.dp, StatusPartialAmber),
+                                        border = BorderStroke(1.5.dp, MaterialTheme.cognivaColors.partial),
                                         colors = ButtonDefaults.outlinedButtonColors(
-                                            contentColor = StatusPartialAmber
+                                            contentColor = MaterialTheme.cognivaColors.partial
                                         ),
                                         modifier = Modifier
                                             .weight(1f)
@@ -446,7 +442,7 @@ fun CourseFlashcardsOverlay(
                                         onClick = { onGradeCard(true) },
                                         shape = RoundedCornerShape(14.dp),
                                         colors = ButtonDefaults.buttonColors(
-                                            containerColor = StatusVerifiedGreen,
+                                            containerColor = MaterialTheme.cognivaColors.verified,
                                             contentColor = Color.White
                                         ),
                                         modifier = Modifier
@@ -608,7 +604,7 @@ private fun FlipFlashcardView(
                                         imageVector = Icons.Outlined.Lightbulb,
                                         contentDescription = null,
                                         modifier = Modifier.size(16.dp),
-                                        tint = StatusPartialAmber
+                                        tint = MaterialTheme.cognivaColors.partial
                                     )
                                     Spacer(Modifier.width(6.dp))
                                     Text(
@@ -623,9 +619,9 @@ private fun FlipFlashcardView(
                                     exit = shrinkVertically() + fadeOut()
                                 ) {
                                     Surface(
-                                        color = StatusPartialContainer.copy(alpha = 0.45f),
+                                        color = MaterialTheme.cognivaColors.partialContainer.copy(alpha = 0.45f),
                                         shape = RoundedCornerShape(12.dp),
-                                        border = BorderStroke(1.dp, StatusPartialAmber.copy(alpha = 0.35f)),
+                                        border = BorderStroke(1.dp, MaterialTheme.cognivaColors.partial.copy(alpha = 0.35f)),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         MathFormattedText(
@@ -781,7 +777,7 @@ private fun RecallStatusBadge(status: FlashcardRecallStatus) {
     when (status) {
         FlashcardRecallStatus.MASTERED -> {
             Surface(
-                color = StatusVerifiedContainer,
+                color = MaterialTheme.cognivaColors.verifiedContainer,
                 shape = RoundedCornerShape(999.dp)
             ) {
                 Row(
@@ -792,28 +788,28 @@ private fun RecallStatusBadge(status: FlashcardRecallStatus) {
                     Icon(
                         imageVector = Icons.Default.CheckCircle,
                         contentDescription = null,
-                        tint = StatusVerifiedGreen,
+                        tint = MaterialTheme.cognivaColors.verified,
                         modifier = Modifier.size(12.dp)
                     )
                     Text(
                         text = "Mastered",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
-                        color = StatusVerifiedGreen
+                        color = MaterialTheme.cognivaColors.verified
                     )
                 }
             }
         }
         FlashcardRecallStatus.NEEDS_REVIEW -> {
             Surface(
-                color = StatusPartialContainer,
+                color = MaterialTheme.cognivaColors.partialContainer,
                 shape = RoundedCornerShape(999.dp)
             ) {
                 Text(
                     text = "Needs Review",
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
-                    color = StatusPartialAmber,
+                    color = MaterialTheme.cognivaColors.partial,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                 )
             }
@@ -863,13 +859,13 @@ private fun FlashcardSummaryStage(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Surface(
-                        color = StatusVerifiedContainer,
+                        color = MaterialTheme.cognivaColors.verifiedContainer,
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.AutoAwesome,
                             contentDescription = null,
-                            tint = StatusVerifiedGreen,
+                            tint = MaterialTheme.cognivaColors.verified,
                             modifier = Modifier
                                 .padding(10.dp)
                                 .size(24.dp)
@@ -896,7 +892,7 @@ private fun FlashcardSummaryStage(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Surface(
-                        color = StatusVerifiedContainer.copy(alpha = 0.65f),
+                        color = MaterialTheme.cognivaColors.verifiedContainer.copy(alpha = 0.65f),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.weight(1f)
                     ) {
@@ -905,7 +901,7 @@ private fun FlashcardSummaryStage(
                                 text = "$gotItUnique",
                                 style = MaterialTheme.typography.headlineSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = StatusVerifiedGreen
+                                color = MaterialTheme.cognivaColors.verified
                             )
                             Text(
                                 text = "Got It ($masteredInUnit/${cards.size} deck mastered)",
@@ -915,7 +911,7 @@ private fun FlashcardSummaryStage(
                         }
                     }
                     Surface(
-                        color = StatusPartialContainer.copy(alpha = 0.65f),
+                        color = MaterialTheme.cognivaColors.partialContainer.copy(alpha = 0.65f),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.weight(1f)
                     ) {
@@ -924,7 +920,7 @@ private fun FlashcardSummaryStage(
                                 text = "$missedUnique",
                                 style = MaterialTheme.typography.headlineSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = StatusPartialAmber
+                                color = MaterialTheme.cognivaColors.partial
                             )
                             Text(
                                 text = "Still Learning",

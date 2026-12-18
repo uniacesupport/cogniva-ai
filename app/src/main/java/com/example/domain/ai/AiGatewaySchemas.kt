@@ -277,13 +277,15 @@ internal object AiGatewaySchemas {
                         "skills" to AiSchemaField.ArrayField(
                             items = AiSchemaField.ObjectField(
                                 properties = mapOf(
-                                    "skillName" to AiSchemaField.StringField(description = "Action-oriented micro-skill competency statement starting with a Bloom's verb"),
-                                    "description" to AiSchemaField.StringField(description = "Crisp 1-sentence description (12-20 words max) of the concept or skill"),
+                                    "skillName" to AiSchemaField.StringField(
+                                        description = "Specific numbered syllabus subtopic title (4-8 words), e.g. '1.1 Definition of force and applied mechanics'. NEVER output a standalone verb like 'Define', 'Compare', 'Classify', or 'Distinguish'."
+                                    ),
+                                    "description" to AiSchemaField.StringField(description = "Crisp 1-sentence description (12-20 words max) of the concrete concept covered in this subtopic"),
                                     "formulaSnippet" to AiSchemaField.StringField(description = "Key formula in standard LaTeX if applicable ($...$), otherwise empty string", nullable = true)
                                 ),
                                 optionalProperties = listOf("formulaSnippet")
                             ),
-                            description = "Bite-sized skills under this unit"
+                            description = "Sequential numbered subtopics under this unit (e.g. 1.1, 1.2, 1.3)"
                         )
                     )
                 ),
@@ -468,5 +470,33 @@ internal object AiGatewaySchemas {
                 description = "Focused active-recall flashcards covering all skills in the unit"
             )
         )
+    )
+
+    val scratchWorkCheckSchema = AiSchemaField.ObjectField(
+        properties = mapOf(
+            "verdict" to AiSchemaField.EnumField(
+                values = listOf("CORRECT", "PARTIAL", "ERROR_FOUND", "ILLEGIBLE"),
+                description = "Honest grading verdict of the student's handwritten scratch work"
+            ),
+            "transcribedWork" to AiSchemaField.StringField(
+                description = "Exact transcription of the student's handwritten equations and steps from the image, or empty string if illegible"
+            ),
+            "firstErrorStep" to AiSchemaField.StringField(
+                description = "Short excerpt of the exact line or step where the first error occurred, or empty string if none",
+                nullable = true
+            ),
+            "diagnosis" to AiSchemaField.StringField(
+                description = "Clear, encouraging line-by-line feedback noting what is right and explaining the first mistake or illegibility honestly"
+            ),
+            "hintToFix" to AiSchemaField.StringField(
+                description = "One targeted Socratic hint guiding the student to fix the mistake without spoiling the full solution, or empty string if correct",
+                nullable = true
+            ),
+            "errorCategory" to AiSchemaField.EnumField(
+                values = listOf("NONE", "SIGN_ERROR", "ALGEBRA_ERROR", "UNIT_ERROR", "CONCEPTUAL_ERROR", "ARITHMETIC_ERROR", "INCOMPLETE_WORK", "ILLEGIBLE"),
+                description = "Primary category of error observed in the handwritten work"
+            )
+        ),
+        optionalProperties = listOf("firstErrorStep", "hintToFix")
     )
 }

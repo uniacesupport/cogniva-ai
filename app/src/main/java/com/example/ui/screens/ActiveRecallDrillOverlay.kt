@@ -82,10 +82,7 @@ import com.example.ui.components.SmartMathContent
 import com.example.ui.components.VerificationBadge
 import com.example.ui.components.insertSymbolIntoFieldValue
 import com.example.ui.theme.NightScholarBg
-import com.example.ui.theme.StatusUnavailableContainer
-import com.example.ui.theme.StatusUnavailableCrimson
-import com.example.ui.theme.StatusVerifiedContainer
-import com.example.ui.theme.StatusVerifiedGreen
+import com.example.ui.theme.cognivaColors
 import com.example.ui.viewmodel.DrillFlowState
 
 @Composable
@@ -441,15 +438,15 @@ private fun DrillActiveContent(
                     val isEvaluated = state.evaluationResult != null
 
                     val containerColor = when {
-                        isEvaluated && opt.isCorrect -> StatusVerifiedContainer
-                        isEvaluated && isSelected && !opt.isCorrect -> StatusUnavailableContainer
+                        isEvaluated && opt.isCorrect -> MaterialTheme.cognivaColors.verifiedContainer
+                        isEvaluated && isSelected && !opt.isCorrect -> MaterialTheme.cognivaColors.unavailableContainer
                         isSelected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
                         else -> MaterialTheme.colorScheme.surface
                     }
 
                     val borderColor = when {
-                        isEvaluated && opt.isCorrect -> StatusVerifiedGreen
-                        isEvaluated && isSelected && !opt.isCorrect -> StatusUnavailableCrimson
+                        isEvaluated && opt.isCorrect -> MaterialTheme.cognivaColors.verified
+                        isEvaluated && isSelected && !opt.isCorrect -> MaterialTheme.cognivaColors.unavailable
                         isSelected -> MaterialTheme.colorScheme.primary
                         else -> MaterialTheme.colorScheme.outlineVariant
                     }
@@ -497,7 +494,7 @@ private fun DrillActiveContent(
                                     MathFormattedText(
                                         text = opt.explanation,
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = if (opt.isCorrect) StatusVerifiedGreen else MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = if (opt.isCorrect) MaterialTheme.cognivaColors.verified else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
@@ -552,8 +549,8 @@ private fun DrillActiveContent(
                     val result = state.evaluationResult ?: return@AnimatedVisibility
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = if (result.isCorrect) StatusVerifiedContainer.copy(alpha = 0.40f) else StatusUnavailableContainer.copy(alpha = 0.50f),
-                        border = if (result.isCorrect) null else BorderStroke(1.dp, StatusUnavailableCrimson.copy(alpha = 0.42f)),
+                        color = if (result.isCorrect) MaterialTheme.cognivaColors.verifiedContainer.copy(alpha = 0.40f) else MaterialTheme.cognivaColors.unavailableContainer.copy(alpha = 0.50f),
+                        border = if (result.isCorrect) null else BorderStroke(1.dp, MaterialTheme.cognivaColors.unavailable.copy(alpha = 0.42f)),
                         modifier = Modifier
                             .fillMaxWidth()
                             .animateContentSize(animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing))
@@ -569,13 +566,13 @@ private fun DrillActiveContent(
                                 Icon(
                                     imageVector = if (result.isCorrect) Icons.Outlined.CheckCircle else Icons.Outlined.ErrorOutline,
                                     contentDescription = null,
-                                    tint = if (result.isCorrect) StatusVerifiedGreen else StatusUnavailableCrimson,
+                                    tint = if (result.isCorrect) MaterialTheme.cognivaColors.verified else MaterialTheme.cognivaColors.unavailable,
                                     modifier = Modifier.size(26.dp)
                                 )
                                 Text(
                                     text = if (result.isCorrect) "Sound Reasoning · Verified" else "Misconception Diagnosed",
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = if (result.isCorrect) StatusVerifiedGreen else StatusUnavailableCrimson
+                                    color = if (result.isCorrect) MaterialTheme.cognivaColors.verified else MaterialTheme.cognivaColors.unavailable
                                 )
                             }
                             SmartMathContent(

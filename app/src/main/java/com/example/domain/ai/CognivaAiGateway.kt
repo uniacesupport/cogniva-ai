@@ -218,6 +218,25 @@ data class RegeneratedStepResult(
     val errorMessage: String? = null
 )
 
+enum class ScratchWorkVerdict(val label: String) {
+    CORRECT("Looks Correct"),
+    PARTIAL("Partially Correct"),
+    ERROR_FOUND("Error Found"),
+    ILLEGIBLE("Could Not Read Photo")
+}
+
+data class ScratchWorkCheckResult(
+    val success: Boolean,
+    val verdict: ScratchWorkVerdict = ScratchWorkVerdict.ILLEGIBLE,
+    val transcribedWork: String = "",
+    val firstErrorStep: String = "",
+    val diagnosis: String = "",
+    val hintToFix: String = "",
+    val errorCategory: String = "",
+    val verificationStatus: VerificationStatus = VerificationStatus.UNAVAILABLE,
+    val errorMessage: String? = null
+)
+
 /**
  * Governed gateway for all AI-backed capabilities in Cogniva AI.
  */
@@ -416,6 +435,14 @@ interface CognivaAiGateway {
         userMessage: String,
         activeMisconceptions: List<String> = emptyList()
     ): Flow<String>
+
+    suspend fun gradeScratchWorkPhoto(
+        context: Context?,
+        imageUriString: String,
+        problemText: String,
+        currentStepText: String,
+        discipline: Discipline
+    ): ScratchWorkCheckResult
 }
 
 data class LessonChatMessage(
@@ -682,18 +709,18 @@ enum class CurriculumDepth(
 ) {
     OVERVIEW(
         label = "Overview",
-        shortHint = "1–2 skills/unit",
-        promptGuideline = "Depth: OVERVIEW — generate 1 to 2 crisp, high-yield actionable skills per unit (concise exam-prep focus). NEVER drop or shorten topics from an uploaded/pasted outline."
+        shortHint = "1–2 subtopics/unit",
+        promptGuideline = "Depth: OVERVIEW — generate 1 to 2 crisp, specific numbered syllabus subtopics per unit (concise exam-prep focus). NEVER drop topics from an uploaded/pasted outline, and NEVER output standalone verbs."
     ),
     BALANCED(
         label = "Balanced",
-        shortHint = "2–3 skills/unit",
-        promptGuideline = "Depth: BALANCED — generate 2 to 3 well-scoped actionable skills per unit (standard university mastery depth). NEVER drop or shorten topics from an uploaded/pasted outline."
+        shortHint = "2–4 subtopics/unit",
+        promptGuideline = "Depth: BALANCED — generate 2 to 4 concrete numbered syllabus subtopics per unit (standard university lecture breakdown, e.g., 1.1 Definition of force and applied mechanics, 1.2 Classification of engineering mechanics). NEVER drop topics from an uploaded/pasted outline, and NEVER output standalone verbs."
     ),
     DEEP_DIVE(
         label = "Deep Dive",
-        shortHint = "3–5 skills/unit",
-        promptGuideline = "Depth: DEEP DIVE — generate 3 to 5 thorough actionable skills per unit covering derivations, proofs, edge cases, and applications. NEVER drop or shorten topics from an uploaded/pasted outline."
+        shortHint = "4–7 subtopics/unit",
+        promptGuideline = "Depth: DEEP DIVE — generate 4 to 7 thorough numbered textbook subtopics per unit (e.g., 1.1 through 1.7 covering definitions, classifications, governing laws, derivations, edge cases, and applications). NEVER drop topics from an uploaded/pasted outline, and NEVER output standalone verbs."
     );
 
     val stopIndex: Int get() = ordinal
@@ -701,6 +728,43 @@ enum class CurriculumDepth(
     companion object {
         fun fromIndex(index: Int): CurriculumDepth =
             entries[index.coerceIn(0, entries.lastIndex)]
+    }
+}
+
+/**
+ * Deterministic helper for formatting and validating syllabus subtopic titles returned by live AI
+ * providers or edited manually by admins. Never fabricates topic content.
+ */
+object CurriculumSubtopicFormatting {
+    private val LEADING_NUMBER_PREFIX = Regex("""^\d+\.\d+\.?\s*""")
+    private val BARE_VERB_OR_GENERIC_TOKENS = setOf(
+        "define", "distinguish", "compare", "classify", "calculate", "compute",
+        "derive", "apply", "analyze", "analyse", "evaluate", "explain", "identify",
+        "describe", "list", "state", "solve", "sketch", "model", "verify",
+        "synthesize", "synthesise", "design", "illustrate", "interpret", "formulate",
+        "prove", "demonstrate", "outline", "summarize", "summarise", "discuss",
+        "contrast", "recall", "understand", "assess", "determine", "measure",
+        "convert", "transform", "simplify", "construct", "draw", "plot", "check",
+        "overview", "introduction", "concept", "skill", "topic", "summary", "review"
+    )
+
+    fun isBareVerbOrGenericLabel(rawName: String): Boolean {
+        val stripped = LEADING_NUMBER_PREFIX.replace(rawName.trim(), "").trim()
+        if (stripped.isBlank()) return true
+        val tokens = stripped.split(Regex("""\s+""")).filter { it.isNotBlank() }
+        if (tokens.size == 1) {
+            val cleaned = tokens[0].lowercase().trim(':', '.', ',', ';', '-', '(', ')')
+            return cleaned in BARE_VERB_OR_GENERIC_TOKENS || cleaned.length <= 2
+        }
+        return false
+    }
+
+    fun normalizeSubtopicTitle(rawName: String, unitNumber: Int, subtopicIndex: Int): String {
+        val stripped = LEADING_NUMBER_PREFIX.replace(rawName.trim(), "")
+            .replace(Regex("""\s{2,}"""), " ")
+            .trim()
+        if (stripped.isBlank()) return ""
+        return "$unitNumber.$subtopicIndex $stripped"
     }
 }
 

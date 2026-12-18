@@ -83,10 +83,7 @@ import com.example.domain.model.CatalogCourse
 import com.example.domain.model.CatalogFaculty
 import com.example.domain.model.CatalogSearchEngine
 import com.example.domain.model.CurriculumVersion
-import com.example.ui.theme.StatusPartialAmber
-import com.example.ui.theme.StatusPartialContainer
-import com.example.ui.theme.StatusVerifiedContainer
-import com.example.ui.theme.StatusVerifiedGreen
+import com.example.ui.theme.cognivaColors
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -896,7 +893,7 @@ private fun DirectoryCourseCard(
                     when (state) {
                         "update" -> {
                             Surface(
-                                color = StatusPartialContainer,
+                                color = MaterialTheme.cognivaColors.partialContainer,
                                 shape = RoundedCornerShape(6.dp)
                             ) {
                                 Row(
@@ -907,20 +904,20 @@ private fun DirectoryCourseCard(
                                     Icon(
                                         imageVector = Icons.Outlined.Update,
                                         contentDescription = null,
-                                        tint = StatusPartialAmber,
+                                        tint = MaterialTheme.cognivaColors.partial,
                                         modifier = Modifier.size(12.dp)
                                     )
                                     Text(
                                         text = "Update Available",
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = StatusPartialAmber
+                                        color = MaterialTheme.cognivaColors.partial
                                     )
                                 }
                             }
                         }
                         "enrolled" -> {
                             Surface(
-                                color = StatusVerifiedContainer,
+                                color = MaterialTheme.cognivaColors.verifiedContainer,
                                 shape = RoundedCornerShape(6.dp)
                             ) {
                                 Row(
@@ -931,13 +928,13 @@ private fun DirectoryCourseCard(
                                     Icon(
                                         imageVector = Icons.Outlined.CheckCircle,
                                         contentDescription = null,
-                                        tint = StatusVerifiedGreen,
+                                        tint = MaterialTheme.cognivaColors.verified,
                                         modifier = Modifier.size(12.dp)
                                     )
                                     Text(
                                         text = "Enrolled",
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = StatusVerifiedGreen
+                                        color = MaterialTheme.cognivaColors.verified
                                     )
                                 }
                             }

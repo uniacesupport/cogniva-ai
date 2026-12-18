@@ -52,8 +52,12 @@ import com.example.domain.ai.FlashcardRecallStatus
 import com.example.domain.ai.LessonChatMessage
 import com.example.domain.ai.LessonPracticeQuestion
 import com.example.domain.ai.ProviderScanState
+import com.example.domain.ai.ScratchWorkCheckResult
+import com.example.domain.ai.ScratchWorkVerdict
 import com.example.domain.ai.StepChoicesResult
 import com.example.domain.engine.DailyFocusSummary
+import com.example.domain.engine.DailyStudyGoalEngine
+import com.example.domain.engine.DailyStudyGoalState
 import com.example.domain.engine.DocumentAttachmentProcessor
 import com.example.domain.engine.LessonAdaptiveSupport
 import com.example.domain.engine.LessonCheckpointAttemptState
@@ -435,6 +439,29 @@ class CognivaViewModel(
                 )
             )
 
+    val dailyStudyGoalState: StateFlow<DailyStudyGoalState> =
+        combine(
+            adaptiveLearningRepo?.struggleEvents ?: MutableStateFlow(emptyList()),
+            learningAttempts,
+            spacedRepetitionItems,
+            dailyReviewGoal
+        ) { events, attempts, srItems, goal ->
+            val timestamps = buildList<Long> {
+                events.forEach { if (it.timestamp > 0L) add(it.timestamp) }
+                attempts.forEach { if (it.timestamp > 0L) add(it.timestamp) }
+                srItems.forEach { if (it.lastReviewedAtMillis > 0L) add(it.lastReviewedAtMillis) }
+            }
+            DailyStudyGoalEngine.compute(
+                eventTimestampsMillis = timestamps,
+                dailyGoal = goal
+            )
+        }.flowOn(Dispatchers.Default)
+            .stateIn(
+                viewModelScope,
+                SharingStarted.WhileSubscribed(5000),
+                DailyStudyGoalState()
+            )
+
     private val _activeSessionId = MutableStateFlow<String?>(null)
     val activeSessionId: StateFlow<String?> = _activeSessionId.asStateFlow()
 
@@ -489,6 +516,12 @@ class CognivaViewModel(
 
     private val _isGeneratingSimilar = MutableStateFlow(false)
     val isGeneratingSimilar: StateFlow<Boolean> = _isGeneratingSimilar.asStateFlow()
+
+    private val _isCheckingScratchWork = MutableStateFlow(false)
+    val isCheckingScratchWork: StateFlow<Boolean> = _isCheckingScratchWork.asStateFlow()
+
+    private val _scratchWorkResult = MutableStateFlow<ScratchWorkCheckResult?>(null)
+    val scratchWorkResult: StateFlow<ScratchWorkCheckResult?> = _scratchWorkResult.asStateFlow()
 
     private val _drillState = MutableStateFlow<DrillFlowState>(DrillFlowState.Idle)
     val drillState: StateFlow<DrillFlowState> = _drillState.asStateFlow()
@@ -1892,9 +1925,9 @@ class CognivaViewModel(
             (course.coreTopics.isNotEmpty() || unitScope == CourseUnitScope.AUTO)
         val refinementNote = if (!existingOutlineContext.isNullOrBlank()) {
             if (preserveExisting) {
-                "Adjust skill detail per unit to ${depth.label} depth (${depth.shortHint}). Keep ALL existing modules and order intact — do not drop or merge topics."
+                "Adjust subtopic detail per unit to ${depth.label} depth (${depth.shortHint}). Use numbered syllabus subtopic titles (e.g. 1.1 Definition of force and applied mechanics) — never bare verbs like 'Define'. Keep ALL existing modules and order intact — do not drop or merge topics."
             } else {
-                "Regenerate draft curriculum at ${depth.label} depth (${depth.shortHint}) and ${unitScope.label} unit scope (${unitScope.shortHint})."
+                "Regenerate draft curriculum at ${depth.label} depth (${depth.shortHint}) and ${unitScope.label} unit scope (${unitScope.shortHint}) with concrete numbered syllabus subtopic titles."
             }
         } else null
         return repository.aiGateway.generateCourseCurriculum(
@@ -2657,6 +2690,64 @@ class CognivaViewModel(
     fun dismissSpacedRepetitionItem(itemId: String) {
         viewModelScope.launch(Dispatchers.IO) {
             adaptiveLearningRepo?.dismissSpacedRepetitionItem(itemId)
+        }
+    }
+
+    fun clearScratchWorkResult() {
+        _scratchWorkResult.value = null
+    }
+
+    fun gradeTutoringScratchWork(
+        context: Context,
+        sessionId: String,
+        imageUriString: String
+    ) {
+        val session = activeSession.value?.takeIf { it.id == sessionId } ?: return
+        val currentStep = activeSteps.value.getOrNull(session.currentStepIndex)
+        val disc = Discipline.entries.firstOrNull {
+            it.label.equals(session.discipline, ignoreCase = true) ||
+                it.name.equals(session.discipline, ignoreCase = true)
+        } ?: Discipline.MATHEMATICS
+
+        viewModelScope.launch {
+            _isCheckingScratchWork.value = true
+            _scratchWorkResult.value = null
+            try {
+                val result = repository.aiGateway.gradeScratchWorkPhoto(
+                    context = context,
+                    imageUriString = imageUriString,
+                    problemText = session.confirmedProblemText.ifBlank { session.rawInputText },
+                    currentStepText = currentStep?.let {
+                        "Step ${it.stepIndex + 1}: ${it.title}\nObjective: ${it.objective}\nPrompt: ${it.promptQuestion}"
+                    } ?: "General problem progress check",
+                    discipline = disc
+                )
+                _scratchWorkResult.value = result
+                if (result.success && result.verdict != ScratchWorkVerdict.ILLEGIBLE) {
+                    val isCorrect = result.verdict == ScratchWorkVerdict.CORRECT
+                    val mappedCategory = when (result.errorCategory) {
+                        "SIGN_ERROR", "UNIT_ERROR" -> ErrorCategory.CARELESS_MISTAKE
+                        "ALGEBRA_ERROR", "ARITHMETIC_ERROR" -> ErrorCategory.CALCULATION_ERROR
+                        "CONCEPTUAL_ERROR" -> ErrorCategory.CONCEPTUAL_MISUNDERSTANDING
+                        else -> if (isCorrect) ErrorCategory.NONE else ErrorCategory.KNOWLEDGE_GAP
+                    }
+                    adaptiveLearningRepo?.recordStruggleEvent(
+                        userId = currentUserId,
+                        courseId = null,
+                        skillId = null,
+                        conceptName = currentStep?.title?.ifBlank { session.topic } ?: session.topic,
+                        discipline = session.discipline,
+                        topic = session.topic,
+                        source = StruggleSource.SOCRATIC_TUTORING,
+                        isCorrect = isCorrect,
+                        wasIndependent = isCorrect,
+                        errorCategory = mappedCategory,
+                        misconceptionDetail = result.firstErrorStep.takeIf { !isCorrect && it.isNotBlank() }
+                    )
+                }
+            } finally {
+                _isCheckingScratchWork.value = false
+            }
         }
     }
 

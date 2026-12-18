@@ -81,12 +81,7 @@ import com.example.domain.model.QuizEvaluationResult
 import com.example.domain.model.QuizMode
 import com.example.domain.model.QuizQuestionAnswer
 import com.example.domain.model.QuizQuestionFormat
-import com.example.ui.theme.StatusPartialAmber
-import com.example.ui.theme.StatusPartialContainer
-import com.example.ui.theme.StatusUnavailableContainer
-import com.example.ui.theme.StatusUnavailableCrimson
-import com.example.ui.theme.StatusVerifiedContainer
-import com.example.ui.theme.StatusVerifiedGreen
+import com.example.ui.theme.cognivaColors
 import com.example.ui.viewmodel.PracticeQuizFlowState
 
 @Composable
@@ -161,7 +156,7 @@ internal fun PracticeQuizActiveContent(
                             val isUrgent = state.remainingExamSeconds <= 60
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
-                                color = if (isUrgent) StatusUnavailableCrimson.copy(alpha = 0.16f) else accentColor.copy(alpha = 0.14f)
+                                color = if (isUrgent) MaterialTheme.cognivaColors.unavailable.copy(alpha = 0.16f) else accentColor.copy(alpha = 0.14f)
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -171,13 +166,13 @@ internal fun PracticeQuizActiveContent(
                                     Icon(
                                         Icons.Outlined.Timer,
                                         contentDescription = "Remaining Time",
-                                        tint = if (isUrgent) StatusUnavailableCrimson else accentColor,
+                                        tint = if (isUrgent) MaterialTheme.cognivaColors.unavailable else accentColor,
                                         modifier = Modifier.size(14.dp)
                                     )
                                     Text(
                                         text = AdaptiveQuizEngine.formatDurationMmSs(state.remainingExamSeconds),
                                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                        color = if (isUrgent) StatusUnavailableCrimson else accentColor
+                                        color = if (isUrgent) MaterialTheme.cognivaColors.unavailable else accentColor
                                     )
                                 }
                             }
@@ -357,9 +352,9 @@ private fun QuizQuestionScrollBody(
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             if (state.lastDifficultyDelta > 0) {
-                                Icon(Icons.Rounded.TrendingUp, contentDescription = null, modifier = Modifier.size(13.dp), tint = StatusVerifiedGreen)
+                                Icon(Icons.Rounded.TrendingUp, contentDescription = null, modifier = Modifier.size(13.dp), tint = MaterialTheme.cognivaColors.verified)
                             } else if (state.lastDifficultyDelta < 0) {
-                                Icon(Icons.Rounded.TrendingDown, contentDescription = null, modifier = Modifier.size(13.dp), tint = StatusPartialAmber)
+                                Icon(Icons.Rounded.TrendingDown, contentDescription = null, modifier = Modifier.size(13.dp), tint = MaterialTheme.cognivaColors.partial)
                             }
                             Text(
                                 text = "${question.difficulty.label} · L${question.difficulty.level}",
@@ -434,14 +429,14 @@ private fun QuizQuestionScrollBody(
                         val letter = ('A' + idx).toString()
                         val isSelected = answer?.selectedOptionId == opt.id
                         val borderCol = when {
-                            isSubmitted && opt.isCorrect -> StatusVerifiedGreen
-                            isSubmitted && isSelected && !opt.isCorrect -> StatusUnavailableCrimson
+                            isSubmitted && opt.isCorrect -> MaterialTheme.cognivaColors.verified
+                            isSubmitted && isSelected && !opt.isCorrect -> MaterialTheme.cognivaColors.unavailable
                             isSelected -> accentColor
                             else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
                         }
                         val bgCol = when {
-                            isSubmitted && opt.isCorrect -> if (isDark) StatusVerifiedGreen.copy(alpha = 0.16f) else StatusVerifiedContainer.copy(alpha = 0.55f)
-                            isSubmitted && isSelected && !opt.isCorrect -> if (isDark) StatusUnavailableCrimson.copy(alpha = 0.16f) else StatusUnavailableContainer.copy(alpha = 0.55f)
+                            isSubmitted && opt.isCorrect -> if (isDark) MaterialTheme.cognivaColors.verified.copy(alpha = 0.16f) else MaterialTheme.cognivaColors.verifiedContainer.copy(alpha = 0.55f)
+                            isSubmitted && isSelected && !opt.isCorrect -> if (isDark) MaterialTheme.cognivaColors.unavailable.copy(alpha = 0.16f) else MaterialTheme.cognivaColors.unavailableContainer.copy(alpha = 0.55f)
                             isSelected -> accentColor.copy(alpha = if (isDark) 0.18f else 0.09f)
                             else -> MaterialTheme.colorScheme.surface
                         }
@@ -559,8 +554,8 @@ private fun QuizQuestionScrollBody(
                     EditorialAccentCallout(
                         label = "HINT · ASSISTED",
                         icon = Icons.Outlined.Lightbulb,
-                        accentColor = StatusPartialAmber,
-                        containerColor = if (isDark) StatusPartialAmber.copy(alpha = 0.14f) else StatusPartialContainer.copy(alpha = 0.55f)
+                        accentColor = MaterialTheme.cognivaColors.partial,
+                        containerColor = if (isDark) MaterialTheme.cognivaColors.partial.copy(alpha = 0.14f) else MaterialTheme.cognivaColors.partialContainer.copy(alpha = 0.55f)
                     ) {
                         AcademicMarkdownMathText(
                             text = question.hint,
@@ -573,9 +568,9 @@ private fun QuizQuestionScrollBody(
                         onClick = onRevealHint,
                         modifier = Modifier.testTag("quiz_reveal_hint_button")
                     ) {
-                        Icon(Icons.Outlined.Lightbulb, contentDescription = null, modifier = Modifier.size(16.dp), tint = StatusPartialAmber)
+                        Icon(Icons.Outlined.Lightbulb, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.cognivaColors.partial)
                         Spacer(Modifier.width(6.dp))
-                        Text("Need a hint? (marks attempt as assisted)", color = StatusPartialAmber)
+                        Text("Need a hint? (marks attempt as assisted)", color = MaterialTheme.cognivaColors.partial)
                     }
                 }
             }
@@ -586,14 +581,14 @@ private fun QuizQuestionScrollBody(
             item {
                 AnimatedVisibility(visible = true, enter = fadeIn() + expandVertically()) {
                     val accent = when {
-                        evaluation.isCorrect -> StatusVerifiedGreen
-                        evaluation.scoreFraction >= 0.4f -> StatusPartialAmber
-                        else -> StatusUnavailableCrimson
+                        evaluation.isCorrect -> MaterialTheme.cognivaColors.verified
+                        evaluation.scoreFraction >= 0.4f -> MaterialTheme.cognivaColors.partial
+                        else -> MaterialTheme.cognivaColors.unavailable
                     }
                     val container = when {
-                        evaluation.isCorrect -> if (isDark) StatusVerifiedGreen.copy(alpha = 0.15f) else StatusVerifiedContainer.copy(alpha = 0.55f)
-                        evaluation.scoreFraction >= 0.4f -> if (isDark) StatusPartialAmber.copy(alpha = 0.15f) else StatusPartialContainer.copy(alpha = 0.55f)
-                        else -> if (isDark) StatusUnavailableCrimson.copy(alpha = 0.15f) else StatusUnavailableContainer.copy(alpha = 0.55f)
+                        evaluation.isCorrect -> if (isDark) MaterialTheme.cognivaColors.verified.copy(alpha = 0.15f) else MaterialTheme.cognivaColors.verifiedContainer.copy(alpha = 0.55f)
+                        evaluation.scoreFraction >= 0.4f -> if (isDark) MaterialTheme.cognivaColors.partial.copy(alpha = 0.15f) else MaterialTheme.cognivaColors.partialContainer.copy(alpha = 0.55f)
+                        else -> if (isDark) MaterialTheme.cognivaColors.unavailable.copy(alpha = 0.15f) else MaterialTheme.cognivaColors.unavailableContainer.copy(alpha = 0.55f)
                     }
                     val label = when {
                         evaluation.isCorrect -> "CORRECT · ${(evaluation.scoreFraction * 100).toInt()}%"
@@ -631,9 +626,9 @@ private fun QuizQuestionScrollBody(
                 val errBg = if (isDark) {
                     MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.42f)
                 } else {
-                    StatusUnavailableContainer.copy(alpha = 0.75f)
+                    MaterialTheme.cognivaColors.unavailableContainer.copy(alpha = 0.75f)
                 }
-                val errFg = if (isDark) MaterialTheme.colorScheme.onErrorContainer else StatusUnavailableCrimson
+                val errFg = if (isDark) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.cognivaColors.unavailable
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = errBg,
@@ -759,9 +754,9 @@ internal fun PracticeQuizSummaryContent(
 ) {
     val summary = state.summary
     val scoreColor = when {
-        summary.scorePercent >= 80 -> StatusVerifiedGreen
-        summary.scorePercent >= 50 -> StatusPartialAmber
-        else -> StatusUnavailableCrimson
+        summary.scorePercent >= 80 -> MaterialTheme.cognivaColors.verified
+        summary.scorePercent >= 50 -> MaterialTheme.cognivaColors.partial
+        else -> MaterialTheme.cognivaColors.unavailable
     }
 
     Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
@@ -814,8 +809,8 @@ internal fun PracticeQuizSummaryContent(
 
                 item {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        SummaryStatTile("Correct", "${summary.correctCount}/${summary.totalQuestions}", StatusVerifiedGreen, Modifier.weight(1f))
-                        SummaryStatTile("Hints Used", "${summary.hintsUsedCount}", if (summary.hintsUsedCount == 0) accentColor else StatusPartialAmber, Modifier.weight(1f))
+                        SummaryStatTile("Correct", "${summary.correctCount}/${summary.totalQuestions}", MaterialTheme.cognivaColors.verified, Modifier.weight(1f))
+                        SummaryStatTile("Hints Used", "${summary.hintsUsedCount}", if (summary.hintsUsedCount == 0) accentColor else MaterialTheme.cognivaColors.partial, Modifier.weight(1f))
                         SummaryStatTile("Time", AdaptiveQuizEngine.formatDurationMmSs(summary.elapsedSeconds), MaterialTheme.colorScheme.onSurface, Modifier.weight(1f))
                     }
                 }
@@ -824,8 +819,8 @@ internal fun PracticeQuizSummaryContent(
                     item {
                         Card(
                             shape = RoundedCornerShape(14.dp),
-                            colors = CardDefaults.cardColors(containerColor = StatusVerifiedGreen.copy(alpha = if (isDark) 0.16f else 0.10f)),
-                            border = BorderStroke(1.dp, StatusVerifiedGreen.copy(alpha = 0.45f)),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.cognivaColors.verified.copy(alpha = if (isDark) 0.16f else 0.10f)),
+                            border = BorderStroke(1.dp, MaterialTheme.cognivaColors.verified.copy(alpha = 0.45f)),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -833,7 +828,7 @@ internal fun PracticeQuizSummaryContent(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = StatusVerifiedGreen)
+                                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = MaterialTheme.cognivaColors.verified)
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text("Ready to Mark Mastered", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
                                     Text("You scored ${summary.scorePercent}% independently with zero hints.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -851,8 +846,8 @@ internal fun PracticeQuizSummaryContent(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = StatusVerifiedGreen, modifier = Modifier.size(18.dp))
-                            Text("Lesson marked as mastered", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold), color = StatusVerifiedGreen)
+                            Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = MaterialTheme.cognivaColors.verified, modifier = Modifier.size(18.dp))
+                            Text("Lesson marked as mastered", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold), color = MaterialTheme.cognivaColors.verified)
                         }
                     }
                 }
@@ -870,7 +865,7 @@ internal fun PracticeQuizSummaryContent(
                                     LinearProgressIndicator(
                                         progress = { (b.accuracyPercent / 100f).coerceIn(0f, 1f) },
                                         modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp)),
-                                        color = if (b.accuracyPercent >= 80) StatusVerifiedGreen else if (b.accuracyPercent >= 50) StatusPartialAmber else StatusUnavailableCrimson,
+                                        color = if (b.accuracyPercent >= 80) MaterialTheme.cognivaColors.verified else if (b.accuracyPercent >= 50) MaterialTheme.cognivaColors.partial else MaterialTheme.cognivaColors.unavailable,
                                         trackColor = MaterialTheme.colorScheme.surfaceVariant,
                                         strokeCap = StrokeCap.Round
                                     )
@@ -887,7 +882,7 @@ internal fun PracticeQuizSummaryContent(
                             summary.missedMisconceptions.forEach { m ->
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
-                                    color = StatusUnavailableContainer.copy(alpha = if (isDark) 0.25f else 0.55f),
+                                    color = MaterialTheme.cognivaColors.unavailableContainer.copy(alpha = if (isDark) 0.25f else 0.55f),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Box(modifier = Modifier.padding(12.dp)) {
@@ -987,7 +982,7 @@ private fun QuizErrorCard(message: String, onRetry: () -> Unit) {
         Card(
             shape = RoundedCornerShape(18.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = BorderStroke(1.dp, StatusUnavailableCrimson.copy(alpha = 0.4f)),
+            border = BorderStroke(1.dp, MaterialTheme.cognivaColors.unavailable.copy(alpha = 0.4f)),
             modifier = Modifier.widthIn(max = 440.dp)
         ) {
             Column(
@@ -995,7 +990,7 @@ private fun QuizErrorCard(message: String, onRetry: () -> Unit) {
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = StatusUnavailableCrimson, modifier = Modifier.size(36.dp))
+                Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = MaterialTheme.cognivaColors.unavailable, modifier = Modifier.size(36.dp))
                 Text("Question Unavailable", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
                 Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Button(onClick = onRetry, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) {

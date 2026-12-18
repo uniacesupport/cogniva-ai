@@ -97,10 +97,7 @@ import com.example.ui.components.rememberInteractiveCardMotion
 import com.example.ui.components.subtlePressScale
 import com.example.ui.theme.OxfordNavy
 import com.example.ui.theme.ScholarCobalt
-import com.example.ui.theme.StatusPartialAmber
-import com.example.ui.theme.StatusPartialContainer
-import com.example.ui.theme.StatusVerifiedContainer
-import com.example.ui.theme.StatusVerifiedGreen
+import com.example.ui.theme.cognivaColors
 import com.example.ui.theme.StixTwoMathFontFamily
 
 @Composable
@@ -597,7 +594,7 @@ fun KnowledgeBaseScreen(
                                                     text = "$pct% Mastered",
                                                     style = MaterialTheme.typography.labelSmall,
                                                     fontWeight = FontWeight.Bold,
-                                                    color = if (pct == 100) StatusVerifiedGreen else MaterialTheme.colorScheme.primary
+                                                    color = if (pct == 100) MaterialTheme.cognivaColors.verified else MaterialTheme.colorScheme.primary
                                                 )
                                             }
                                             LinearProgressIndicator(
@@ -605,7 +602,7 @@ fun KnowledgeBaseScreen(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .height(4.dp),
-                                                color = if (pct == 100) StatusVerifiedGreen else MaterialTheme.colorScheme.primary,
+                                                color = if (pct == 100) MaterialTheme.cognivaColors.verified else MaterialTheme.colorScheme.primary,
                                                 trackColor = MaterialTheme.colorScheme.surfaceVariant
                                             )
                                         }
@@ -867,8 +864,8 @@ private fun KnowledgeSourceBadge(provenanceType: String) {
     val badge = when (provenanceType) {
         "LEARNED_IN_SESSION" -> SourceBadgeStyle(
             label = "Learned in Session",
-            containerColor = StatusVerifiedContainer,
-            contentColor = StatusVerifiedGreen,
+            containerColor = MaterialTheme.cognivaColors.verifiedContainer,
+            contentColor = MaterialTheme.cognivaColors.verified,
             icon = Icons.Outlined.Psychology
         )
         "EXTRACTED_FROM_NOTE" -> SourceBadgeStyle(
@@ -885,8 +882,8 @@ private fun KnowledgeSourceBadge(provenanceType: String) {
         )
         else -> SourceBadgeStyle(
             label = "Custom Entry",
-            containerColor = StatusPartialContainer,
-            contentColor = StatusPartialAmber,
+            containerColor = MaterialTheme.cognivaColors.partialContainer,
+            contentColor = MaterialTheme.cognivaColors.partial,
             icon = Icons.Outlined.EditNote
         )
     }

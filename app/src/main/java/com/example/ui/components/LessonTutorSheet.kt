@@ -75,7 +75,7 @@ import androidx.compose.ui.unit.sp
 import com.example.domain.ai.LessonChatMessage
 import com.example.ui.theme.ScholarCobalt
 import com.example.ui.theme.ScholarCobaltDark
-import com.example.ui.theme.StatusUnavailableCrimson
+import com.example.ui.theme.cognivaColors
 import kotlinx.coroutines.launch
 
 /**
@@ -392,14 +392,14 @@ fun LessonTutorSheet(
                                             Icon(
                                                 imageVector = Icons.Rounded.ErrorOutline,
                                                 contentDescription = null,
-                                                tint = StatusUnavailableCrimson,
+                                                tint = MaterialTheme.cognivaColors.unavailable,
                                                 modifier = Modifier.size(18.dp)
                                             )
                                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                                 Text(
                                                     text = msg.text,
                                                     style = MaterialTheme.typography.bodySmall,
-                                                    color = StatusUnavailableCrimson
+                                                    color = MaterialTheme.cognivaColors.unavailable
                                                 )
                                                 TextButton(
                                                     onClick = onRetryLast,
@@ -463,7 +463,7 @@ fun LessonTutorSheet(
                     Text(
                         text = errorMessage.orEmpty(),
                         style = MaterialTheme.typography.bodySmall,
-                        color = StatusUnavailableCrimson,
+                        color = MaterialTheme.cognivaColors.unavailable,
                         modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp)
                     )
                 }

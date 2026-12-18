@@ -107,6 +107,7 @@ import com.example.data.local.entity.TutoringSessionEntity
 import com.example.data.preferences.RevisionFrequency
 import com.example.domain.ai.CognivaCourse
 import com.example.domain.engine.DailyFocusSummary
+import com.example.domain.engine.DailyStudyGoalState
 import com.example.domain.engine.ReviewQuality
 import com.example.domain.engine.SpacedRepetitionItem
 import com.example.domain.model.AttachmentInfo
@@ -121,6 +122,7 @@ import com.example.ui.components.AcademicMotion
 import com.example.ui.components.AiCapabilityBanner
 import com.example.ui.components.ContextualStemMathToolbar
 import com.example.ui.components.DailySpacedReviewDialog
+import com.example.ui.components.DailyStudyGoalRingCard
 import com.example.ui.components.MathFormattedText
 import com.example.ui.components.ProfileAvatarButton
 import com.example.ui.components.StaggeredCardEntrance
@@ -129,10 +131,7 @@ import com.example.ui.components.insertSymbolIntoFieldValue
 import com.example.ui.components.rememberInteractiveCardMotion
 import com.example.ui.components.subtlePressScale
 import com.example.ui.theme.OxfordNavy
-import com.example.ui.theme.StatusPartialAmber
-import com.example.ui.theme.StatusPartialContainer
-import com.example.ui.theme.StatusVerifiedContainer
-import com.example.ui.theme.StatusVerifiedGreen
+import com.example.ui.theme.cognivaColors
 import java.io.File
 
 private data class SamplePromptOption(
@@ -214,6 +213,7 @@ fun StudyWorkspaceScreen(
         estimatedMinutes = 0,
         topWeakProfiles = emptyList()
     ),
+    dailyStudyGoalState: DailyStudyGoalState = DailyStudyGoalState(),
     dueReviewItems: List<SpacedRepetitionItem> = emptyList(),
     struggleProfiles: List<ConceptStruggleProfile> = emptyList(),
     revisionFrequency: RevisionFrequency = RevisionFrequency.DAILY,
@@ -442,6 +442,15 @@ fun StudyWorkspaceScreen(
                         }
                     }
                 }
+            }
+
+            // Lightweight Daily Study Goal & Streak Ring (real logged activity timestamps)
+            item {
+                DailyStudyGoalRingCard(
+                    goalState = dailyStudyGoalState,
+                    onSelectDailyGoal = onSetDailyReviewGoal,
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
             }
 
             // Daily Focus Command Center (Adaptive Review + Mistake Revision)
@@ -1317,9 +1326,10 @@ private fun DailyFocusCommandCenterCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    val semantic = MaterialTheme.cognivaColors
                     Surface(
                         shape = RoundedCornerShape(999.dp),
-                        color = if (hasDueCards) StatusPartialContainer else StatusVerifiedContainer
+                        color = if (hasDueCards) semantic.partialContainer else semantic.verifiedContainer
                     ) {
                         Text(
                             text = when {
@@ -1328,7 +1338,7 @@ private fun DailyFocusCommandCenterCard(
                                 else -> "Ready"
                             },
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = if (hasDueCards) StatusPartialAmber else StatusVerifiedGreen,
+                            color = if (hasDueCards) semantic.partial else semantic.verified,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                         )
                     }
@@ -1464,6 +1474,7 @@ private fun DailyFocusCommandCenterCard(
                     }
                 }
             } else if (summary.activeCardCount > 0) {
+                val semantic = MaterialTheme.cognivaColors
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1471,13 +1482,13 @@ private fun DailyFocusCommandCenterCard(
                     Icon(
                         imageVector = Icons.Outlined.CheckCircle,
                         contentDescription = null,
-                        tint = StatusVerifiedGreen,
+                        tint = semantic.verified,
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
                         text = "No cards due right now — great consistency.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = StatusVerifiedGreen
+                        color = semantic.verified
                     )
                 }
             }

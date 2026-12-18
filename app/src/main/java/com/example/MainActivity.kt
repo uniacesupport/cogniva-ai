@@ -304,12 +304,15 @@ fun CognivaAppRoot(
     val spacedRepetitionItems by viewModel.spacedRepetitionItems.collectAsStateWithLifecycle()
     val dueSpacedRepetitionItems by viewModel.dueSpacedRepetitionItems.collectAsStateWithLifecycle()
     val dailyFocusSummary by viewModel.dailyFocusSummary.collectAsStateWithLifecycle()
+    val dailyStudyGoalState by viewModel.dailyStudyGoalState.collectAsStateWithLifecycle()
     val revisionFrequency by viewModel.revisionFrequency.collectAsStateWithLifecycle()
     val providerScanStates by viewModel.providerScanStates.collectAsStateWithLifecycle()
     val connectionTestStates by viewModel.connectionTestStates.collectAsStateWithLifecycle()
     val isSavingAiEngineConfig by viewModel.isSavingAiEngineConfig.collectAsStateWithLifecycle()
     val aiEngineSaveStatus by viewModel.aiEngineSaveStatus.collectAsStateWithLifecycle()
     val aiEngineSaveIsError by viewModel.aiEngineSaveIsError.collectAsStateWithLifecycle()
+    val isCheckingScratchWork by viewModel.isCheckingScratchWork.collectAsStateWithLifecycle()
+    val scratchWorkResult by viewModel.scratchWorkResult.collectAsStateWithLifecycle()
 
     val liveAiAvailable = remember(aiEngineConfig, aiQuotaStatus) {
         viewModel.aiAvailable && aiQuotaStatus.allowed
@@ -569,6 +572,7 @@ fun CognivaAppRoot(
                                     viewModel.openOnboardingCustomizer()
                                 },
                                 dailyFocusSummary = dailyFocusSummary,
+                                dailyStudyGoalState = dailyStudyGoalState,
                                 dueReviewItems = dueSpacedRepetitionItems,
                                 struggleProfiles = struggleProfiles,
                                 revisionFrequency = revisionFrequency,
@@ -614,6 +618,14 @@ fun CognivaAppRoot(
                                 stepChoices = activeStepChoices,
                                 isGeneratingChoices = isGeneratingChoices,
                                 isGeneratingSimilar = isGeneratingSimilar,
+                                isCheckingScratchWork = isCheckingScratchWork,
+                                scratchWorkResult = scratchWorkResult,
+                                onCheckScratchWorkPhoto = { sid, uriString ->
+                                    viewModel.gradeTutoringScratchWork(context, sid, uriString)
+                                },
+                                onDismissScratchWorkResult = {
+                                    viewModel.clearScratchWorkResult()
+                                },
                                 pendingLaunch = pendingTutorSession,
                                 sourceBadgeLabel = activeSessionSourceLabel,
                                 onCancelPendingLaunch = {

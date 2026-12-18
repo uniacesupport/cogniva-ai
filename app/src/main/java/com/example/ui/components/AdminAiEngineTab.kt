@@ -78,10 +78,7 @@ import com.example.domain.ai.ProviderModelSelection
 import com.example.domain.ai.ProviderScanState
 import com.example.domain.ai.ScannedAiModel
 import com.example.domain.ai.TaskRoutingRule
-import com.example.ui.theme.StatusPartialAmber
-import com.example.ui.theme.StatusPartialContainer
-import com.example.ui.theme.StatusVerifiedContainer
-import com.example.ui.theme.StatusVerifiedGreen
+import com.example.ui.theme.cognivaColors
 import java.text.DateFormat
 import java.text.NumberFormat
 import java.util.Date
@@ -327,12 +324,12 @@ fun AdminAiEngineTab(
                         }
                         Surface(
                             shape = RoundedCornerShape(999.dp),
-                            color = StatusVerifiedContainer
+                            color = MaterialTheme.cognivaColors.verifiedContainer
                         ) {
                             Text(
                                 text = "Live: ${liveConfig.activeProvider.shortLabel}",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = StatusVerifiedGreen,
+                                color = MaterialTheme.cognivaColors.verified,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             )
                         }
@@ -444,7 +441,7 @@ fun AdminAiEngineTab(
                     // Credential readiness indicator
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = if (isCredentialReady) StatusVerifiedContainer else StatusPartialContainer,
+                        color = if (isCredentialReady) MaterialTheme.cognivaColors.verifiedContainer else MaterialTheme.cognivaColors.partialContainer,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -455,7 +452,7 @@ fun AdminAiEngineTab(
                             Icon(
                                 imageVector = if (isCredentialReady) Icons.Outlined.Key else Icons.Outlined.ErrorOutline,
                                 contentDescription = null,
-                                tint = if (isCredentialReady) StatusVerifiedGreen else StatusPartialAmber,
+                                tint = if (isCredentialReady) MaterialTheme.cognivaColors.verified else MaterialTheme.cognivaColors.partial,
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
@@ -467,7 +464,7 @@ fun AdminAiEngineTab(
                                     "${AiProviderCredentials.secretEnvName(inspectedProvider)} is missing. Add it to AI Studio Secrets before scanning or activating ${inspectedProvider.displayName}."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (isCredentialReady) StatusVerifiedGreen else StatusPartialAmber,
+                                color = if (isCredentialReady) MaterialTheme.cognivaColors.verified else MaterialTheme.cognivaColors.partial,
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -665,7 +662,7 @@ fun AdminAiEngineTab(
                                 else -> "No primary model saved for ${inspectedProvider.shortLabel} yet"
                             },
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (isInspectedDirty) StatusPartialAmber else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (isInspectedDirty) MaterialTheme.cognivaColors.partial else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f)
                         )
                         Spacer(Modifier.width(8.dp))
@@ -686,7 +683,7 @@ fun AdminAiEngineTab(
                     inspectedTestResult?.takeIf { it.provider == inspectedProvider }?.let { testRes ->
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = if (testRes.success) StatusVerifiedContainer else MaterialTheme.colorScheme.errorContainer,
+                            color = if (testRes.success) MaterialTheme.cognivaColors.verifiedContainer else MaterialTheme.colorScheme.errorContainer,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("admin_connection_test_result")
@@ -699,7 +696,7 @@ fun AdminAiEngineTab(
                                 Icon(
                                     imageVector = if (testRes.success) Icons.Outlined.CheckCircle else Icons.Outlined.ErrorOutline,
                                     contentDescription = null,
-                                    tint = if (testRes.success) StatusVerifiedGreen else MaterialTheme.colorScheme.onErrorContainer,
+                                    tint = if (testRes.success) MaterialTheme.cognivaColors.verified else MaterialTheme.colorScheme.onErrorContainer,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
@@ -710,12 +707,12 @@ fun AdminAiEngineTab(
                                             "Connection Failed"
                                         },
                                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                        color = if (testRes.success) StatusVerifiedGreen else MaterialTheme.colorScheme.onErrorContainer
+                                        color = if (testRes.success) MaterialTheme.cognivaColors.verified else MaterialTheme.colorScheme.onErrorContainer
                                     )
                                     Text(
                                         text = testRes.detail,
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = if (testRes.success) StatusVerifiedGreen else MaterialTheme.colorScheme.onErrorContainer
+                                        color = if (testRes.success) MaterialTheme.cognivaColors.verified else MaterialTheme.colorScheme.onErrorContainer
                                     )
                                 }
                             }
@@ -1240,7 +1237,7 @@ fun AdminAiEngineTab(
                 saveStatusMessage?.takeIf { it.isNotBlank() }?.let { msg ->
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = if (saveStatusIsError) MaterialTheme.colorScheme.errorContainer else StatusVerifiedContainer,
+                        color = if (saveStatusIsError) MaterialTheme.colorScheme.errorContainer else MaterialTheme.cognivaColors.verifiedContainer,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("admin_save_status_banner")
@@ -1253,13 +1250,13 @@ fun AdminAiEngineTab(
                             Icon(
                                 imageVector = if (saveStatusIsError) Icons.Outlined.ErrorOutline else Icons.Outlined.CheckCircle,
                                 contentDescription = null,
-                                tint = if (saveStatusIsError) MaterialTheme.colorScheme.onErrorContainer else StatusVerifiedGreen,
+                                tint = if (saveStatusIsError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.cognivaColors.verified,
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
                                 text = msg,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (saveStatusIsError) MaterialTheme.colorScheme.onErrorContainer else StatusVerifiedGreen,
+                                color = if (saveStatusIsError) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.cognivaColors.verified,
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -1269,7 +1266,7 @@ fun AdminAiEngineTab(
                 if (isDirty && validationError != null) {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = StatusPartialContainer,
+                        color = MaterialTheme.cognivaColors.partialContainer,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("admin_validation_warning_banner")
@@ -1282,13 +1279,13 @@ fun AdminAiEngineTab(
                             Icon(
                                 imageVector = Icons.Outlined.WarningAmber,
                                 contentDescription = null,
-                                tint = StatusPartialAmber,
+                                tint = MaterialTheme.cognivaColors.partial,
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
                                 text = validationError,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = StatusPartialAmber,
+                                color = MaterialTheme.cognivaColors.partial,
                                 modifier = Modifier.weight(1f)
                             )
                         }

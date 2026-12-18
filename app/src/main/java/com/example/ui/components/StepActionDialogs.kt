@@ -54,9 +54,7 @@ import com.example.data.local.entity.ProblemStepEntity
 import com.example.domain.ai.ClarificationResponse
 import com.example.domain.ai.StepDisputeResult
 import com.example.domain.model.VerificationStatus
-import com.example.ui.theme.StatusUnavailableContainer
-import com.example.ui.theme.StatusUnavailableCrimson
-import com.example.ui.theme.StatusVerifiedGreen
+import com.example.ui.theme.cognivaColors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -328,14 +326,14 @@ fun StepClarifyDialog(
                         color = if (isVerified) {
                             MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
                         } else {
-                            StatusUnavailableContainer.copy(alpha = 0.6f)
+                            MaterialTheme.cognivaColors.unavailableContainer.copy(alpha = 0.6f)
                         },
                         border = BorderStroke(
                             1.dp,
                             if (isVerified) {
                                 MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)
                             } else {
-                                StatusUnavailableCrimson.copy(alpha = 0.35f)
+                                MaterialTheme.cognivaColors.unavailable.copy(alpha = 0.35f)
                             }
                         ),
                         modifier = Modifier.fillMaxWidth()
@@ -353,7 +351,7 @@ fun StepClarifyDialog(
                                 color = if (isVerified) {
                                     MaterialTheme.colorScheme.onSurface
                                 } else {
-                                    StatusUnavailableCrimson
+                                    MaterialTheme.cognivaColors.unavailable
                                 }
                             )
                             if (isVerified && !result.sourceReference.isNullOrBlank()) {
@@ -536,14 +534,14 @@ fun StepDisputeDialog(
                 result?.let { verdict ->
                     val isVerified = verdict.verificationStatus == VerificationStatus.VERIFIED
                     val accentColor = when {
-                        isVerified && verdict.errorFound -> StatusVerifiedGreen
+                        isVerified && verdict.errorFound -> MaterialTheme.cognivaColors.verified
                         isVerified -> MaterialTheme.colorScheme.primary
-                        else -> StatusUnavailableCrimson
+                        else -> MaterialTheme.cognivaColors.unavailable
                     }
                     val containerColor = when {
-                        isVerified && verdict.errorFound -> StatusVerifiedGreen.copy(alpha = 0.09f)
+                        isVerified && verdict.errorFound -> MaterialTheme.cognivaColors.verified.copy(alpha = 0.09f)
                         isVerified -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
-                        else -> StatusUnavailableContainer.copy(alpha = 0.6f)
+                        else -> MaterialTheme.cognivaColors.unavailableContainer.copy(alpha = 0.6f)
                     }
 
                     Surface(
@@ -605,7 +603,7 @@ fun StepDisputeDialog(
                                 color = if (isVerified) {
                                     MaterialTheme.colorScheme.onSurface
                                 } else {
-                                    StatusUnavailableCrimson
+                                    MaterialTheme.cognivaColors.unavailable
                                 }
                             )
 
@@ -614,7 +612,7 @@ fun StepDisputeDialog(
                                 Text(
                                     text = "This step card has been refreshed with the corrected work.",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = StatusVerifiedGreen,
+                                    color = MaterialTheme.cognivaColors.verified,
                                     fontWeight = FontWeight.Medium
                                 )
                             }

@@ -52,8 +52,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.EditorialSpacing
 import com.example.ui.theme.ScholarCobalt
-import com.example.ui.theme.StatusVerifiedContainer
-import com.example.ui.theme.StatusVerifiedGreen
+import com.example.ui.theme.cognivaColors
 import com.example.ui.theme.StixTwoMathFontFamily
 import com.example.ui.theme.withEditorialLineHeight
 
@@ -321,11 +320,11 @@ fun StructuredSolutionView(
                 slideInVertically(tween(240, easing = FastOutSlowInEasing)) { it / 6 }
         ) {
             val resultBg = if (isDark) {
-                StatusVerifiedGreen.copy(alpha = 0.14f)
+                MaterialTheme.cognivaColors.verified.copy(alpha = 0.14f)
             } else {
-                StatusVerifiedContainer.copy(alpha = 0.45f)
+                MaterialTheme.cognivaColors.verifiedContainer.copy(alpha = 0.45f)
             }
-            val resultAccent = if (isDark) Color(0xFF4ADE80) else StatusVerifiedGreen
+            val resultAccent = if (isDark) Color(0xFF4ADE80) else MaterialTheme.cognivaColors.verified
             Column(verticalArrangement = Arrangement.spacedBy(EditorialSpacing.ParagraphGap)) {
                 solution.finalAnswerLatex?.takeIf { it.isNotBlank() }?.let { finalLatex ->
                     Surface(
