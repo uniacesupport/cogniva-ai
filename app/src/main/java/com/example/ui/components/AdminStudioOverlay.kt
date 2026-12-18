@@ -68,6 +68,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRowDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -102,7 +103,6 @@ import com.example.domain.model.CatalogSearchEngine
 import com.example.domain.model.CourseAnalyticsOverview
 import com.example.domain.model.CurriculumVersion
 import com.example.domain.model.VerificationStatus
-import com.example.ui.theme.OxfordNavy
 import com.example.ui.theme.StatusPartialAmber
 import com.example.ui.theme.StatusPartialContainer
 import com.example.ui.theme.StatusVerifiedContainer
@@ -221,10 +221,11 @@ fun AdminStudioOverlay(
                 .navigationBarsPadding(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Admin Studio Header
+            // Admin Studio Header (dynamically themed via MaterialTheme.colorScheme for light/dark/dynamic palettes)
             Surface(
-                color = OxfordNavy,
-                contentColor = MaterialTheme.colorScheme.onPrimary,
+                color = MaterialTheme.colorScheme.surface,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                tonalElevation = 2.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
@@ -244,7 +245,7 @@ fun AdminStudioOverlay(
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                                 contentDescription = "Back from Admin Studio",
-                                tint = MaterialTheme.colorScheme.onPrimary
+                                tint = MaterialTheme.colorScheme.onSurface
                             )
                         }
                         Spacer(Modifier.width(4.dp))
@@ -256,19 +257,19 @@ fun AdminStudioOverlay(
                                 Icon(
                                     imageVector = Icons.Outlined.AdminPanelSettings,
                                     contentDescription = null,
-                                    tint = StatusPartialContainer,
+                                    tint = MaterialTheme.colorScheme.tertiary,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Text(
                                     text = "Admin Studio",
                                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.onPrimary
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
                             Text(
                                 text = "Server-verified admin claim · soft-delete catalog governance",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.8f),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -277,9 +278,18 @@ fun AdminStudioOverlay(
 
                     PrimaryScrollableTabRow(
                         selectedTabIndex = selectedTabIndex,
-                        containerColor = OxfordNavy,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                        edgePadding = 12.dp
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        contentColor = MaterialTheme.colorScheme.primary,
+                        edgePadding = 12.dp,
+                        indicator = {
+                            TabRowDefaults.PrimaryIndicator(
+                                modifier = Modifier.tabIndicatorOffset(selectedTabIndex, matchContentSize = true),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        },
+                        divider = {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        }
                     ) {
                         ADMIN_TABS.forEachIndexed { index, title ->
                             Tab(
@@ -289,6 +299,8 @@ fun AdminStudioOverlay(
                                         requestNavigation { selectedTabIndex = index }
                                     }
                                 },
+                                selectedContentColor = MaterialTheme.colorScheme.primary,
+                                unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                 text = {
                                     Text(
                                         text = title,
