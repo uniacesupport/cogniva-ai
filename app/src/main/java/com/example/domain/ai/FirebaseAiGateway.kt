@@ -24,50 +24,19 @@ import com.example.domain.model.QuizQuestionFormat
 import com.example.domain.model.QuizScopeContext
 import com.example.domain.model.ResponseClassification
 import com.example.domain.model.VerificationStatus
-import com.google.firebase.Firebase
-import com.google.firebase.ai.GenerativeModel
-import com.google.firebase.ai.ai
-import com.google.firebase.ai.type.QuotaExceededException
-import com.google.firebase.ai.type.RequestTimeoutException
-import com.google.firebase.ai.type.Schema
-import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ThinkingLevel
-import com.google.firebase.ai.type.content
-import com.google.firebase.ai.type.generationConfig
-import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 
 private const val TAG = "FirebaseAiGateway"
-private const val PRIMARY_MODEL = "gemini-4-hydrogen"
-private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
-private const val PRIMARY_TIMEOUT_MS = 25_000L
-private const val FALLBACK_TIMEOUT_MS = 35_000L
-
-private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
-private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
-private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
-    "unavailable",
-    "overloaded",
-    "high demand",
-    "resource exhausted",
-    "resource_exhausted",
-    "quota",
-    "rate limit",
-    "too many requests",
-    "deadline exceeded"
-)
 
 private val RAW_JSON_T_LATEX_TAIL = Regex(
     """^(?:heta|au|anh?|imes|ext(?:rm|bf|sf)?|frac|ilde|riangle|herefore|op|o)(?![a-zA-Z])"""
@@ -448,638 +417,73 @@ internal fun repairAiLatexJsonEscapes(rawJson: String): String {
 }
 
 private fun parseAiJsonObject(rawJson: String): JSONObject =
-    JSONObject(repairAiLatexJsonEscapes(rawJson))
+    JSONObject(repairAiLatexJsonEscapes(extractRawJsonObject(rawJson)))
 
 /**
- * Live Gemini gateway powered by Firebase AI Logic + App Check.
- * Never fabricates results on AI failures: surfaces errors transparently via
- * VerificationStatus.FAILED / UNAVAILABLE so ZeroMock integrity holds end-to-end.
+ * Multi-provider dynamic AI gateway supporting Firebase AI Logic (Gemini), Groq Cloud, and Mistral AI.
+ * Active provider and model slots are resolved at runtime from admin-configured [configFlow].
+ * Student-facing notices and errors are consistently branded as Cogniva AI, and ZeroMock integrity
+ * holds end-to-end (failures surface transparently without fabricating results).
  */
-class FirebaseAiGateway : CognivaAiGateway {
+class FirebaseAiGateway(
+    private val configFlow: StateFlow<AiEngineConfig> = MutableStateFlow(AiEngineConfig()),
+    usageChecker: (() -> AiQuotaCheckResult)? = null,
+    usageRecorder: (suspend (
+        provider: AiProviderType,
+        modelId: String,
+        taskType: AiTaskType,
+        usage: AiTokenUsage,
+        latencyMs: Long,
+        success: Boolean
+    ) -> Unit)? = null
+) : CognivaAiGateway {
 
-    override val liveAiAvailable: Boolean = true
-    override val capabilityStatus: VerificationStatus = VerificationStatus.VERIFIED
-    override val capabilityNotice: String =
-        "Live Gemini AI Logic & Vision OCR active (App Check protected). " +
-            "Explanations are grounded in verified Knowledge Base records alongside Socratic reasoning."
-
-    private val ocrSchema = Schema.obj(
-        properties = mapOf(
-            "isReadable" to Schema.boolean(description = "True if the academic text/equations are legible enough to read reliably"),
-            "extractedText" to Schema.string(description = "Exact transcribed academic question, equations, numbers, and units"),
-            "studentAttemptText" to Schema.string(
-                description = "If handwritten or typed student solution steps appear in the image alongside the problem, transcribe them faithfully; otherwise empty string",
-                nullable = true
-            ),
-            "confidence" to Schema.enumeration(listOf("HIGH", "MEDIUM", "LOW"), description = "Legibility confidence"),
-            "detectedSubject" to Schema.string(description = "Academic discipline name"),
-            "ambiguitiesOrMissing" to Schema.string(description = "Any illegible parts, cropped diagrams, or missing units/values")
-        ),
-        optionalProperties = listOf("studentAttemptText")
+    private val transport = AiBackendTransport(
+        configFlow = configFlow,
+        usageChecker = usageChecker,
+        usageRecorder = usageRecorder
     )
 
-    private val planSchema = Schema.obj(
-        properties = mapOf(
-            "title" to Schema.string(description = "Concise problem title"),
-            "discipline" to Schema.string(description = "Academic discipline"),
-            "topic" to Schema.string(description = "Topic name"),
-            "subtopic" to Schema.string(description = "Subtopic name"),
-            "givenSummary" to Schema.string(description = "Given quantities, constraints, and equations"),
-            "requiredSummary" to Schema.string(description = "Target unknown or proof objective"),
-            "missingInfoNotes" to Schema.string(description = "Missing information or assumptions to verify"),
-            "steps" to Schema.array(
-                items = Schema.obj(
-                    properties = mapOf(
-                        "title" to Schema.string(description = "Short Socratic stage title"),
-                        "stepRole" to Schema.enumeration(
-                            listOf("IDENTIFY", "CONVERT", "SETUP", "SUBSTITUTE", "CALCULATE", "DERIVE", "ANALYZE", "VERIFY"),
-                            description = "Dynamic instructional role of this step"
-                        ),
-                        "objective" to Schema.string(description = "1 concise sentence explaining what this step accomplishes without spoiling the answer"),
-                        "promptQuestion" to Schema.string(description = "Single Socratic question asking the student to think before revealing next step"),
-                        "expectedKeywords" to Schema.string(description = "Comma-separated key concepts or tokens expected in sound student reasoning"),
-                        "expectedPrinciple" to Schema.string(description = "Underlying theorem, law, or algebraic principle for this step"),
-                        "operationSummary" to Schema.string(description = "Short summary of the operation for Why-did-we-do-that context"),
-                        "validityRationale" to Schema.string(description = "How this step is performed and why it is mathematically/physically valid (hidden until hinted or revealed)"),
-                        "prerequisiteStepIndices" to Schema.array(
-                            items = Schema.integer(description = "0-based index of an earlier step strictly less than this step's index"),
-                            description = "Earlier step indices whose outputs feed directly into this step"
-                        ),
-                        "requiredOutputSummary" to Schema.string(description = "Exact output, quantity, unit, or equation produced by this step for downstream steps"),
-                        "keyFormulaLatex" to Schema.string(description = "Core pure LaTeX equation or result for this step without surrounding $ or $$ delimiters, or empty string if qualitative", nullable = true),
-                        "hintLevel1" to Schema.string(description = "Hint 1: Point toward the relevant concept"),
-                        "hintLevel2" to Schema.string(description = "Hint 2: Suggest appropriate principle or formula"),
-                        "hintLevel3" to Schema.string(description = "Hint 3: Explain how principle applies to current problem"),
-                        "hintLevel4" to Schema.string(description = "Hint 4: Demonstrate immediate next operation without finishing problem"),
-                        "fullExplanation" to Schema.string(description = "Accessible full step explanation if explicitly requested")
-                    ),
-                    optionalProperties = listOf("keyFormulaLatex", "prerequisiteStepIndices")
-                ),
-                description = "Sequential logically connected Socratic steps tailored dynamically to the problem's real complexity and sub-parts; never dump the complete solution upfront"
-            )
-        )
-    )
-
-    private val evaluationSchema = Schema.obj(
-        properties = mapOf(
-            "classification" to Schema.enumeration(
-                listOf("CORRECT", "PARTIALLY_CORRECT", "INCORRECT", "UNCLEAR", "NO_MEANINGFUL_ATTEMPT"),
-                description = "Classification of student reasoning"
-            ),
-            "feedbackText" to Schema.string(description = "Compassionate, rigorous Socratic response diagnosing any misconception without spoiling the full solution. When shouldAdvanceStep is true, write ONLY 1-2 affirming sentences with NO question and NO preview of the next step."),
-            "diagnosedMisconception" to Schema.string(description = "Specific misconception name if incorrect, or empty string if none", nullable = true),
-            "shouldAdvanceStep" to Schema.boolean(description = "True only when student genuinely engaged and demonstrated sound reasoning for the current step"),
-            "methodCorrect" to Schema.boolean(description = "True if the student's chosen method, principle, or mathematical shortcut is valid (even if different from the preferred worked method)", nullable = true),
-            "calculationCorrect" to Schema.boolean(description = "True if any numerical arithmetic shown is accurate; null if no calculation was requested or provided yet", nullable = true),
-            "unitCorrect" to Schema.boolean(description = "True if units are correct or not applicable; false if wrong or missing when explicitly required", nullable = true),
-            "missingInformation" to Schema.string(description = "Concise note of what is still missing if incomplete (e.g., final numerical result or unit), or empty string if complete", nullable = true)
-        ),
-        optionalProperties = listOf(
-            "diagnosedMisconception",
-            "methodCorrect",
-            "calculationCorrect",
-            "unitCorrect",
-            "missingInformation"
-        )
-    )
-
-    private val clarificationSchema = Schema.obj(
-        properties = mapOf(
-            "explanationText" to Schema.string(description = "Focused explanation of why the current operation is mathematically or scientifically valid, using a brief example if helpful"),
-            "comprehensionQuestion" to Schema.string(description = "One short comprehension check question before returning to the paused step")
-        )
-    )
-
-    private val stepDisputeSchema = Schema.obj(
-        properties = mapOf(
-            "errorFound" to Schema.boolean(description = "True ONLY if the original step actually contains a factual, algebraic, sign, unit, or conceptual error"),
-            "verdictTitle" to Schema.string(description = "Short honest headline, e.g. 'Error Found & Corrected' or 'Step Verified Correct'"),
-            "explanationText" to Schema.string(description = "Concise, rigorous line-by-line check directly addressing the student's concern"),
-            "correctedExplanation" to Schema.string(description = "Updated full explanation if errorFound is true; otherwise empty string", nullable = true),
-            "correctedFormulaLatex" to Schema.string(description = "Corrected pure LaTeX equation without $ delimiters if errorFound is true; otherwise empty string", nullable = true),
-            "correctedOutputSummary" to Schema.string(description = "Corrected result summary with units if errorFound is true; otherwise empty string", nullable = true)
-        )
-    )
-
-    private val regenerateStepSchema = Schema.obj(
-        properties = mapOf(
-            "fullExplanation" to Schema.string(description = "Fresh, clearer, concise 1-3 sentence explanation for this step"),
-            "validityRationale" to Schema.string(description = "Clear 1-sentence reason why this operation is valid"),
-            "keyFormulaLatex" to Schema.string(description = "Pure valid KaTeX equation without surrounding $ delimiters, or empty string if qualitative. Never put \\Omega, \\mu, or math commands inside \\text{}.", nullable = true),
-            "requiredOutputSummary" to Schema.string(description = "Clean final output summary with exact units for this step")
-        )
-    )
-
-    private val independentPromptSchema = Schema.obj(
-        properties = mapOf(
-            "verificationPrompt" to Schema.string(description = "One problem-specific reflection/verification question asking the student to justify why the method worked for their exact problem or test a variation")
-        )
-    )
-
-    private val checkEvaluationSchema = Schema.obj(
-        properties = mapOf(
-            "passed" to Schema.boolean(description = "True only if the student demonstrated genuine conceptual understanding in their own words"),
-            "feedbackText" to Schema.string(description = "Context-driven, encouraging response addressing the student's exact answer and asking a targeted follow-up if incomplete")
-        )
-    )
-
-    private val stepChoicesSchema = Schema.obj(
-        properties = mapOf(
-            "promptCaption" to Schema.string(description = "Short 1-line instruction introducing the choices for this step"),
-            "choices" to Schema.array(
-                items = Schema.obj(
-                    properties = mapOf(
-                        "label" to Schema.string(description = "Concise, self-contained student reasoning statement or algebraic expression")
-                    )
-                ),
-                description = "3 to 4 distinct reasoning choices: 1 conceptually sound choice and 2 to 3 plausible misconceptions for this exact step"
-            )
-        )
-    )
-
-    private val knowledgeSchema = Schema.obj(
-        properties = mapOf(
-            "discipline" to Schema.string(description = "Academic discipline (e.g., Mathematics, Physics, Chemistry, Biology, Computer Science, Engineering, Economics & Management)"),
-            "topic" to Schema.string(description = "Concise academic topic"),
-            "subtopic" to Schema.string(description = "Specific subtopic"),
-            "conceptName" to Schema.string(description = "Clear concept or theorem title"),
-            "definition" to Schema.string(description = "Rigorous 1-2 sentence definition"),
-            "conceptualExplanation" to Schema.string(description = "Intuitive explanation of why the concept holds"),
-            "prerequisites" to Schema.string(description = "Comma-separated prerequisite concepts"),
-            "formula" to Schema.string(description = "Key formula or governing principle, or N/A if purely conceptual"),
-            "symbolDefinitions" to Schema.string(description = "Brief symbol legend"),
-            "applicableConditions" to Schema.string(description = "Assumptions or domain restrictions required"),
-            "problemSolvingTechniques" to Schema.string(description = "Concise numbered method steps"),
-            "workedExample" to Schema.string(description = "Short concrete worked example based on the source material"),
-            "commonMisconceptions" to Schema.string(description = "Typical pitfalls students make on this concept"),
-            "keywords" to Schema.string(description = "Comma-separated lowercase keywords for concept matching"),
-            "socraticQuestion" to Schema.string(description = "One guiding Socratic question to open practice on this concept"),
-            "comprehensionQuestion" to Schema.string(description = "One short comprehension check question"),
-            "comprehensionKeyConcept" to Schema.string(description = "Space-separated key concepts expected in a good answer")
-        )
-    )
-
-    private val checkWorkPlanSchema = Schema.obj(
-        properties = mapOf(
-            "title" to Schema.string(description = "Concise problem title"),
-            "discipline" to Schema.string(description = "Academic discipline"),
-            "topic" to Schema.string(description = "Topic name"),
-            "subtopic" to Schema.string(description = "Subtopic name"),
-            "givenSummary" to Schema.string(description = "Given quantities, constraints, and equations"),
-            "requiredSummary" to Schema.string(description = "Target unknown or proof objective"),
-            "missingInfoNotes" to Schema.string(description = "Missing information or assumptions to verify"),
-            "preCompletedStepCount" to Schema.integer(description = "Exact number of consecutive initial steps (0 to steps.size) that the student already solved accurately without error"),
-            "workDiagnosticSummary" to Schema.string(description = "Warm, specific line-by-line review noting exactly which part of the student's work is valid, pinpointing the first mistake or missing step without spoiling the full solution, and ending with a clear coaching question for the next step"),
-            "diagnosedMisconception" to Schema.string(description = "Specific misconception identified in the student's work, or empty string if none", nullable = true),
-            "steps" to Schema.array(
-                items = Schema.obj(
-                    properties = mapOf(
-                        "title" to Schema.string(description = "Short Socratic stage title"),
-                        "stepRole" to Schema.enumeration(
-                            listOf("IDENTIFY", "CONVERT", "SETUP", "SUBSTITUTE", "CALCULATE", "DERIVE", "ANALYZE", "VERIFY"),
-                            description = "Dynamic instructional role of this step"
-                        ),
-                        "objective" to Schema.string(description = "1 concise sentence explaining what this step accomplishes without spoiling the answer"),
-                        "promptQuestion" to Schema.string(description = "Single Socratic question asking the student to think or fix this step"),
-                        "expectedKeywords" to Schema.string(description = "Comma-separated key concepts or tokens expected in sound student reasoning"),
-                        "expectedPrinciple" to Schema.string(description = "Underlying theorem, law, or algebraic principle for this step"),
-                        "operationSummary" to Schema.string(description = "Short summary of the operation for Why-did-we-do-that context"),
-                        "validityRationale" to Schema.string(description = "How this step is performed and why it is valid (hidden until hinted or revealed)"),
-                        "prerequisiteStepIndices" to Schema.array(
-                            items = Schema.integer(description = "0-based index of an earlier step strictly less than this step's index"),
-                            description = "Earlier step indices whose outputs feed directly into this step"
-                        ),
-                        "requiredOutputSummary" to Schema.string(description = "Exact output, quantity, unit, or equation produced by this step for downstream steps"),
-                        "keyFormulaLatex" to Schema.string(description = "Core pure LaTeX equation or result for this step without surrounding $ or $$ delimiters, or empty string if qualitative", nullable = true),
-                        "hintLevel1" to Schema.string(description = "Hint 1: Point toward the relevant concept"),
-                        "hintLevel2" to Schema.string(description = "Hint 2: Suggest appropriate principle or formula"),
-                        "hintLevel3" to Schema.string(description = "Hint 3: Explain how principle applies to current problem"),
-                        "hintLevel4" to Schema.string(description = "Hint 4: Demonstrate immediate next operation without finishing problem"),
-                        "fullExplanation" to Schema.string(description = "Accessible full step explanation if explicitly requested")
-                    ),
-                    optionalProperties = listOf("keyFormulaLatex", "prerequisiteStepIndices")
-                ),
-                description = "Sequential logically connected Socratic steps matching the problem's real stages; never dump the complete solution upfront"
-            )
-        ),
-        optionalProperties = listOf("diagnosedMisconception")
-    )
-
-    private val similarProblemSchema = Schema.obj(
-        properties = mapOf(
-            "problemText" to Schema.string(description = "Fresh, self-contained academic problem testing the same underlying concept/theorem with changed values or framing, without revealing hints or the answer"),
-            "discipline" to Schema.string(description = "Academic discipline name"),
-            "targetConceptName" to Schema.string(description = "Core concept/theorem being practiced"),
-            "focusNote" to Schema.string(description = "Short 1-sentence note describing what shifted in this practice problem")
-        )
-    )
-
-    private val drillQuestionSchema = Schema.obj(
-        properties = mapOf(
-            "title" to Schema.string(description = "Short, engaging drill challenge title"),
-            "scenarioSnippet" to Schema.string(description = "1 to 3 lines of student working or problem context. If SPOT_THE_ERROR, present an actual flawed solution attempt containing a subtle misconception. If ACTIVE_RECALL or CONDITIONS, state the theorem or context"),
-            "questionPrompt" to Schema.string(description = "Clear, focused drill question asking the student to spot the error, evaluate a condition, or recall the principle"),
-            "options" to Schema.array(
-                items = Schema.obj(
-                    properties = mapOf(
-                        "label" to Schema.string(description = "Choice label representing a diagnosis or answer"),
-                        "isCorrect" to Schema.boolean(description = "True if this choice represents sound conceptual understanding"),
-                        "explanation" to Schema.string(description = "1-sentence explanation of why this choice is correct or flawed")
-                    )
-                ),
-                description = "3 to 4 multiple-choice options with exactly 1 correct option"
-            ),
-            "expectedExplanationKeywords" to Schema.string(description = "Comma-separated key conceptual terms expected in a written answer"),
-            "underlyingPrinciple" to Schema.string(description = "The governing theorem, rule, or boundary condition"),
-            "fullExplanation" to Schema.string(description = "Complete explanation of the error or principle for post-drill review")
-        )
-    )
-
-    private val drillEvaluationSchema = Schema.obj(
-        properties = mapOf(
-            "isCorrect" to Schema.boolean(description = "True only if student correctly spotted the error / recalled the principle"),
-            "feedbackText" to Schema.string(description = "Encouraging, rigorous Socratic feedback explaining what was right or where the reasoning fell short, citing the governing principle"),
-            "diagnosedMisconception" to Schema.string(description = "Specific misconception name if incorrect, or empty string if none", nullable = true),
-            "underlyingPrinciple" to Schema.string(description = "The underlying rule or theorem tested")
-        ),
-        optionalProperties = listOf("diagnosedMisconception")
-    )
-
-    private val practiceQuizQuestionSchema = Schema.obj(
-        properties = mapOf(
-            "conceptName" to Schema.string(description = "Specific concept or subtopic tested by this question"),
-            "targetedMisconception" to Schema.string(description = "Misconception tested by distractors or prompt, empty string if general", nullable = true),
-            "scenarioSnippet" to Schema.string(description = "Brief context, table, or problem setup in Markdown/LaTeX if helpful; empty string if standalone question"),
-            "prompt" to Schema.string(description = "Clear university-level question prompt formatted with standard LaTeX ($...$ inline, $$...$$ display)"),
-            "options" to Schema.array(
-                items = Schema.obj(
-                    properties = mapOf(
-                        "label" to Schema.string(description = "Distinct option text with LaTeX formatting if mathematical"),
-                        "isCorrect" to Schema.boolean(description = "True for the single mathematically/conceptually valid option"),
-                        "explanation" to Schema.string(description = "Concise 1-sentence reason why this option is correct or reflects a specific misconception")
-                    )
-                ),
-                description = "Exactly 4 distinct options for MULTIPLE_CHOICE, or an empty array for WRITTEN"
-            ),
-            "hint" to Schema.string(description = "Non-spoiling conceptual pointer guiding the student toward the governing principle without giving away the answer"),
-            "rubricPrinciple" to Schema.string(description = "Core governing theorem, formula, condition, or principle required for full credit"),
-            "explanation" to Schema.string(description = "Complete academic explanation reviewing the correct reasoning")
-        ),
-        optionalProperties = listOf("targetedMisconception")
-    )
-
-    private val practiceQuizEvalSchema = Schema.obj(
-        properties = mapOf(
-            "isCorrect" to Schema.boolean(description = "True if the written response demonstrates accurate conceptual understanding and earns full credit"),
-            "scoreFraction" to Schema.double(description = "Credit earned from 0.0 (incorrect) to 1.0 (fully correct); e.g. 0.5 for partially correct reasoning"),
-            "feedbackText" to Schema.string(description = "Specific, constructive academic feedback explaining what was accurate, what was missing or flawed, and citing the governing principle"),
-            "diagnosedMisconception" to Schema.string(description = "Specific misconception name if flawed, or empty string if none", nullable = true),
-            "underlyingPrinciple" to Schema.string(description = "The core principle tested")
-        ),
-        optionalProperties = listOf("diagnosedMisconception")
-    )
-
-    private val courseOutlineSchema = Schema.obj(
-        properties = mapOf(
-            "courseTitle" to Schema.string(description = "Concise university course title or topic name, e.g. 'GET209: Engineering Mathematics'"),
-            "discipline" to Schema.string(description = "Academic discipline (MATHEMATICS, PHYSICS, CHEMISTRY, BIOLOGY, ENGINEERING, COMPUTER_SCIENCE, GENERAL_SCIENCE)"),
-            "coverageMode" to Schema.enumeration(
-                values = listOf("PRESERVED_OUTLINE", "AUTO_SCOPED"),
-                description = "PRESERVED_OUTLINE when the source contains an explicit syllabus, numbered/bulleted outline, or photo/document of topics; AUTO_SCOPED when only a course code or broad topic was supplied."
-            ),
-            "detectedTopicCount" to Schema.integer(
-                description = "Exact count of distinct topics found in the provided outline/syllabus/attachment, or the derived unit count if AUTO_SCOPED."
-            ),
-            "sourceNotes" to Schema.array(
-                items = Schema.string(description = "Brief factual note about OCR ambiguity, rotated/handwritten wording normalization, or unreadable items."),
-                description = "Honest notes about unclear handwriting, corrected typos from the source (e.g. 'Read \"Matrices & determination\" as \"Matrices & determinants\"'), or illegible lines. Empty if fully clear."
-            ),
-            "units" to Schema.array(
-                items = Schema.obj(
-                    properties = mapOf(
-                        "unitTitle" to Schema.string(description = "Academic unit or module title matching the source topic order"),
-                        "skills" to Schema.array(
-                            items = Schema.obj(
-                                properties = mapOf(
-                                    "skillName" to Schema.string(description = "Action-oriented micro-skill competency statement starting with a Bloom's verb"),
-                                    "description" to Schema.string(description = "Crisp 1-sentence description (12-20 words max) of the concept or skill"),
-                                    "formulaSnippet" to Schema.string(description = "Key formula in standard LaTeX if applicable ($...$), otherwise empty string", nullable = true)
-                                ),
-                                optionalProperties = listOf("formulaSnippet")
-                            ),
-                            description = "Bite-sized skills under this unit"
-                        )
-                    )
-                ),
-                description = "Sequential modules/units preserving every topic from any uploaded or pasted outline"
-            )
-        ),
-        optionalProperties = listOf("sourceNotes")
-    )
-
-    private val lessonExampleObjectSchema = Schema.obj(
-        properties = mapOf(
-            "exampleType" to Schema.enumeration(
-                values = listOf(
-                    "QUANTITATIVE_WALKTHROUGH",
-                    "PROOF_DERIVATION",
-                    "CODE_TRACE",
-                    "MECHANISM_TRACE",
-                    "CASE_ANALYSIS",
-                    "EXPERIMENTAL_DESIGN",
-                    "CLINICAL_CASE"
-                ),
-                description = "Discipline-appropriate format chosen dynamically for this topic."
-            ),
-            "typeLabel" to Schema.string(description = "Human-readable badge matching this discipline (e.g. 'Circuit Analysis', 'Proof & Derivation', 'Algorithm Trace', 'Genetic Cross', 'Clinical Case', 'Legal Reasoning')."),
-            "title" to Schema.string(description = "Concise, descriptive title for this specific example."),
-            "contextOrPrompt" to Schema.string(description = "Realistic problem statement, scenario, patient context, lab setup, code snippet, reaction prompt, or case brief."),
-            "observations" to Schema.array(
-                items = Schema.string(description = "Relevant observation, experimental reading, clinical finding, genetic cross datum, or constraint."),
-                description = "0 to 5 key observations, givens, or findings (empty when already embedded in contextOrPrompt)."
-            ),
-            "steps" to Schema.array(
-                items = Schema.obj(
-                    properties = mapOf(
-                        "title" to Schema.string(description = "Short action or reasoning heading for this step."),
-                        "explanation" to Schema.string(description = "Concise 1-2 sentence reasoning, mechanism, trace, or derivation explanation."),
-                        "equationsLatex" to Schema.array(
-                            items = Schema.string(description = "Pure LaTeX equation or expression without surrounding $$ delimiters. Leave EMPTY for qualitative/non-mathematical steps."),
-                            description = "0 to 3 centered display equations (empty list for qualitative steps)."
-                        )
-                    )
-                ),
-                description = "2 to 5 crisp progressive reasoning, calculation, trace, or diagnostic steps."
-            ),
-            "finalAnswer" to Schema.string(description = "Crisp final quantitative expression/value in LaTeX without $$ delimiters ONLY when quantitative; empty string for qualitative/case examples.", nullable = true),
-            "takeaway" to Schema.string(description = "Crisp 1-2 sentence conceptual, diagnostic, experimental, or clinical takeaway.", nullable = true),
-            "solutionSummary" to Schema.string(description = "Optional brief Markdown summary if steps list is empty.", nullable = true)
-        ),
-        optionalProperties = listOf("observations", "steps", "finalAnswer", "takeaway", "solutionSummary")
-    )
-
-    private val lessonPracticeQuestionObjectSchema = Schema.obj(
-        properties = mapOf(
-            "format" to Schema.enumeration(
-                values = listOf(
-                    "MULTIPLE_CHOICE",
-                    "NUMERIC_INPUT",
-                    "SHORT_ANSWER",
-                    "PREDICT_OUTCOME",
-                    "SCENARIO_REASONING"
-                ),
-                description = "Checkpoint format fitting this progression stage and discipline."
-            ),
-            "difficultyLabel" to Schema.string(description = "Progression stage label (e.g. 'Identify Principle', 'Interpret Setup', 'Calculate Value', 'Predict Outcome', 'Mechanism Reasoning')."),
-            "prompt" to Schema.string(description = "Clear, self-contained checkpoint question. Put standalone formulas/limits/piecewise expressions on $$...$$ blocks."),
-            "choices" to Schema.array(
-                items = Schema.string(description = "Plausible answer option"),
-                description = "4 distinct options when MULTIPLE_CHOICE (or option-based PREDICT_OUTCOME); empty array [] for open-ended NUMERIC_INPUT / SHORT_ANSWER / SCENARIO_REASONING."
-            ),
-            "correctChoiceIndex" to Schema.integer(description = "0-based index (0..3) of the single correct option when choices is non-empty; 0 otherwise."),
-            "acceptedNumericValue" to Schema.double(description = "Exact numeric target for NUMERIC_INPUT questions; null for other formats.", nullable = true),
-            "numericToleranceFraction" to Schema.double(description = "Allowed relative tolerance fraction (e.g. 0.03) for NUMERIC_INPUT.", nullable = true),
-            "expectedUnit" to Schema.string(description = "Expected unit symbol (e.g. 'A', 'V', 'm/s', 'mol/L') for NUMERIC_INPUT, or empty if dimensionless.", nullable = true),
-            "rubricAnswer" to Schema.string(description = "Concise authoritative answer / grading rubric principle for SHORT_ANSWER, PREDICT_OUTCOME, or SCENARIO_REASONING."),
-            "hint" to Schema.string(description = "One Socratic retrieval cue that guides student thinking WITHOUT giving away the answer."),
-            "explanation" to Schema.string(description = "1-2 sentence explanation of why the correct answer holds and why distractors/flaws fail."),
-            "targetedMisconception" to Schema.string(description = "Specific misconception probed by this checkpoint, or empty.", nullable = true)
-        ),
-        optionalProperties = listOf(
-            "choices",
-            "correctChoiceIndex",
-            "acceptedNumericValue",
-            "numericToleranceFraction",
-            "expectedUnit",
-            "rubricAnswer",
-            "targetedMisconception"
-        )
-    )
-
-    private val lessonPracticeEvalSchema = Schema.obj(
-        properties = mapOf(
-            "isCorrect" to Schema.boolean(description = "True if the student response demonstrates sound understanding and meets the rubric principle."),
-            "scoreFraction" to Schema.double(description = "Credit earned from 0.0 to 1.0."),
-            "feedbackText" to Schema.string(description = "Encouraging, specific Socratic feedback noting what was accurate, what missed the mark, and why."),
-            "diagnosedMisconception" to Schema.string(description = "Concise misconception tag if inaccurate, or empty string if correct.", nullable = true)
-        ),
-        optionalProperties = listOf("diagnosedMisconception")
-    )
-
-    private val skillLessonSchema = Schema.obj(
-        properties = mapOf(
-            "whyItMatters" to Schema.string(description = "One sharp, engaging sentence connecting this skill to real systems, ideas, decisions, or later topics. NEVER start with 'In this lesson, you will learn'."),
-            "prerequisites" to Schema.array(
-                items = Schema.string(description = "Short prerequisite concept name (2-5 words)"),
-                description = "0 to 3 prerequisite concepts the learner genuinely needs first. Omit or leave empty if self-contained."
-            ),
-            "sections" to Schema.array(
-                items = Schema.obj(
-                    properties = mapOf(
-                        "title" to Schema.string(description = "Natural, discipline- and topic-specific section title chosen for this exact skill (never generic boilerplate)."),
-                        "role" to Schema.enumeration(
-                            listOf("CONCEPT", "REFERENCE", "CONDITIONS", "COMPARISON", "PROCESS", "TRAPS", "TAKEAWAYS"),
-                            description = "Visual layout role matching this section's purpose: CONCEPT (core intuition/explanation), REFERENCE (key equations/symbols/definitions/terms/dates), CONDITIONS (assumptions/scope/constraints/when it applies vs breaks), COMPARISON (contrasting types/models/theories/schools), PROCESS (mechanisms/steps/derivations/workflows), TRAPS (common mistakes/misconceptions/exam traps), TAKEAWAYS (concise wrap-up bullets)."
-                        ),
-                        "body" to Schema.string(description = "Crisp Markdown + optional LaTeX body with short 1-3 sentence paragraphs, bullet lists, or ### subheadings. Zero duplication with other sections.")
-                    )
-                ),
-                description = "3 to 6 dynamically ordered sections chosen specifically to teach THIS topic in THIS discipline. Omit any role that does not genuinely serve this skill."
-            ),
-            "examples" to Schema.array(
-                items = lessonExampleObjectSchema,
-                description = "0 to 3 dynamic, typed learning examples tailored to THIS discipline and skill (leave empty [] if purely introductory/conceptual and an example adds no value)."
-            ),
-            "practiceQuestions" to Schema.array(
-                items = lessonPracticeQuestionObjectSchema,
-                description = "2 to 3 progressively challenging in-lesson checkpoints spanning formats appropriate to this discipline (MCQ, NUMERIC_INPUT, SHORT_ANSWER, PREDICT_OUTCOME, or SCENARIO_REASONING)."
-            ),
-            "exampleLabel" to Schema.string(description = "Discipline-authentic label for the primary applied example if any.", nullable = true),
-            "workedExampleProblem" to Schema.string(description = "Optional mirror of primary example prompt for compatibility.", nullable = true),
-            "workedExampleSteps" to Schema.array(
-                items = Schema.obj(
-                    properties = mapOf(
-                        "title" to Schema.string(description = "Short action heading for this step"),
-                        "explanation" to Schema.string(description = "Concise 1-2 sentence explanation of this reasoning step."),
-                        "equationsLatex" to Schema.array(
-                            items = Schema.string(description = "Pure LaTeX equation or expression without surrounding $$ delimiters."),
-                            description = "0 to 3 centered display equations"
-                        )
-                    )
-                ),
-                description = "Optional mirror of primary example steps"
-            ),
-            "workedExampleFinalAnswer" to Schema.string(description = "Optional mirror of primary example final answer", nullable = true),
-            "workedExampleConclusion" to Schema.string(description = "Optional mirror of primary example takeaway", nullable = true),
-            "workedExampleSolution" to Schema.string(description = "Optional markdown summary", nullable = true),
-            "quickTakeaways" to Schema.array(
-                items = Schema.string(description = "High-yield memory bullet (1 short sentence)"),
-                description = "2 to 3 crisp exam-ready takeaways (do not duplicate a TAKEAWAYS section if already included in sections)."
-            ),
-            "quickCheckQuestion" to Schema.string(description = "Optional single-question mirror of the first checkpoint.", nullable = true),
-            "quickCheckChoices" to Schema.array(
-                items = Schema.string(description = "Concise answer option"),
-                description = "Optional mirror choices"
-            ),
-            "correctChoiceIndex" to Schema.integer(description = "Optional mirror index", nullable = true),
-            "quickCheckExplanation" to Schema.string(description = "Optional mirror explanation", nullable = true)
-        ),
-        optionalProperties = listOf(
-            "prerequisites",
-            "examples",
-            "practiceQuestions",
-            "exampleLabel",
-            "workedExampleProblem",
-            "workedExampleSteps",
-            "workedExampleFinalAnswer",
-            "workedExampleConclusion",
-            "workedExampleSolution",
-            "quickTakeaways",
-            "quickCheckQuestion",
-            "quickCheckChoices",
-            "correctChoiceIndex",
-            "quickCheckExplanation"
-        )
-    )
-
-    private val unitFlashcardsSchema = Schema.obj(
-        properties = mapOf(
-            "flashcards" to Schema.array(
-                items = Schema.obj(
-                    properties = mapOf(
-                        "skillName" to Schema.string(description = "Exact skill name from this module that the card tests"),
-                        "cardType" to Schema.string(description = "Discipline-appropriate recall category chosen dynamically for this card (e.g., 'Core Concept', 'Equation Recall', 'Mechanism', 'Case Application', 'Assumption & Edge Case', 'Term & Distinction', 'Argument Analysis')"),
-                        "frontPrompt" to Schema.string(description = "Sharp active-recall prompt or question for the front of the card (1-3 sentences max, no answer spoilers). Use standard LaTeX ($...$ inline) only when relevant."),
-                        "hint" to Schema.string(description = "Brief 1-sentence retrieval cue that nudges memory without giving away the answer."),
-                        "backAnswer" to Schema.string(description = "Clear, concise, authoritative answer for the back of the card (1-4 sentences). Use standard LaTeX where helpful."),
-                        "formulaNote" to Schema.string(description = "Optional supporting equation, key distinction, or constraint note, or empty string if not applicable.", nullable = true)
-                    ),
-                    optionalProperties = listOf("formulaNote")
-                ),
-                description = "Focused active-recall flashcards covering all skills in the unit"
-            )
-        )
-    )
-
-    private fun createStructuredModel(
-        modelName: String,
-        level: ThinkingLevel,
-        schema: Schema,
-        maxTokens: Int = 4096
-    ): GenerativeModel = Firebase.ai.generativeModel(
-        modelName = modelName,
-        generationConfig = generationConfig {
-            responseMimeType = "application/json"
-            responseSchema = schema
-            maxOutputTokens = maxTokens
-            thinkingConfig = thinkingConfig {
-                thinkingLevel = level
+    override val liveAiAvailable: Boolean
+        get() {
+            val cfg = configFlow.value
+            val primaryReady = AiProviderCredentials.isConfigured(cfg.activeProvider) &&
+                cfg.selectionFor(cfg.activeProvider).primaryModel.isNotBlank()
+            if (primaryReady) return true
+            if (cfg.taskRoutingEnabled || cfg.allowCrossProviderFallback) {
+                return AiProviderType.entries.any { provider ->
+                    AiProviderCredentials.isConfigured(provider) &&
+                        cfg.selectionFor(provider).primaryModel.isNotBlank()
+                }
             }
+            return false
         }
+
+    override val capabilityStatus: VerificationStatus
+        get() = if (liveAiAvailable) VerificationStatus.VERIFIED else VerificationStatus.UNAVAILABLE
+
+    override val capabilityNotice: String
+        get() = if (liveAiAvailable) {
+            "Live Cogniva AI & Vision OCR active. Explanations are grounded in verified Knowledge Base records alongside Socratic reasoning."
+        } else {
+            "Cogniva AI engine is currently awaiting configuration by an administrator. Verified Knowledge Base records remain available."
+        }
+
+    private suspend fun generateJson(
+        schema: AiSchemaField.ObjectField,
+        promptText: String,
+        bitmaps: List<Bitmap> = emptyList(),
+        maxTokens: Int = 4096,
+        thinkingLevel: ThinkingLevel = ThinkingLevel.LOW,
+        taskType: AiTaskType = AiTaskType.SOCRATIC_TUTORING
+    ): String = transport.generateStructuredJson(
+        schema = schema,
+        promptText = promptText,
+        bitmaps = bitmaps,
+        maxOutputTokens = maxTokens,
+        thinkingLevel = thinkingLevel,
+        taskType = taskType
     )
-
-    private val primaryOcrModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, ocrSchema) }
-    private val fallbackOcrModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, ocrSchema) }
-
-    private val primaryPlanModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, planSchema, maxTokens = 8192) }
-    private val fallbackPlanModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, planSchema, maxTokens = 8192) }
-
-    private val primaryEvalModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, evaluationSchema) }
-    private val fallbackEvalModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, evaluationSchema) }
-
-    private val primaryClarifyModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, clarificationSchema) }
-    private val fallbackClarifyModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, clarificationSchema) }
-
-    private val primaryDisputeModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, stepDisputeSchema) }
-    private val fallbackDisputeModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, stepDisputeSchema) }
-
-    private val primaryRegenStepModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, regenerateStepSchema) }
-    private val fallbackRegenStepModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, regenerateStepSchema) }
-
-    private val primaryIndepPromptModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, independentPromptSchema) }
-    private val fallbackIndepPromptModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, independentPromptSchema) }
-
-    private val primaryCheckEvalModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, checkEvaluationSchema) }
-    private val fallbackCheckEvalModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, checkEvaluationSchema) }
-
-    private val primaryChoicesModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, stepChoicesSchema) }
-    private val fallbackChoicesModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, stepChoicesSchema) }
-
-    private val primaryKnowledgeModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, knowledgeSchema, maxTokens = 8192) }
-    private val fallbackKnowledgeModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, knowledgeSchema, maxTokens = 8192) }
-
-    private val primaryCheckWorkModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, checkWorkPlanSchema, maxTokens = 8192) }
-    private val fallbackCheckWorkModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, checkWorkPlanSchema, maxTokens = 8192) }
-
-    private val primarySimilarModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, similarProblemSchema) }
-    private val fallbackSimilarModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, similarProblemSchema) }
-
-    private val primaryDrillModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, drillQuestionSchema, maxTokens = 4096) }
-    private val fallbackDrillModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, drillQuestionSchema, maxTokens = 4096) }
-
-    private val primaryDrillEvalModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, drillEvaluationSchema) }
-    private val fallbackDrillEvalModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, drillEvaluationSchema) }
-
-    private val primaryQuizQuestionModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, practiceQuizQuestionSchema, maxTokens = 4096) }
-    private val fallbackQuizQuestionModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, practiceQuizQuestionSchema, maxTokens = 4096) }
-
-    private val primaryQuizEvalModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, practiceQuizEvalSchema, maxTokens = 2048) }
-    private val fallbackQuizEvalModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, practiceQuizEvalSchema, maxTokens = 2048) }
-
-    private val primaryCourseOutlineModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, courseOutlineSchema, maxTokens = 8192) }
-    private val fallbackCourseOutlineModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, courseOutlineSchema, maxTokens = 8192) }
-
-    private val primarySkillLessonModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, skillLessonSchema, maxTokens = 8192) }
-    private val fallbackSkillLessonModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, skillLessonSchema, maxTokens = 8192) }
-
-    private val primaryLessonExampleModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, lessonExampleObjectSchema, maxTokens = 4096) }
-    private val fallbackLessonExampleModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, lessonExampleObjectSchema, maxTokens = 4096) }
-
-    private val primaryLessonPracticeEvalModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, lessonPracticeEvalSchema, maxTokens = 2048) }
-    private val fallbackLessonPracticeEvalModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, lessonPracticeEvalSchema, maxTokens = 2048) }
-
-    private val primaryUnitFlashcardsModel by lazy { createStructuredModel(PRIMARY_MODEL, ThinkingLevel.LOW, unitFlashcardsSchema, maxTokens = 8192) }
-    private val fallbackUnitFlashcardsModel by lazy { createStructuredModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, unitFlashcardsSchema, maxTokens = 8192) }
-
-    private fun isTransientAiFailure(e: Exception): Boolean {
-        if (e is RequestTimeoutException || e is QuotaExceededException) return true
-        if (e is ServerException) {
-            val msg = e.message.orEmpty().lowercase(Locale.ROOT)
-            if ("app check" in msg || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(msg)) {
-                return false
-            }
-            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(msg) ||
-                TRANSIENT_SERVER_ERROR_PHRASES.any { it in msg }
-        }
-        return false
-    }
-
-    private suspend fun <T> runWithFallback(
-        primary: GenerativeModel,
-        fallback: GenerativeModel,
-        block: suspend (GenerativeModel) -> T
-    ): T {
-        try {
-            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
-        } catch (e: TimeoutCancellationException) {
-            currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary model timed out; falling back to $FALLBACK_MODEL", e)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (!isTransientAiFailure(e)) throw e
-            Log.w(TAG, "Primary model hit transient error; falling back to $FALLBACK_MODEL", e)
-        }
-        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
-    }
-
-    private suspend fun streamJson(model: GenerativeModel, promptContent: com.google.firebase.ai.type.Content): String {
-        val buffer = StringBuilder()
-        model.generateContentStream(promptContent).collect { chunk ->
-            buffer.append(chunk.text.orEmpty())
-        }
-        return buffer.toString()
-    }
 
     override suspend fun extractAttachment(
         context: Context?,
@@ -1110,18 +514,17 @@ class FirebaseAiGateway : CognivaAiGateway {
         }
 
         return try {
-            val prompt = content {
-                image(bitmap)
-                text(
-                    "Perform strict academic OCR on this student problem image/page. " +
-                        "Transcribe the problem statement (questions, equations, numbers, units) faithfully in extractedText, using standard LaTeX ($...$ / $$...$$) for fractions, roots, vectors, integrals, or matrices. " +
-                        "If handwritten or typed student working/calculations/attempt appear alongside or below the problem, transcribe them separately in studentAttemptText WITHOUT fixing any student errors. " +
-                        "NEVER invent missing values or silently guess illegible text. If any portion is blurry or cropped, mark confidence LOW or MEDIUM and list ambiguities."
-                )
-            }
-            val rawJson = runWithFallback(primaryOcrModel, fallbackOcrModel) { model ->
-                streamJson(model, prompt)
-            }
+            val promptText =
+                "Perform strict academic OCR on this student problem image/page. " +
+                    "Transcribe the problem statement (questions, equations, numbers, units) faithfully in extractedText, using standard LaTeX ($...$ / $$...$$) for fractions, roots, vectors, integrals, or matrices. " +
+                    "If handwritten or typed student working/calculations/attempt appear alongside or below the problem, transcribe them separately in studentAttemptText WITHOUT fixing any student errors. " +
+                    "NEVER invent missing values or silently guess illegible text. If any portion is blurry or cropped, mark confidence LOW or MEDIUM and list ambiguities."
+            val rawJson = generateJson(
+                schema = AiGatewaySchemas.ocrSchema,
+                promptText = promptText,
+                bitmaps = listOf(bitmap),
+                taskType = AiTaskType.VISION_OCR
+            )
             val json = parseAiJsonObject(rawJson)
             val isReadable = json.optBoolean("isReadable", false)
             val extracted = json.optString("extractedText", "").trim()
@@ -1149,7 +552,7 @@ class FirebaseAiGateway : CognivaAiGateway {
                 AttachmentExtractionResult(
                     extractedText = extracted,
                     status = status,
-                    message = "Vision OCR extracted problem ($confidence confidence). Please confirm or edit any mathematical notation below before starting.",
+                    message = "Cogniva AI Vision OCR extracted problem ($confidence confidence). Please confirm or edit any mathematical notation below before starting.",
                     detectedMissingOrAmbiguous = ambiguities,
                     detectedDiscipline = detectedDiscipline,
                     detectedStudentAttempt = detectedAttempt
@@ -1159,11 +562,12 @@ class FirebaseAiGateway : CognivaAiGateway {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Vision OCR failed", e)
+            val cleanErr = CognivaBrandSanitizer.sanitizeErrorOrStatus(e.localizedMessage, "OCR request failed")
             AttachmentExtractionResult(
                 extractedText = null,
                 status = VerificationStatus.FAILED,
-                message = "Vision OCR failed: ${e.localizedMessage ?: "Unknown AI error"}. Please type the problem statement below rather than guessing.",
-                detectedMissingOrAmbiguous = e.localizedMessage ?: "OCR request failed"
+                message = "Cogniva AI Vision OCR failed: $cleanErr. Please type the problem statement below rather than guessing.",
+                detectedMissingOrAmbiguous = cleanErr
             )
         }
     }
@@ -1173,20 +577,18 @@ class FirebaseAiGateway : CognivaAiGateway {
         selectedDiscipline: Discipline?,
         matchedKnowledge: KnowledgeComponentEntity?
     ): GuidedProblemPlan {
-        val prompt = content {
-            text(
-                buildGuidedPlanPrompt(
-                    problemText = problemText,
-                    selectedDiscipline = selectedDiscipline,
-                    matchedKnowledge = matchedKnowledge
-                )
-            )
-        }
+        val promptText = buildGuidedPlanPrompt(
+            problemText = problemText,
+            selectedDiscipline = selectedDiscipline,
+            matchedKnowledge = matchedKnowledge
+        )
 
         return try {
-            val rawJson = runWithFallback(primaryPlanModel, fallbackPlanModel) { model ->
-                streamJson(model, prompt)
-            }
+            val rawJson = generateJson(
+                schema = AiGatewaySchemas.planSchema,
+                promptText = promptText,
+                taskType = AiTaskType.MATH_REASONING
+            )
             val json = parseAiJsonObject(rawJson)
             val steps = parsePlannedStepBlueprints(json, matchedKnowledge?.id)
             val discLabel = json.optString("discipline", selectedDiscipline?.label ?: "Mathematics")
@@ -1211,8 +613,8 @@ class FirebaseAiGateway : CognivaAiGateway {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to generate Socratic plan via Gemini", e)
-            val errMsg = e.localizedMessage ?: "Live Gemini AI call failed"
+            Log.e(TAG, "Failed to generate Socratic plan", e)
+            val cleanErr = CognivaBrandSanitizer.sanitizeErrorOrStatus(e.localizedMessage, "Cogniva AI plan generation failed")
             GuidedProblemPlan(
                 title = "Session Setup Error",
                 detectedDiscipline = selectedDiscipline ?: Discipline.MATHEMATICS,
@@ -1220,28 +622,28 @@ class FirebaseAiGateway : CognivaAiGateway {
                 detectedSubtopic = "AI Error",
                 givenSummary = problemText.take(200),
                 requiredSummary = "Unavailable due to AI failure",
-                missingInfoNotes = "Error: $errMsg",
+                missingInfoNotes = "Error: $cleanErr",
                 primaryKnowledgeComponentId = matchedKnowledge?.id,
                 steps = listOf(
                     PlannedStepBlueprint(
                         stepIndex = 0,
                         title = "AI Request Failed",
-                        promptQuestion = "Live Gemini planning failed ($errMsg). Please check network/App Check status or re-submit your reasoning.",
+                        promptQuestion = "Cogniva AI planning failed ($cleanErr). Please check connection or retry.",
                         expectedKeywords = "",
                         expectedPrinciple = "Error recovery",
                         operationSummary = "AI error surfaced transparently",
                         hintLevel1 = "Retry submitting or check connectivity.",
-                        hintLevel2 = "Live Gemini planning returned an error: $errMsg",
+                        hintLevel2 = "Cogniva AI returned an error: $cleanErr",
                         hintLevel3 = "No step plan was fabricated.",
                         hintLevel4 = "Please try creating the session again.",
-                        fullExplanation = errMsg,
+                        fullExplanation = cleanErr,
                         knowledgeComponentId = matchedKnowledge?.id,
                         verificationStatus = VerificationStatus.FAILED
                     )
                 ),
                 aiStatus = VerificationStatus.FAILED,
                 isIllustrativeGuidance = false,
-                capabilityNotice = "Gemini AI request failed: $errMsg"
+                capabilityNotice = "Cogniva AI request failed: $cleanErr"
             )
         }
     }
@@ -1261,38 +663,36 @@ class FirebaseAiGateway : CognivaAiGateway {
             "(Student indicated their working is included inside the problem text above — examine that attempt carefully.)"
         }
 
-        val prompt = content {
-            text(
-                """
-                You are Cogniva AI in "Check My Work" Socratic mode for university students.
-                1. Decompose the problem dynamically into a LOGICALLY CONNECTED sequence of instructional steps matching its genuine mathematical stages (no artificial step cap). For each step, populate stepRole (IDENTIFY, CONVERT, SETUP, SUBSTITUTE, CALCULATE, DERIVE, ANALYZE, VERIFY), objective, validityRationale, prerequisiteStepIndices (0-based indices strictly less than the current step index), requiredOutputSummary, and keyFormulaLatex (pure LaTeX without $$/$ delimiters, empty if qualitative).
-                2. Carefully inspect the student's submitted working line by line against those connected steps.
-                3. Set preCompletedStepCount to the exact count of consecutive initial steps (starting from Step 1, value from 0 up to steps.size) that the student ALREADY completed accurately without error.
-                   - If Step 1 has an error, preCompletedStepCount = 0.
-                   - If Step 1 is valid and Step 2 contains an error or is incomplete, preCompletedStepCount = 1.
-                   - Only set preCompletedStepCount = steps.size if every single step is completely solved and mathematically sound.
-                4. Write workDiagnosticSummary:
-                   - Specifically credit what the student did right in their attempt (mentioning their actual terms/values).
-                   - If a mistake or gap exists, pinpoint the EXACT step/line where reasoning drifted and ask ONE focused Socratic question to guide them past it WITHOUT giving away the final numerical answer.
-                   - If everything is already sound, congratulate them concisely on completing the reasoning cleanly and invite them to finalize verification.
-                5. Set diagnosedMisconception if a conceptual or sign/algebraic slip occurred, or empty string if none.
-                6. Format math cleanly using standard LaTeX: wrap ONLY pure math expressions inside $...$ (or $$...$$ for display blocks); never put English clauses inside $...$.
-                Selected discipline hint: ${selectedDiscipline?.label ?: "Auto-detect"}.
-                $kcContext
+        val promptText = """
+            You are Cogniva AI in "Check My Work" Socratic mode for university students.
+            1. Decompose the problem dynamically into a LOGICALLY CONNECTED sequence of instructional steps matching its genuine mathematical stages (no artificial step cap). For each step, populate stepRole (IDENTIFY, CONVERT, SETUP, SUBSTITUTE, CALCULATE, DERIVE, ANALYZE, VERIFY), objective, validityRationale, prerequisiteStepIndices (0-based indices strictly less than the current step index), requiredOutputSummary, and keyFormulaLatex (pure LaTeX without $$/$ delimiters, empty if qualitative).
+            2. Carefully inspect the student's submitted working line by line against those connected steps.
+            3. Set preCompletedStepCount to the exact count of consecutive initial steps (starting from Step 1, value from 0 up to steps.size) that the student ALREADY completed accurately without error.
+               - If Step 1 has an error, preCompletedStepCount = 0.
+               - If Step 1 is valid and Step 2 contains an error or is incomplete, preCompletedStepCount = 1.
+               - Only set preCompletedStepCount = steps.size if every single step is completely solved and mathematically sound.
+            4. Write workDiagnosticSummary:
+               - Specifically credit what the student did right in their attempt (mentioning their actual terms/values).
+               - If a mistake or gap exists, pinpoint the EXACT step/line where reasoning drifted and ask ONE focused Socratic question to guide them past it WITHOUT giving away the final numerical answer.
+               - If everything is already sound, congratulate them concisely on completing the reasoning cleanly and invite them to finalize verification.
+            5. Set diagnosedMisconception if a conceptual or sign/algebraic slip occurred, or empty string if none.
+            6. Format math cleanly using standard LaTeX: wrap ONLY pure math expressions inside $...$ (or $$...$$ for display blocks); never put English clauses inside $...$.
+            Selected discipline hint: ${selectedDiscipline?.label ?: "Auto-detect"}.
+            $kcContext
 
-                Problem:
-                $problemText
+            Problem:
+            $problemText
 
-                Student's Attempt / Working:
-                $attemptSection
-                """.trimIndent()
-            )
-        }
+            Student's Attempt / Working:
+            $attemptSection
+        """.trimIndent()
 
         return try {
-            val rawJson = runWithFallback(primaryCheckWorkModel, fallbackCheckWorkModel) { model ->
-                streamJson(model, prompt)
-            }
+            val rawJson = generateJson(
+                schema = AiGatewaySchemas.checkWorkPlanSchema,
+                promptText = promptText,
+                taskType = AiTaskType.MATH_REASONING
+            )
             val json = parseAiJsonObject(rawJson)
             val steps = parsePlannedStepBlueprints(json, matchedKnowledge?.id)
                 .ifEmpty { throw IllegalStateException("Empty steps returned") }
@@ -1329,8 +729,8 @@ class FirebaseAiGateway : CognivaAiGateway {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to run Check My Work analysis via Gemini", e)
-            val errMsg = e.localizedMessage ?: "Live Gemini work check failed"
+            Log.e(TAG, "Failed to run Check My Work analysis", e)
+            val cleanErr = CognivaBrandSanitizer.sanitizeErrorOrStatus(e.localizedMessage, "Cogniva AI work check failed")
             GuidedProblemPlan(
                 title = "Work Check Error",
                 detectedDiscipline = selectedDiscipline ?: Discipline.MATHEMATICS,
@@ -1338,28 +738,28 @@ class FirebaseAiGateway : CognivaAiGateway {
                 detectedSubtopic = "AI Error",
                 givenSummary = problemText.take(200),
                 requiredSummary = "Unavailable due to AI failure",
-                missingInfoNotes = "Error: $errMsg",
+                missingInfoNotes = "Error: $cleanErr",
                 primaryKnowledgeComponentId = matchedKnowledge?.id,
                 steps = listOf(
                     PlannedStepBlueprint(
                         stepIndex = 0,
                         title = "AI Request Failed",
-                        promptQuestion = "Live Gemini work check failed ($errMsg). Please check network/App Check status or retry.",
+                        promptQuestion = "Cogniva AI work check failed ($cleanErr). Please check connection or retry.",
                         expectedKeywords = "",
                         expectedPrinciple = "Error recovery",
                         operationSummary = "AI error surfaced transparently",
                         hintLevel1 = "Retry submitting or check connectivity.",
-                        hintLevel2 = "Live Gemini work check returned an error: $errMsg",
+                        hintLevel2 = "Cogniva AI work check returned an error: $cleanErr",
                         hintLevel3 = "No diagnostic was fabricated.",
                         hintLevel4 = "Please try submitting again.",
-                        fullExplanation = errMsg,
+                        fullExplanation = cleanErr,
                         knowledgeComponentId = matchedKnowledge?.id,
                         verificationStatus = VerificationStatus.FAILED
                     )
                 ),
                 aiStatus = VerificationStatus.FAILED,
                 isIllustrativeGuidance = false,
-                capabilityNotice = "Gemini AI request failed: $errMsg",
+                capabilityNotice = "Cogniva AI request failed: $cleanErr",
                 isCheckWorkMode = true,
                 preCompletedStepCount = 0,
                 workDiagnosticSummary = null
@@ -1385,40 +785,38 @@ class FirebaseAiGateway : CognivaAiGateway {
             "Create a SAME-LEVEL TRANSFER problem: preserve the exact same governing concept/theorem and comparable complexity, but change all numerical values, functions, or physical framing so the student must genuinely apply the method anew."
         }
 
-        val prompt = content {
-            text(
-                """
-                Generate ONE fresh university practice problem for a student who just studied:
-                Discipline: ${discipline.label}
-                Target Concept: $conceptName
-                Previous Problem:
-                $previousProblemText
+        val promptText = """
+            Generate ONE fresh university practice problem for a student who just studied:
+            Discipline: ${discipline.label}
+            Target Concept: $conceptName
+            Previous Problem:
+            $previousProblemText
 
-                Reasoning Structure Covered:
-                $stepSummary
+            Reasoning Structure Covered:
+            $stepSummary
 
-                TASK:
-                $variationInstruction
+            TASK:
+            $variationInstruction
 
-                RULES:
-                - Write a crisp, self-contained academic question in problemText with all numerical constants, units, and boundary conditions clearly stated so it is unambiguously solvable.
-                - NEVER include hints, step spoilers, or the solution inside problemText.
-                - Format math cleanly with standard LaTeX ($...$ for inline expressions, $$...$$ on its own line for structural equations like \frac, \sqrt, \int, or matrices).
-                """.trimIndent()
-            )
-        }
+            RULES:
+            - Write a crisp, self-contained academic question in problemText with all numerical constants, units, and boundary conditions clearly stated so it is unambiguously solvable.
+            - NEVER include hints, step spoilers, or the solution inside problemText.
+            - Format math cleanly with standard LaTeX ($...$ for inline expressions, $$...$$ on its own line for structural equations like \frac, \sqrt, \int, or matrices).
+        """.trimIndent()
 
         return try {
-            val rawJson = runWithFallback(primarySimilarModel, fallbackSimilarModel) { model ->
-                streamJson(model, prompt)
-            }
+            val rawJson = generateJson(
+                schema = AiGatewaySchemas.similarProblemSchema,
+                promptText = promptText,
+                taskType = AiTaskType.MATH_REASONING
+            )
             val json = parseAiJsonObject(rawJson)
             val generatedText = json.optString("problemText", "").trim()
             if (generatedText.isBlank()) {
                 return SimilarProblemResult(
                     success = false,
                     status = VerificationStatus.FAILED,
-                    errorMessage = "Gemini returned an empty practice problem."
+                    errorMessage = "Cogniva AI returned an empty practice problem."
                 )
             }
             val discStr = json.optString("discipline", discipline.label)
@@ -1439,10 +837,11 @@ class FirebaseAiGateway : CognivaAiGateway {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Similar practice problem generation failed", e)
+            val cleanErr = CognivaBrandSanitizer.sanitizeErrorOrStatus(e.localizedMessage, "Failed to generate transfer practice problem.")
             SimilarProblemResult(
                 success = false,
                 status = VerificationStatus.FAILED,
-                errorMessage = e.localizedMessage ?: "Failed to generate transfer practice problem."
+                errorMessage = cleanErr
             )
         }
     }
@@ -1462,45 +861,42 @@ class FirebaseAiGateway : CognivaAiGateway {
             .distinct()
             .joinToString("; ")
 
-        val prompt = content {
-            text(
-                """
-                You are Cogniva AI, an expert Socratic university tutor in ${discipline.label}.
-                Generate a rapid 2-minute diagnostic academic drill for the student.
+        val promptText = """
+            You are Cogniva AI, an expert Socratic university tutor in ${discipline.label}.
+            Generate a rapid 2-minute diagnostic academic drill for the student.
 
-                DRILL SPECIFICATION:
-                - Drill Type: ${drillType.name} (${drillType.label})
-                - Discipline: ${discipline.label}
-                - Concept: $concept
-                ${if (formula.isNotBlank()) "- Governing Formula/Principle: $formula" else ""}
-                ${if (misconceptions.isNotBlank()) "- Target Known Misconceptions / Pitfalls: $misconceptions" else ""}
+            DRILL SPECIFICATION:
+            - Drill Type: ${drillType.name} (${drillType.label})
+            - Discipline: ${discipline.label}
+            - Concept: $concept
+            ${if (formula.isNotBlank()) "- Governing Formula/Principle: $formula" else ""}
+            ${if (misconceptions.isNotBlank()) "- Target Known Misconceptions / Pitfalls: $misconceptions" else ""}
 
-                OBJECTIVE BY DRILL TYPE:
-                1. If SPOT_THE_ERROR:
-                   - In 'scenarioSnippet', write a 2 to 4 line student working snippet solving an academic problem, where exactly ONE line contains a realistic, subtle error reflecting the target misconception (e.g. treated resultant as hypotenuse, missed inner derivative du/dx in chain rule, negative sign error, Celsius vs Kelvin, canceled non-factors).
-                   - In 'questionPrompt', ask the student to diagnose what went wrong and which step is flawed.
-                   - Provide 3-4 options: exactly 1 must correctly spot the flawed step and explain the error; the others should be plausible distractors.
-                2. If ACTIVE_RECALL:
-                   - In 'scenarioSnippet', provide a brief real-world or theoretical scenario requiring this concept.
-                   - In 'questionPrompt', ask a sharp conceptual question testing why the principle applies or predicting an outcome.
-                   - Provide 3-4 options with exactly 1 correct option.
-                3. If CONCEPT_CONDITION:
-                   - In 'scenarioSnippet', state an application of the theorem/formula.
-                   - In 'questionPrompt', test the exact validity conditions, domain boundaries, or assumptions (e.g., constant acceleration, non-zero denominator, isolated system, continuity).
-                   - Provide 3-4 options with exactly 1 correct option.
+            OBJECTIVE BY DRILL TYPE:
+            1. If SPOT_THE_ERROR:
+               - In 'scenarioSnippet', write a 2 to 4 line student working snippet solving an academic problem, where exactly ONE line contains a realistic, subtle error reflecting the target misconception (e.g. treated resultant as hypotenuse, missed inner derivative du/dx in chain rule, negative sign error, Celsius vs Kelvin, canceled non-factors).
+               - In 'questionPrompt', ask the student to diagnose what went wrong and which step is flawed.
+               - Provide 3-4 options: exactly 1 must correctly spot the flawed step and explain the error; the others should be plausible distractors.
+            2. If ACTIVE_RECALL:
+               - In 'scenarioSnippet', provide a brief real-world or theoretical scenario requiring this concept.
+               - In 'questionPrompt', ask a sharp conceptual question testing why the principle applies or predicting an outcome.
+               - Provide 3-4 options with exactly 1 correct option.
+            3. If CONCEPT_CONDITION:
+               - In 'scenarioSnippet', state an application of the theorem/formula.
+               - In 'questionPrompt', test the exact validity conditions, domain boundaries, or assumptions (e.g., constant acceleration, non-zero denominator, isolated system, continuity).
+               - Provide 3-4 options with exactly 1 correct option.
 
-                RULES:
-                - Use clear, professional academic language appropriate for university STEM.
-                - Format equations using standard LaTeX ($...$ inline and $$...$$ for multi-line or structural equations like \frac, \sqrt, \int, or matrices).
-                - Ensure exactly ONE option has isCorrect = true.
-                """.trimIndent()
-            )
-        }
+            RULES:
+            - Use clear, professional academic language appropriate for university STEM.
+            - Format equations using standard LaTeX ($...$ inline and $$...$$ for multi-line or structural equations like \frac, \sqrt, \int, or matrices).
+            - Ensure exactly ONE option has isCorrect = true.
+        """.trimIndent()
 
         return try {
-            val rawJson = runWithFallback(primaryDrillModel, fallbackDrillModel) { model ->
-                streamJson(model, prompt)
-            }
+            val rawJson = generateJson(
+                schema = AiGatewaySchemas.drillQuestionSchema,
+                promptText = promptText
+            )
             val json = parseAiJsonObject(rawJson)
             val title = json.optString("title", "${drillType.label} · $concept")
             val scenario = json.optString("scenarioSnippet", "")
@@ -1554,7 +950,8 @@ class FirebaseAiGateway : CognivaAiGateway {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to generate drill question via Gemini", e)
+            Log.e(TAG, "Failed to generate drill question", e)
+            val cleanErr = CognivaBrandSanitizer.sanitizeErrorOrStatus(e.localizedMessage, "Drill generation failed")
             DrillQuestion(
                 id = "drill_err_${System.currentTimeMillis()}",
                 success = false,
@@ -1565,14 +962,14 @@ class FirebaseAiGateway : CognivaAiGateway {
                 targetedMisconception = targetMisconception,
                 title = "Drill Unavailable",
                 scenarioSnippet = "",
-                questionPrompt = "Gemini AI Logic was temporarily unable to generate this drill: ${e.localizedMessage ?: "Network or quota limit"}. Please retry or select another topic.",
+                questionPrompt = "Cogniva AI was temporarily unable to generate this drill: $cleanErr. Please retry or select another topic.",
                 options = emptyList(),
                 correctOptionId = null,
                 expectedExplanationKeywords = "",
                 underlyingPrinciple = "",
                 fullExplanation = "",
                 verificationStatus = VerificationStatus.FAILED,
-                errorMessage = e.localizedMessage ?: "Drill generation failed."
+                errorMessage = cleanErr
             )
         }
     }
@@ -1601,35 +998,32 @@ class FirebaseAiGateway : CognivaAiGateway {
             )
         }
 
-        val prompt = content {
-            text(
-                """
-                You are Cogniva AI evaluating a student's answer to a diagnostic university drill.
+        val promptText = """
+            You are Cogniva AI evaluating a student's answer to a diagnostic university drill.
 
-                DRILL CONTEXT:
-                - Concept: ${drill.conceptName} (${drill.discipline.label})
-                - Drill Type: ${drill.drillType.label}
-                - Scenario: ${drill.scenarioSnippet}
-                - Question: ${drill.questionPrompt}
-                - Underlying Principle: ${drill.underlyingPrinciple}
-                - Expected Keywords: ${drill.expectedExplanationKeywords}
-                ${selectedOpt?.let { "- Student Selected Option: '${it.label}' (Is Option Correct: ${it.isCorrect})" } ?: ""}
-                - Student Written Response: "$trimmedResp"
+            DRILL CONTEXT:
+            - Concept: ${drill.conceptName} (${drill.discipline.label})
+            - Drill Type: ${drill.drillType.label}
+            - Scenario: ${drill.scenarioSnippet}
+            - Question: ${drill.questionPrompt}
+            - Underlying Principle: ${drill.underlyingPrinciple}
+            - Expected Keywords: ${drill.expectedExplanationKeywords}
+            ${selectedOpt?.let { "- Student Selected Option: '${it.label}' (Is Option Correct: ${it.isCorrect})" } ?: ""}
+            - Student Written Response: "$trimmedResp"
 
-                EVALUATION CRITERIA:
-                - Check whether the student's reasoning correctly pinpoints the error / answers the question.
-                - If correct: validate their insight and reinforce the governing principle (${drill.underlyingPrinciple}).
-                - If incorrect: diagnose specifically what misconception was applied and explain the correction without shame.
-                - Set isCorrect = true only if the student demonstrated genuine understanding.
-                - Format mathematical expressions cleanly using standard LaTeX ($...$ inline and $$...$$ for complex fractions/equations).
-                """.trimIndent()
-            )
-        }
+            EVALUATION CRITERIA:
+            - Check whether the student's reasoning correctly pinpoints the error / answers the question.
+            - If correct: validate their insight and reinforce the governing principle (${drill.underlyingPrinciple}).
+            - If incorrect: diagnose specifically what misconception was applied and explain the correction without shame.
+            - Set isCorrect = true only if the student demonstrated genuine understanding.
+            - Format mathematical expressions cleanly using standard LaTeX ($...$ inline and $$...$$ for complex fractions/equations).
+        """.trimIndent()
 
         return try {
-            val rawJson = runWithFallback(primaryDrillEvalModel, fallbackDrillEvalModel) { model ->
-                streamJson(model, prompt)
-            }
+            val rawJson = generateJson(
+                schema = AiGatewaySchemas.drillEvaluationSchema,
+                promptText = promptText
+            )
             val json = parseAiJsonObject(rawJson)
             val isCorrect = json.optBoolean("isCorrect", selectedOpt?.isCorrect ?: false)
             val feedback = json.optString("feedbackText", "")
@@ -1648,14 +1042,15 @@ class FirebaseAiGateway : CognivaAiGateway {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to evaluate drill answer via Gemini", e)
+            Log.e(TAG, "Failed to evaluate drill answer", e)
+            val cleanErr = CognivaBrandSanitizer.sanitizeErrorOrStatus(e.localizedMessage, "Evaluation error")
             val fallbackCorrect = selectedOpt?.isCorrect ?: false
             DrillEvaluationResult(
                 isCorrect = fallbackCorrect,
                 feedbackText = if (fallbackCorrect) {
                     "Your choice was correct! (${drill.underlyingPrinciple})"
                 } else {
-                    "Evaluation notice: Gemini AI was temporarily unavailable. Check the underlying principle: ${drill.underlyingPrinciple}."
+                    "Evaluation notice: Cogniva AI was temporarily unavailable ($cleanErr). Check the underlying principle: ${drill.underlyingPrinciple}."
                 },
                 diagnosedMisconception = if (!fallbackCorrect) drill.targetedMisconception else null,
                 underlyingPrinciple = drill.underlyingPrinciple,
@@ -1681,20 +1076,22 @@ class FirebaseAiGateway : CognivaAiGateway {
             recentDialogue = recentDialogue,
             unsatisfiedPrerequisites = unsatisfiedPrerequisites
         )
-        val prompt = content { text(promptText) }
 
         return try {
-            val rawJson = runWithFallback(primaryEvalModel, fallbackEvalModel) { model ->
-                streamJson(model, prompt)
-            }
+            val rawJson = generateJson(
+                schema = AiGatewaySchemas.evaluationSchema,
+                promptText = promptText,
+                taskType = AiTaskType.MATH_REASONING
+            )
             parseAndReconcileEvaluationJson(rawJson, matchedKnowledge != null)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Failed to evaluate student reasoning", e)
+            val cleanErr = CognivaBrandSanitizer.sanitizeErrorOrStatus(e.localizedMessage, "Evaluation error")
             ReasoningEvaluation(
                 classification = ResponseClassification.UNCLEAR,
-                feedbackText = "Live Gemini evaluation failed (${e.localizedMessage ?: "error"}). Your attempt is preserved — please retry submitting.",
+                feedbackText = "Live Cogniva AI evaluation failed ($cleanErr). Your attempt is preserved — please retry submitting.",
                 diagnosedMisconception = null,
                 shouldAdvanceStep = false,
                 verificationStatus = VerificationStatus.FAILED,
@@ -1714,25 +1111,22 @@ class FirebaseAiGateway : CognivaAiGateway {
                 "Conditions: ${it.applicableConditions}\nSource: ${it.sourceReference}"
         } ?: "No pre-seeded Knowledge Component matched directly; do not invent textbook citations."
 
-        val prompt = content {
-            text(
-                """
-                The student paused at step "${currentStep.title}" (operation: ${currentStep.operationSummary}, principle: ${currentStep.expectedPrinciple})
-                and asked: "$studentQuestion"
+        val promptText = """
+            The student paused at step "${currentStep.title}" (operation: ${currentStep.operationSummary}, principle: ${currentStep.expectedPrinciple})
+            and asked: "$studentQuestion"
 
-                $kcBlock
+            $kcBlock
 
-                Provide:
-                1. A concise, intuitive explanation of WHY this specific operation is valid and helpful here (without jumping ahead or solving the rest of the problem). Wrap ONLY pure math expressions/values in $...$ (or $$...$$ for display equations) — never include English prose words, commas, or periods across clauses inside $...$.
-                2. One short comprehension check question to verify understanding before returning to the paused step.
-                """.trimIndent()
-            )
-        }
+            Provide:
+            1. A concise, intuitive explanation of WHY this specific operation is valid and helpful here (without jumping ahead or solving the rest of the problem). Wrap ONLY pure math expressions/values in $...$ (or $$...$$ for display equations) — never include English prose words, commas, or periods across clauses inside $...$.
+            2. One short comprehension check question to verify understanding before returning to the paused step.
+        """.trimIndent()
 
         return try {
-            val rawJson = runWithFallback(primaryClarifyModel, fallbackClarifyModel) { model ->
-                streamJson(model, prompt)
-            }
+            val rawJson = generateJson(
+                schema = AiGatewaySchemas.clarificationSchema,
+                promptText = promptText
+            )
             val json = parseAiJsonObject(rawJson)
             val explanation = buildString {
                 if (matchedKnowledge != null) {
@@ -1754,10 +1148,11 @@ class FirebaseAiGateway : CognivaAiGateway {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to generate clarification via Gemini", e)
+            Log.e(TAG, "Failed to generate clarification", e)
+            val cleanErr = CognivaBrandSanitizer.sanitizeErrorOrStatus(e.localizedMessage, "Clarification failed")
             if (matchedKnowledge != null) {
                 ClarificationResponse(
-                    explanationText = "[Verified Knowledge Base Fallback · Live AI Error: ${e.localizedMessage}]\n" +
+                    explanationText = "[Verified Knowledge Base Fallback · Live AI Error: $cleanErr]\n" +
                         matchedKnowledge.conceptualExplanation + "\n\nSource: ${matchedKnowledge.sourceReference}",
                     comprehensionQuestion = matchedKnowledge.comprehensionCheckQuestion,
                     knowledgeComponentId = matchedKnowledge.id,
@@ -1767,7 +1162,7 @@ class FirebaseAiGateway : CognivaAiGateway {
                 )
             } else {
                 ClarificationResponse(
-                    explanationText = "Clarification request failed (${e.localizedMessage ?: "error"}). Please retry.",
+                    explanationText = "Clarification request failed ($cleanErr). Please retry.",
                     comprehensionQuestion = "Would you like to retry this clarification request?",
                     knowledgeComponentId = null,
                     sourceReference = null,
@@ -1796,41 +1191,39 @@ class FirebaseAiGateway : CognivaAiGateway {
             "Reference KC (${it.conceptName}): ${it.formula} | Conditions: ${it.applicableConditions}"
         } ?: ""
 
-        val prompt = content {
-            text(
-                """
-                Independently audit Step ${step.stepIndex + 1} of a university tutoring solution because a student disputed or questioned it.
-                Be completely honest and mathematically rigorous: ONLY set `errorFound = true` if there is a genuine error (wrong arithmetic, sign, unit conversion, formula, missing assumption, or bad KaTeX). If the step is genuinely correct, set `errorFound = false` and explain clearly why it holds.
+        val promptText = """
+            Independently audit Step ${step.stepIndex + 1} of a university tutoring solution because a student disputed or questioned it.
+            Be completely honest and mathematically rigorous: ONLY set `errorFound = true` if there is a genuine error (wrong arithmetic, sign, unit conversion, formula, missing assumption, or bad KaTeX). If the step is genuinely correct, set `errorFound = false` and explain clearly why it holds.
 
-                Original Problem:
-                $problemText
+            Original Problem:
+            $problemText
 
-                Earlier Steps:
-                $priorSummary
+            Earlier Steps:
+            $priorSummary
 
-                Step ${step.stepIndex + 1} Under Review (${step.title}):
-                Prompt: ${step.promptQuestion}
-                Explanation: ${step.fullExplanation}
-                Why valid: ${step.validityRationale}
-                Formula LaTeX: ${step.keyFormulaLatex}
-                Output / Result: ${step.requiredOutputSummary}
+            Step ${step.stepIndex + 1} Under Review (${step.title}):
+            Prompt: ${step.promptQuestion}
+            Explanation: ${step.fullExplanation}
+            Why valid: ${step.validityRationale}
+            Formula LaTeX: ${step.keyFormulaLatex}
+            Output / Result: ${step.requiredOutputSummary}
 
-                Student's Concern:
-                "$studentConcern"
-                $kcBlock
+            Student's Concern:
+            "$studentConcern"
+            $kcBlock
 
-                Formatting rules:
-                - Double-escape LaTeX backslashes inside JSON.
-                - NEVER put math-mode commands like \Omega, \mu, \Delta, \theta, \pi, or \times inside \text{...} (write 35.27\,\Omega or 35.27\text{ }\Omega).
-                - Leave `correctedExplanation`, `correctedFormulaLatex`, and `correctedOutputSummary` empty strings when `errorFound` is false.
-                """.trimIndent()
-            )
-        }
+            Formatting rules:
+            - Double-escape LaTeX backslashes inside JSON.
+            - NEVER put math-mode commands like \Omega, \mu, \Delta, \theta, \pi, or \times inside \text{...} (write 35.27\,\Omega or 35.27\text{ }\Omega).
+            - Leave `correctedExplanation`, `correctedFormulaLatex`, and `correctedOutputSummary` empty strings when `errorFound` is false.
+        """.trimIndent()
 
         return try {
-            val rawJson = runWithFallback(primaryDisputeModel, fallbackDisputeModel) { model ->
-                streamJson(model, prompt)
-            }
+            val rawJson = generateJson(
+                schema = AiGatewaySchemas.stepDisputeSchema,
+                promptText = promptText,
+                taskType = AiTaskType.MATH_REASONING
+            )
             val json = parseAiJsonObject(rawJson)
             val errorFound = json.optBoolean("errorFound", false)
             val correctedFormula = json.optString("correctedFormulaLatex", "")
@@ -1852,13 +1245,14 @@ class FirebaseAiGateway : CognivaAiGateway {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to verify disputed step via Gemini", e)
+            Log.e(TAG, "Failed to verify disputed step", e)
+            val cleanErr = CognivaBrandSanitizer.sanitizeErrorOrStatus(e.localizedMessage, "Verification error")
             StepDisputeResult(
                 errorFound = false,
                 verdictTitle = "Verification Failed",
-                explanationText = "Could not verify Step ${step.stepIndex + 1} right now (${e.localizedMessage ?: "network error"}).",
+                explanationText = "Could not verify Step ${step.stepIndex + 1} right now ($cleanErr).",
                 verificationStatus = VerificationStatus.FAILED,
-                errorMessage = e.localizedMessage
+                errorMessage = cleanErr
             )
         }
     }
@@ -1880,38 +1274,36 @@ class FirebaseAiGateway : CognivaAiGateway {
             "Reference KC (${it.conceptName}): ${it.formula}"
         } ?: ""
 
-        val prompt = content {
-            text(
-                """
-                Regenerate a cleaner, clearer, mathematically verified explanation for Step ${step.stepIndex + 1} ONLY. Do not solve later steps or alter the step's goal.
+        val promptText = """
+            Regenerate a cleaner, clearer, mathematically verified explanation for Step ${step.stepIndex + 1} ONLY. Do not solve later steps or alter the step's goal.
 
-                Original Problem:
-                $problemText
+            Original Problem:
+            $problemText
 
-                Earlier Steps:
-                $priorSummary
+            Earlier Steps:
+            $priorSummary
 
-                Target Step ${step.stepIndex + 1}:
-                Title: ${step.title}
-                Role: ${step.stepRole}
-                Objective: ${step.objective}
-                Prompt Question: ${step.promptQuestion}
-                Expected Principle: ${step.expectedPrinciple}
-                $kcBlock
+            Target Step ${step.stepIndex + 1}:
+            Title: ${step.title}
+            Role: ${step.stepRole}
+            Objective: ${step.objective}
+            Prompt Question: ${step.promptQuestion}
+            Expected Principle: ${step.expectedPrinciple}
+            $kcBlock
 
-                Formatting rules:
-                - Keep `fullExplanation` crisp (1–2 short sentences) without awkwardly repeating the final formula inline as a raw slash fraction.
-                - Put the clean pure KaTeX equation inside `keyFormulaLatex` (NO surrounding $ or $$).
-                - NEVER put math-mode commands like \Omega, \mu, \Delta, \theta, \pi, or \times inside \text{...} (use 35.27\,\Omega or 35.27\text{ }\Omega).
-                - Double-escape LaTeX backslashes inside JSON.
-                """.trimIndent()
-            )
-        }
+            Formatting rules:
+            - Keep `fullExplanation` crisp (1–2 short sentences) without awkwardly repeating the final formula inline as a raw slash fraction.
+            - Put the clean pure KaTeX equation inside `keyFormulaLatex` (NO surrounding $ or $$).
+            - NEVER put math-mode commands like \Omega, \mu, \Delta, \theta, \pi, or \times inside \text{...} (use 35.27\,\Omega or 35.27\text{ }\Omega).
+            - Double-escape LaTeX backslashes inside JSON.
+        """.trimIndent()
 
         return try {
-            val rawJson = runWithFallback(primaryRegenStepModel, fallbackRegenStepModel) { model ->
-                streamJson(model, prompt)
-            }
+            val rawJson = generateJson(
+                schema = AiGatewaySchemas.regenerateStepSchema,
+                promptText = promptText,
+                taskType = AiTaskType.MATH_REASONING
+            )
             val json = parseAiJsonObject(rawJson)
             val formula = json.optString("keyFormulaLatex", "")
                 .trim()
@@ -1939,11 +1331,12 @@ class FirebaseAiGateway : CognivaAiGateway {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to regenerate step via Gemini", e)
+            Log.e(TAG, "Failed to regenerate step", e)
+            val cleanErr = CognivaBrandSanitizer.sanitizeErrorOrStatus(e.localizedMessage, "Regeneration error")
             RegeneratedStepResult(
                 success = false,
                 verificationStatus = VerificationStatus.FAILED,
-                errorMessage = e.localizedMessage ?: "Network error"
+                errorMessage = cleanErr
             )
         }
     }
@@ -1956,32 +1349,29 @@ class FirebaseAiGateway : CognivaAiGateway {
         pausedStep: ProblemStepEntity?,
         matchedKnowledge: KnowledgeComponentEntity?
     ): ClarificationEvaluation {
-        val prompt = content {
-            text(
-                """
-                The student paused step "${pausedStep?.title ?: "current step"}" to ask: "$studentQuestion"
-                You explained:
-                $explanationGiven
+        val promptText = """
+            The student paused step "${pausedStep?.title ?: "current step"}" to ask: "$studentQuestion"
+            You explained:
+            $explanationGiven
 
-                Then you asked the comprehension check:
-                "$comprehensionQuestion"
+            Then you asked the comprehension check:
+            "$comprehensionQuestion"
 
-                The student answered:
-                "$studentAnswer"
+            The student answered:
+            "$studentAnswer"
 
-                RULES:
-                - Evaluate whether the student understood the core condition/principle behind that clarification.
-                - Set passed = true only if their answer reflects genuine understanding (not vague or off-topic).
-                - Write concise, context-driven feedback referencing what the student said and connecting back to ${pausedStep?.operationSummary ?: "the paused step"}. Never use canned boilerplate.
-                - Format any formulas cleanly with standard LaTeX ($...$ inline and $$...$$ for display equations).
-                """.trimIndent()
-            )
-        }
+            RULES:
+            - Evaluate whether the student understood the core condition/principle behind that clarification.
+            - Set passed = true only if their answer reflects genuine understanding (not vague or off-topic).
+            - Write concise, context-driven feedback referencing what the student said and connecting back to ${pausedStep?.operationSummary ?: "the paused step"}. Never use canned boilerplate.
+            - Format any formulas cleanly with standard LaTeX ($...$ inline and $$...$$ for display equations).
+        """.trimIndent()
 
         return try {
-            val rawJson = runWithFallback(primaryCheckEvalModel, fallbackCheckEvalModel) { model ->
-                streamJson(model, prompt)
-            }
+            val rawJson = generateJson(
+                schema = AiGatewaySchemas.checkEvaluationSchema,
+                promptText = promptText
+            )
             val json = parseAiJsonObject(rawJson)
             ClarificationEvaluation(
                 passed = json.optBoolean("passed", false),
@@ -1992,10 +1382,11 @@ class FirebaseAiGateway : CognivaAiGateway {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to evaluate clarification check via Gemini", e)
+            Log.e(TAG, "Failed to evaluate clarification check", e)
+            val cleanErr = CognivaBrandSanitizer.sanitizeErrorOrStatus(e.localizedMessage, "Evaluation error")
             ClarificationEvaluation(
                 passed = false,
-                feedbackText = "Live Gemini comprehension evaluation failed (${e.localizedMessage ?: "error"}). Please retry your answer.",
+                feedbackText = "Live Cogniva AI comprehension evaluation failed ($cleanErr). Please retry your answer.",
                 verificationStatus = VerificationStatus.FAILED,
                 isSampleGuidance = false
             )
@@ -2010,24 +1401,21 @@ class FirebaseAiGateway : CognivaAiGateway {
         val stepsSummary = completedSteps.joinToString("\n") {
             "- Step ${it.stepIndex + 1} (${it.title}): ${it.expectedPrinciple}"
         }
-        val prompt = content {
-            text(
-                """
-                The university student just completed all guided steps for this specific problem:
-                Problem: $problemText
-                Completed Steps:
-                $stepsSummary
-                Knowledge Concept: ${matchedKnowledge?.conceptName ?: "General reasoning"}
+        val promptText = """
+            The university student just completed all guided steps for this specific problem:
+            Problem: $problemText
+            Completed Steps:
+            $stepsSummary
+            Knowledge Concept: ${matchedKnowledge?.conceptName ?: "General reasoning"}
 
-                Write ONE concise, problem-specific final verification question asking the student to explain in their own words why this method worked for their exact problem or what would change if a key quantity/assumption shifted. Do NOT give generic boilerplate or mention internal stage numbers. Format any math cleanly with standard LaTeX ($...$ inline and $$...$$ for display equations).
-                """.trimIndent()
-            )
-        }
+            Write ONE concise, problem-specific final verification question asking the student to explain in their own words why this method worked for their exact problem or what would change if a key quantity/assumption shifted. Do NOT give generic boilerplate or mention internal stage numbers. Format any math cleanly with standard LaTeX ($...$ inline and $$...$$ for display equations).
+        """.trimIndent()
 
         return try {
-            val rawJson = runWithFallback(primaryIndepPromptModel, fallbackIndepPromptModel) { model ->
-                streamJson(model, prompt)
-            }
+            val rawJson = generateJson(
+                schema = AiGatewaySchemas.independentPromptSchema,
+                promptText = promptText
+            )
             val json = parseAiJsonObject(rawJson)
             IndependentPromptResult(
                 promptText = json.getString("verificationPrompt"),
@@ -2037,9 +1425,10 @@ class FirebaseAiGateway : CognivaAiGateway {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to generate independent verification prompt via Gemini", e)
+            Log.e(TAG, "Failed to generate independent verification prompt", e)
+            val cleanErr = CognivaBrandSanitizer.sanitizeErrorOrStatus(e.localizedMessage, "Verification prompt error")
             IndependentPromptResult(
-                promptText = "Live Gemini verification prompt generation failed (${e.localizedMessage ?: "error"}). Please describe in your own words how your reasoning solved this specific problem, or retry.",
+                promptText = "Live Cogniva AI verification prompt generation failed ($cleanErr). Please describe in your own words how your reasoning solved this specific problem, or retry.",
                 verificationStatus = VerificationStatus.FAILED,
                 isSampleGuidance = false
             )
@@ -2054,32 +1443,29 @@ class FirebaseAiGateway : CognivaAiGateway {
         matchedKnowledge: KnowledgeComponentEntity?
     ): IndependentCheckEvaluation {
         val principles = steps.joinToString("; ") { it.expectedPrinciple }
-        val prompt = content {
-            text(
-                """
-                Evaluate this student's final check explanation for mastery verification.
-                Problem: $problemText
-                Key Principles Covered: $principles
-                Knowledge Concept: ${matchedKnowledge?.conceptName ?: "General"}
-                Verification Question Asked: $verificationQuestion
+        val promptText = """
+            Evaluate this student's final check explanation for mastery verification.
+            Problem: $problemText
+            Key Principles Covered: $principles
+            Knowledge Concept: ${matchedKnowledge?.conceptName ?: "General"}
+            Verification Question Asked: $verificationQuestion
 
-                Student's Explanation:
-                $studentExplanation
+            Student's Explanation:
+            $studentExplanation
 
-                RULES:
-                - If the student is asking a question or asking you to clarify/explain what the final check means (e.g., "Explain clearly", "What do you mean?", "I don't understand"): set passed = false, give a warm, crystal-clear 2-3 sentence explanation tailored to this exact problem, and gently re-ask the check question.
-                - Set passed = true only if the student accurately explained the reasoning behind the solution in their own words (grounded in this problem).
-                - If passed = false on an explanation attempt, pinpoint what is missing or imprecise and ask a specific follow-up question tailored to their answer and problem.
-                - If passed = true, acknowledge the exact insight they explained well without robotic boilerplate.
-                - Format mathematical expressions cleanly using standard LaTeX ($...$ inline and $$...$$ for complex equations).
-                """.trimIndent()
-            )
-        }
+            RULES:
+            - If the student is asking a question or asking you to clarify/explain what the final check means (e.g., "Explain clearly", "What do you mean?", "I don't understand"): set passed = false, give a warm, crystal-clear 2-3 sentence explanation tailored to this exact problem, and gently re-ask the check question.
+            - Set passed = true only if the student accurately explained the reasoning behind the solution in their own words (grounded in this problem).
+            - If passed = false on an explanation attempt, pinpoint what is missing or imprecise and ask a specific follow-up question tailored to their answer and problem.
+            - If passed = true, acknowledge the exact insight they explained well without robotic boilerplate.
+            - Format mathematical expressions cleanly using standard LaTeX ($...$ inline and $$...$$ for complex equations).
+        """.trimIndent()
 
         return try {
-            val rawJson = runWithFallback(primaryCheckEvalModel, fallbackCheckEvalModel) { model ->
-                streamJson(model, prompt)
-            }
+            val rawJson = generateJson(
+                schema = AiGatewaySchemas.checkEvaluationSchema,
+                promptText = promptText
+            )
             val json = parseAiJsonObject(rawJson)
             IndependentCheckEvaluation(
                 passed = json.optBoolean("passed", false),
@@ -2090,10 +1476,11 @@ class FirebaseAiGateway : CognivaAiGateway {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to evaluate independent explanation via Gemini", e)
+            Log.e(TAG, "Failed to evaluate independent explanation", e)
+            val cleanErr = CognivaBrandSanitizer.sanitizeErrorOrStatus(e.localizedMessage, "Verification error")
             IndependentCheckEvaluation(
                 passed = false,
-                feedbackText = "Live Gemini verification failed (${e.localizedMessage ?: "error"}). Your explanation is preserved — please retry submitting.",
+                feedbackText = "Live Cogniva AI verification failed ($cleanErr). Your explanation is preserved — please retry submitting.",
                 verificationStatus = VerificationStatus.FAILED,
                 isSampleGuidance = false
             )
@@ -2112,31 +1499,28 @@ class FirebaseAiGateway : CognivaAiGateway {
             recentDialogue.takeLast(4).joinToString("\n")
         }
 
-        val prompt = content {
-            text(
-                """
-                Generate 3 to 4 multiple-choice reasoning options for a university student currently working on this Socratic step:
-                Problem: $problemText
-                Current Step (${currentStep.title}): ${currentStep.promptQuestion}
-                Expected Principle: ${currentStep.expectedPrinciple}
-                Verified Knowledge Misconception Note: ${matchedKnowledge?.commonMisconceptions ?: "None"}
+        val promptText = """
+            Generate 3 to 4 multiple-choice reasoning options for a university student currently working on this Socratic step:
+            Problem: $problemText
+            Current Step (${currentStep.title}): ${currentStep.promptQuestion}
+            Expected Principle: ${currentStep.expectedPrinciple}
+            Verified Knowledge Misconception Note: ${matchedKnowledge?.commonMisconceptions ?: "None"}
 
-                Recent Dialogue:
-                $dialogueContext
+            Recent Dialogue:
+            $dialogueContext
 
-                RULES:
-                - Exactly 1 option should be the sound reasoning/expression for this step; 2 to 3 options should reflect realistic student misconceptions or traps without looking absurd.
-                - Keep each option concise (1 sentence or compact equation, max ~18 words).
-                - Format math cleanly with standard LaTeX (${'$'}F_1${'$'}, ${'$'}x^2${'$'}, \frac{a}{b}, \theta = 120^\circ inside $...$).
-                - Do NOT label which option is correct. Randomize position.
-                """.trimIndent()
-            )
-        }
+            RULES:
+            - Exactly 1 option should be the sound reasoning/expression for this step; 2 to 3 options should reflect realistic student misconceptions or traps without looking absurd.
+            - Keep each option concise (1 sentence or compact equation, max ~18 words).
+            - Format math cleanly with standard LaTeX (${'$'}F_1${'$'}, ${'$'}x^2${'$'}, \frac{a}{b}, \theta = 120^\circ inside $...$).
+            - Do NOT label which option is correct. Randomize position.
+        """.trimIndent()
 
         return try {
-            val rawJson = runWithFallback(primaryChoicesModel, fallbackChoicesModel) { model ->
-                streamJson(model, prompt)
-            }
+            val rawJson = generateJson(
+                schema = AiGatewaySchemas.stepChoicesSchema,
+                promptText = promptText
+            )
             val json = parseAiJsonObject(rawJson)
             val arr = json.getJSONArray("choices")
             val options = (0 until arr.length()).mapNotNull { idx ->
@@ -2154,10 +1538,11 @@ class FirebaseAiGateway : CognivaAiGateway {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to generate step choices via Gemini", e)
+            Log.e(TAG, "Failed to generate step choices", e)
+            val cleanErr = CognivaBrandSanitizer.sanitizeErrorOrStatus(e.localizedMessage, "Choice generation error")
             StepChoicesResult(
                 stepIndex = currentStep.stepIndex,
-                promptCaption = "Could not load choices (${e.localizedMessage ?: "error"}). Please type your reasoning or retry.",
+                promptCaption = "Could not load choices ($cleanErr). Please type your reasoning or retry.",
                 options = emptyList(),
                 verificationStatus = VerificationStatus.FAILED,
                 isSampleGuidance = false
@@ -2174,27 +1559,23 @@ class FirebaseAiGateway : CognivaAiGateway {
         val stepsSummary = steps.joinToString("\n") {
             "- ${it.title}: ${it.expectedPrinciple} (${it.operationSummary})"
         }
-        val prompt = content {
-            text(
-                """
-                Synthesize ONE clean, reusable university-level study note (Knowledge Component) from this completed tutoring session.
-                Discipline: ${discipline.label}
-                Topic: $topic
-                Problem Solved:
-                $problemText
+        val promptText = """
+            Synthesize ONE clean, reusable university-level study note (Knowledge Component) from this completed tutoring session.
+            Discipline: ${discipline.label}
+            Topic: $topic
+            Problem Solved:
+            $problemText
 
-                Reasoning Steps Mastered:
-                $stepsSummary
+            Reasoning Steps Mastered:
+            $stepsSummary
 
-                RULES:
-                - Extract the core concept/theorem/principle the student just practiced.
-                - Use standard LaTeX ($...$ inline and $$...$$ for key formulas/derivations like \frac, \sqrt, \int, or vectors).
-                - Include concise formula, applicable conditions, worked example based on this problem, common misconceptions, and keywords.
-                - Do NOT fabricate textbook edition numbers or external page citations.
-                """.trimIndent()
-            )
-        }
-        return synthesizeKnowledge(prompt, discipline)
+            RULES:
+            - Extract the core concept/theorem/principle the student just practiced.
+            - Use standard LaTeX ($...$ inline and $$...$$ for key formulas/derivations like \frac, \sqrt, \int, or vectors).
+            - Include concise formula, applicable conditions, worked example based on this problem, common misconceptions, and keywords.
+            - Do NOT fabricate textbook edition numbers or external page citations.
+        """.trimIndent()
+        return synthesizeKnowledge(promptText, emptyList(), discipline)
     }
 
     override suspend fun extractKnowledgeFromNotes(
@@ -2216,35 +1597,32 @@ class FirebaseAiGateway : CognivaAiGateway {
             )
         }
 
-        val prompt = content {
-            if (bitmap != null) {
-                image(bitmap)
-            }
-            text(
-                """
-                Extract ONE clean, structured university study concept (Knowledge Component) strictly from the student's lecture note/source provided below.
-                Source Label: $sourceLabel
-                Preferred Discipline: ${selectedDiscipline?.label ?: "Auto-detect"}
-                Note Content:
-                ${noteText.ifBlank { "(Extract directly from the attached image.)" }}
+        val promptText = """
+            Extract ONE clean, structured university study concept (Knowledge Component) strictly from the student's lecture note/source provided below.
+            Source Label: $sourceLabel
+            Preferred Discipline: ${selectedDiscipline?.label ?: "Auto-detect"}
+            Note Content:
+            ${noteText.ifBlank { "(Extract directly from the attached image.)" }}
 
-                RULES:
-                - Faithfully reflect definitions, formulas, and conditions present in the provided notes without inventing external textbook page numbers.
-                - Use standard LaTeX ($...$ inline and $$...$$ for structural formulas/reactions like \frac, \sqrt, \int, \ce{}).
-                """.trimIndent()
-            )
-        }
-        return synthesizeKnowledge(prompt, selectedDiscipline ?: Discipline.MATHEMATICS)
+            RULES:
+            - Faithfully reflect definitions, formulas, and conditions present in the provided notes without inventing external textbook page numbers.
+            - Use standard LaTeX ($...$ inline and $$...$$ for structural formulas/reactions like \frac, \sqrt, \int, \ce{}).
+        """.trimIndent()
+        return synthesizeKnowledge(promptText, listOfNotNull(bitmap), selectedDiscipline ?: Discipline.MATHEMATICS)
     }
 
     private suspend fun synthesizeKnowledge(
-        prompt: com.google.firebase.ai.type.Content,
+        promptText: String,
+        bitmaps: List<Bitmap>,
         fallbackDiscipline: Discipline
     ): SynthesizedKnowledgeResult {
         return try {
-            val rawJson = runWithFallback(primaryKnowledgeModel, fallbackKnowledgeModel) { model ->
-                streamJson(model, prompt)
-            }
+            val rawJson = generateJson(
+                schema = AiGatewaySchemas.knowledgeSchema,
+                promptText = promptText,
+                bitmaps = bitmaps,
+                taskType = if (bitmaps.isNotEmpty()) AiTaskType.VISION_OCR else AiTaskType.LESSON_GENERATION
+            )
             val json = parseAiJsonObject(rawJson)
             val discStr = json.optString("discipline", fallbackDiscipline.label)
             val resolvedDiscipline = Discipline.entries.firstOrNull {
@@ -2257,7 +1635,7 @@ class FirebaseAiGateway : CognivaAiGateway {
                 return SynthesizedKnowledgeResult(
                     success = false,
                     status = VerificationStatus.FAILED,
-                    errorMessage = "Gemini could not isolate a complete concept and definition from this input."
+                    errorMessage = "Cogniva AI could not isolate a complete concept and definition from this input."
                 )
             }
             SynthesizedKnowledgeResult(
@@ -2285,10 +1663,11 @@ class FirebaseAiGateway : CognivaAiGateway {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Knowledge synthesis failed", e)
+            val cleanErr = CognivaBrandSanitizer.sanitizeErrorOrStatus(e.localizedMessage, "Knowledge extraction failed.")
             SynthesizedKnowledgeResult(
                 success = false,
                 status = VerificationStatus.FAILED,
-                errorMessage = e.localizedMessage ?: "Knowledge extraction failed."
+                errorMessage = cleanErr
             )
         }
     }
@@ -2482,19 +1861,17 @@ class FirebaseAiGateway : CognivaAiGateway {
             append("- Zero fabrication: Never invent topics not supported by the source/subject, and report uncertainties honestly in sourceNotes.")
         }
 
-        val promptContent = content {
-            attachedBitmaps.forEach { bitmap ->
-                image(bitmap)
-            }
-            text(promptText)
-        }
-
         val rawJson = try {
-            runWithFallback(primaryCourseOutlineModel, fallbackCourseOutlineModel) { model ->
-                streamJson(model, promptContent)
-            }
+            generateJson(
+                schema = AiGatewaySchemas.courseOutlineSchema,
+                promptText = promptText,
+                bitmaps = attachedBitmaps,
+                maxTokens = 8192,
+                taskType = if (attachedBitmaps.isNotEmpty()) AiTaskType.VISION_OCR else AiTaskType.LESSON_GENERATION
+            )
         } catch (e: TimeoutCancellationException) {
             Log.e(TAG, "Course curriculum generation timed out", e)
+            val cleanErr = CognivaBrandSanitizer.sanitizeErrorOrStatus(e.localizedMessage, "Live AI curriculum generation timed out. Please check your connection and try again.")
             return@withContext CourseOutlinePlan(
                 courseTitle = sourceText.ifBlank { attachmentInfo?.displayName ?: "Course Outline" }.take(80),
                 detectedDiscipline = selectedDiscipline ?: Discipline.MATHEMATICS,
@@ -2504,12 +1881,13 @@ class FirebaseAiGateway : CognivaAiGateway {
                 aiStatus = VerificationStatus.FAILED,
                 depth = depth,
                 unitScope = unitScope,
-                errorMessage = "Live AI curriculum generation timed out. Please check your connection and try again."
+                errorMessage = cleanErr
             )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Course curriculum generation failed", e)
+            val cleanErr = CognivaBrandSanitizer.sanitizeErrorOrStatus(e.localizedMessage, "Live AI curriculum generation failed.")
             return@withContext CourseOutlinePlan(
                 courseTitle = sourceText.ifBlank { attachmentInfo?.displayName ?: "Course Outline" }.take(80),
                 detectedDiscipline = selectedDiscipline ?: Discipline.MATHEMATICS,
@@ -2519,7 +1897,7 @@ class FirebaseAiGateway : CognivaAiGateway {
                 aiStatus = VerificationStatus.FAILED,
                 depth = depth,
                 unitScope = unitScope,
-                errorMessage = e.localizedMessage ?: "Live AI curriculum generation failed."
+                errorMessage = cleanErr
             )
         }
 
@@ -2617,7 +1995,7 @@ class FirebaseAiGateway : CognivaAiGateway {
                     depth = depth,
                     unitScope = unitScope,
                     sourceNotes = combinedNotes,
-                    errorMessage = "Gemini was unable to extract valid units and skills from the provided input."
+                    errorMessage = "Cogniva AI was unable to extract valid units and skills from the provided input."
                 )
             } else {
                 val finalNotes = combinedNotes.toMutableList()
@@ -2667,9 +2045,7 @@ class FirebaseAiGateway : CognivaAiGateway {
         discipline: Discipline,
         sourceContext: String
     ): Result<CourseSkillLesson> = withContext(Dispatchers.IO) {
-        val prompt = content {
-            text(
-                """
+        val promptText = """
                 You are an authoritative, engaging university lecturer designing a bespoke, textbook-grade lesson module for this EXACT topic and discipline.
                 Discipline: ${discipline.label}
                 Course: $courseTitle
@@ -2715,13 +2091,14 @@ class FirebaseAiGateway : CognivaAiGateway {
                    - Every checkpoint MUST include a Socratic `hint` (guides without spoiling the answer) and clear `explanation`.
                 8. Never invent missing syllabus content, textbook citations, or unverified facts.
                 """.trimIndent()
-            )
-        }
 
         try {
-            val rawJson = runWithFallback(primarySkillLessonModel, fallbackSkillLessonModel) { model ->
-                streamJson(model, prompt)
-            }
+            val rawJson = generateJson(
+                schema = AiGatewaySchemas.skillLessonSchema,
+                promptText = promptText,
+                maxTokens = 8192,
+                taskType = AiTaskType.LESSON_GENERATION
+            )
             val json = parseAiJsonObject(rawJson)
             val whyItMatters = json.optString("whyItMatters", "").trim()
                 .takeIf { !it.equals("null", ignoreCase = true) }
@@ -2754,7 +2131,7 @@ class FirebaseAiGateway : CognivaAiGateway {
 
             if (parsedSections.isEmpty()) {
                 return@withContext Result.failure(
-                    IllegalStateException("Gemini returned an incomplete lesson with no sections for \"$skillName\". Please retry.")
+                    IllegalStateException("Cogniva AI returned an incomplete lesson with no sections for \"$skillName\". Please retry.")
                 )
             }
 
@@ -3008,9 +2385,7 @@ class FirebaseAiGateway : CognivaAiGateway {
             }.trim()
         }
 
-        val prompt = content {
-            text(
-                """
+        val promptText = """
                 You are Cogniva AI, an expert university ${discipline.label} tutor creating ONE fresh, high-yield learning example for a student reading this lesson.
 
                 CONTEXT:
@@ -3037,37 +2412,29 @@ class FirebaseAiGateway : CognivaAiGateway {
                 3. Provide 2 to 5 crisp `steps` (1-2 short sentences each, no "Step N:" prefix in titles) plus a sharp `takeaway`.
                 4. Keep all details factually accurate under ${discipline.label}.
                 """.trimIndent()
-            )
-        }
 
         try {
-            val response = runWithFallback(primaryLessonExampleModel, fallbackLessonExampleModel) { model ->
-                model.generateContent(prompt)
-            }
-            val rawJson = response.text?.trim().orEmpty()
-            if (rawJson.isBlank()) {
-                return@withContext Result.failure(
-                    IllegalStateException("Gemini returned an empty example response. Please retry.")
-                )
-            }
+            val rawJson = generateJson(
+                schema = AiGatewaySchemas.lessonExampleObjectSchema,
+                promptText = promptText,
+                taskType = AiTaskType.LESSON_GENERATION
+            )
             val json = parseAiJsonObject(rawJson)
             val parsed = parseLessonExampleObject(
                 exObj = json,
                 fallbackIndex = existingExamples.size + 1,
                 intentTag = intent
             ) ?: return@withContext Result.failure(
-                IllegalStateException("Gemini returned an incomplete example without steps or prompt. Please retry.")
+                IllegalStateException("Cogniva AI returned an incomplete example without steps or prompt. Please retry.")
             )
             Result.success(parsed)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Dynamic example generation failed for $skillName (${intent.name})", e)
+            val cleanErr = CognivaBrandSanitizer.sanitizeErrorOrStatus(e.localizedMessage, "Live example generation failed. Please retry.")
             Result.failure(
-                IllegalStateException(
-                    e.localizedMessage ?: "Live example generation failed. Please retry.",
-                    e
-                )
+                IllegalStateException(cleanErr, e)
             )
         }
     }
@@ -3089,32 +2456,28 @@ class FirebaseAiGateway : CognivaAiGateway {
             )
         }
 
-        val prompt = content {
-            text(
-                """
-                You are Cogniva AI evaluating a university student's response to an in-lesson checkpoint.
-                Discipline: ${discipline.label}
-                Course: $courseTitle
-                Skill: $skillName
-                Question Format: ${question.format.label}
-                Question: ${question.prompt}
-                Expected Answer / Rubric Principle: ${question.rubricAnswer.ifBlank { question.explanation }}
-                ${question.acceptedNumericValue?.let { "Expected Numerical Value: $it ${question.expectedUnit.orEmpty()}\n" } ?: ""}
-                Student's Response: $trimmed
+        val promptText = """
+            You are Cogniva AI evaluating a university student's response to an in-lesson checkpoint.
+            Discipline: ${discipline.label}
+            Course: $courseTitle
+            Skill: $skillName
+            Question Format: ${question.format.label}
+            Question: ${question.prompt}
+            Expected Answer / Rubric Principle: ${question.rubricAnswer.ifBlank { question.explanation }}
+            ${question.acceptedNumericValue?.let { "Expected Numerical Value: $it ${question.expectedUnit.orEmpty()}\n" } ?: ""}
+            Student's Response: $trimmed
 
-                GRADING RULES:
-                1. Accept equivalent valid formulations, notation, or concise clear explanations that capture the core causal/quantitative principle accurately.
-                2. Give constructive Socratic feedback citing WHY their reasoning works or where the flaw lies. Use `${'$'}...${'$'}` inline LaTeX only where symbols belong.
-                3. If inaccurate, populate `diagnosedMisconception` cleanly (short phrase); otherwise leave it empty.
-                """.trimIndent()
-            )
-        }
+            GRADING RULES:
+            1. Accept equivalent valid formulations, notation, or concise clear explanations that capture the core causal/quantitative principle accurately.
+            2. Give constructive Socratic feedback citing WHY their reasoning works or where the flaw lies. Use `${'$'}...${'$'}` inline LaTeX only where symbols belong.
+            3. If inaccurate, populate `diagnosedMisconception` cleanly (short phrase); otherwise leave it empty.
+        """.trimIndent()
 
         try {
-            val response = runWithFallback(primaryLessonPracticeEvalModel, fallbackLessonPracticeEvalModel) { model ->
-                model.generateContent(prompt)
-            }
-            val rawJson = response.text?.trim().orEmpty()
+            val rawJson = generateJson(
+                schema = AiGatewaySchemas.lessonPracticeEvalSchema,
+                promptText = promptText
+            )
             val json = parseAiJsonObject(rawJson)
             val isCorrect = json.optBoolean("isCorrect", false)
             val score = json.optDouble("scoreFraction", if (isCorrect) 1.0 else 0.0).toFloat().coerceIn(0f, 1f)
@@ -3134,10 +2497,11 @@ class FirebaseAiGateway : CognivaAiGateway {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Lesson practice answer evaluation failed", e)
+            val cleanErr = CognivaBrandSanitizer.sanitizeErrorOrStatus(e.localizedMessage, "Live answer evaluation failed. Please retry.")
             LessonPracticeEvaluation(
                 isCorrect = false,
                 scoreFraction = 0f,
-                feedbackText = e.localizedMessage ?: "Live answer evaluation failed. Please retry.",
+                feedbackText = cleanErr,
                 verificationStatus = VerificationStatus.FAILED
             )
         }
@@ -3306,16 +2670,11 @@ class FirebaseAiGateway : CognivaAiGateway {
         """.trimIndent()
 
         try {
-            val response = runWithFallback(primaryUnitFlashcardsModel, fallbackUnitFlashcardsModel) { model ->
-                model.generateContent(prompt)
-            }
-            val rawJson = response.text?.trim().orEmpty()
-            if (rawJson.isBlank()) {
-                return@withContext Result.failure(
-                    IllegalStateException("Gemini returned an empty flashcard deck response. Please retry.")
-                )
-            }
-
+            val rawJson = generateJson(
+                schema = AiGatewaySchemas.unitFlashcardsSchema,
+                promptText = prompt,
+                taskType = AiTaskType.LESSON_GENERATION
+            )
             val root = parseAiJsonObject(rawJson)
             val cardsArr = root.optJSONArray("flashcards") ?: JSONArray()
             val parsedCards = mutableListOf<CourseFlashcard>()
@@ -3347,7 +2706,7 @@ class FirebaseAiGateway : CognivaAiGateway {
 
             if (parsedCards.isEmpty()) {
                 return@withContext Result.failure(
-                    IllegalStateException("Gemini could not produce valid flashcards for Unit $unitNumber. Please retry.")
+                    IllegalStateException("Cogniva AI could not produce valid flashcards for Unit $unitNumber. Please retry.")
                 )
             }
 
@@ -3356,29 +2715,12 @@ class FirebaseAiGateway : CognivaAiGateway {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Unit flashcard generation failed for Unit $unitNumber: $unitTitle", e)
+            val cleanErr = CognivaBrandSanitizer.sanitizeErrorOrStatus(e.localizedMessage, "Live flashcard generation failed. Under ZeroMock policy, mock flashcards are not fabricated.")
             Result.failure(
-                IllegalStateException(
-                    e.localizedMessage ?: "Live flashcard generation failed. Under ZeroMock policy, mock flashcards are not fabricated.",
-                    e
-                )
+                IllegalStateException(cleanErr, e)
             )
         }
     }
-
-    private fun createLessonChatModel(
-        modelName: String,
-        level: ThinkingLevel,
-        systemPrompt: String
-    ): GenerativeModel = Firebase.ai.generativeModel(
-        modelName = modelName,
-        systemInstruction = content { text(systemPrompt) },
-        generationConfig = generationConfig {
-            maxOutputTokens = 2048
-            thinkingConfig = thinkingConfig {
-                thinkingLevel = level
-            }
-        }
-    )
 
     override fun streamLessonChatReply(
         courseTitle: String,
@@ -3389,7 +2731,7 @@ class FirebaseAiGateway : CognivaAiGateway {
         history: List<LessonChatMessage>,
         userMessage: String,
         activeMisconceptions: List<String>
-    ): Flow<String> = flow {
+    ): Flow<String> {
         val systemPrompt = buildString {
             append("You are Cogniva AI, an encouraging, Socratic university tutor guiding a student reading this lesson.\n")
             append("Course: $courseTitle\n")
@@ -3436,58 +2778,16 @@ class FirebaseAiGateway : CognivaAiGateway {
         val sanitizedHistory = history
             .filter { !it.isError && !it.isStreaming && it.text.isNotBlank() && (it.role == "user" || it.role == "model") }
             .dropWhile { it.role != "user" }
-            .map { msg -> content(msg.role) { text(msg.text) } }
 
-        val primary = createLessonChatModel(PRIMARY_MODEL, ThinkingLevel.LOW, systemPrompt)
-        val fallback = createLessonChatModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, systemPrompt)
-
-        var emittedAny = false
-        try {
-            withTimeout(PRIMARY_TIMEOUT_MS) {
-                val chat = primary.startChat(history = sanitizedHistory)
-                chat.sendMessageStream(userMessage).collect { chunk ->
-                    val delta = chunk.text
-                    if (!delta.isNullOrEmpty()) {
-                        emittedAny = true
-                        emit(delta)
-                    }
-                }
-            }
-        } catch (e: TimeoutCancellationException) {
-            currentCoroutineContext().ensureActive()
-            if (emittedAny) throw e
-            Log.w(TAG, "Primary lesson chat timed out before emitting; falling back to $FALLBACK_MODEL", e)
-            withTimeout(FALLBACK_TIMEOUT_MS) {
-                val chat = fallback.startChat(history = sanitizedHistory)
-                chat.sendMessageStream(userMessage).collect { chunk ->
-                    val delta = chunk.text
-                    if (!delta.isNullOrEmpty()) {
-                        emittedAny = true
-                        emit(delta)
-                    }
-                }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (emittedAny || !isTransientAiFailure(e)) throw e
-            Log.w(TAG, "Primary lesson chat hit transient error; falling back to $FALLBACK_MODEL", e)
-            withTimeout(FALLBACK_TIMEOUT_MS) {
-                val chat = fallback.startChat(history = sanitizedHistory)
-                chat.sendMessageStream(userMessage).collect { chunk ->
-                    val delta = chunk.text
-                    if (!delta.isNullOrEmpty()) {
-                        emittedAny = true
-                        emit(delta)
-                    }
-                }
-            }
-        }
-
-        if (!emittedAny) {
-            throw IllegalStateException("Live Gemini tutor returned an empty reply. Please try again.")
-        }
-    }.flowOn(Dispatchers.IO)
+        return transport.streamChatReply(
+            systemPrompt = systemPrompt,
+            history = sanitizedHistory,
+            userMessage = userMessage,
+            maxOutputTokens = 2048,
+            thinkingLevel = ThinkingLevel.LOW,
+            taskType = AiTaskType.FAST_CHAT
+        )
+    }
 
     override suspend fun generatePracticeQuizQuestion(
         scope: QuizScopeContext,
@@ -3533,9 +2833,7 @@ class FirebaseAiGateway : CognivaAiGateway {
             """.trimIndent()
         }
 
-        val prompt = content {
-            text(
-                """
+        val promptText = """
                 You are Cogniva AI, a university academic assessment designer in ${scope.discipline.label}.
                 Generate ONE fresh, high-rigor adaptive quiz question strictly grounded in the scope below.
 
@@ -3564,13 +2862,13 @@ class FirebaseAiGateway : CognivaAiGateway {
                 - Use clean Markdown tables only when tabular comparison genuinely aids comprehension.
                 - Ensure `hint` points to the governing principle WITHOUT spoiling the answer or option letter.
                 """.trimIndent()
-            )
-        }
 
         return try {
-            val rawJson = runWithFallback(primaryQuizQuestionModel, fallbackQuizQuestionModel) { model ->
-                streamJson(model, prompt)
-            }
+            val rawJson = generateJson(
+                schema = AiGatewaySchemas.practiceQuizQuestionSchema,
+                promptText = promptText,
+                taskType = AiTaskType.MATH_REASONING
+            )
             val json = parseAiJsonObject(rawJson)
             val questionPrompt = json.optString("prompt", "").trim()
             if (questionPrompt.isBlank()) {
@@ -3648,7 +2946,7 @@ class FirebaseAiGateway : CognivaAiGateway {
             PracticeQuizQuestionResult(
                 success = false,
                 verificationStatus = VerificationStatus.FAILED,
-                errorMessage = e.localizedMessage ?: "Live Gemini AI could not generate this quiz question. Please retry."
+                errorMessage = e.localizedMessage ?: "Cogniva AI could not generate this quiz question. Please retry."
             )
         }
     }
@@ -3674,38 +2972,36 @@ class FirebaseAiGateway : CognivaAiGateway {
             )
         }
 
-        val prompt = content {
-            text(
-                """
-                You are Cogniva AI, an objective university grader in ${scope.discipline.label}.
-                Evaluate the student's short conceptual written response fairly and rigorously.
+        val promptText = """
+            You are Cogniva AI, an objective university grader in ${scope.discipline.label}.
+            Evaluate the student's short conceptual written response fairly and rigorously.
 
-                QUESTION CONTEXT:
-                - Concept: ${question.conceptName}
-                - Difficulty: ${question.difficulty.label}
-                ${if (question.scenarioSnippet.isNotBlank()) "- Scenario: ${question.scenarioSnippet}" else ""}
-                - Question: ${question.prompt}
-                - Core Rubric Principle: ${question.rubricPrinciple}
-                - Model Explanation: ${question.explanation}
-                ${if (!question.targetedMisconception.isNullOrBlank()) "- Known Misconception to Watch For: ${question.targetedMisconception}" else ""}
+            QUESTION CONTEXT:
+            - Concept: ${question.conceptName}
+            - Difficulty: ${question.difficulty.label}
+            ${if (question.scenarioSnippet.isNotBlank()) "- Scenario: ${question.scenarioSnippet}" else ""}
+            - Question: ${question.prompt}
+            - Core Rubric Principle: ${question.rubricPrinciple}
+            - Model Explanation: ${question.explanation}
+            ${if (!question.targetedMisconception.isNullOrBlank()) "- Known Misconception to Watch For: ${question.targetedMisconception}" else ""}
 
-                STUDENT RESPONSE:
-                ${answer.writtenAnswer.trim()}
+            STUDENT RESPONSE:
+            ${answer.writtenAnswer.trim()}
 
-                GRADING RULES:
-                1. Accept equivalent phrasing, concise notation, or valid mathematical/physical reasoning even if wording differs from the model explanation.
-                2. Award `scoreFraction = 1.0` and `isCorrect = true` if core understanding is sound and complete.
-                3. Award partial credit (e.g. `0.4`–`0.7`) with `isCorrect = false` if the core idea is partly right but misses an essential condition, sign, unit, or justification.
-                4. Award `0.0` with `isCorrect = false` if the answer reflects a misconception or misses the principle entirely.
-                5. Format any equations in `feedbackText` using standard LaTeX (`${'$'}...${'$'}` inline, `${'$'}${'$'}...${'$'}${'$'}` display).
-                """.trimIndent()
-            )
-        }
+            GRADING RULES:
+            1. Accept equivalent phrasing, concise notation, or valid mathematical/physical reasoning even if wording differs from the model explanation.
+            2. Award `scoreFraction = 1.0` and `isCorrect = true` if core understanding is sound and complete.
+            3. Award partial credit (e.g. `0.4`–`0.7`) with `isCorrect = false` if the core idea is partly right but misses an essential condition, sign, unit, or justification.
+            4. Award `0.0` with `isCorrect = false` if the answer reflects a misconception or misses the principle entirely.
+            5. Format any equations in `feedbackText` using standard LaTeX (`${'$'}...${'$'}` inline, `${'$'}${'$'}...${'$'}${'$'}` display).
+        """.trimIndent()
 
         return try {
-            val rawJson = runWithFallback(primaryQuizEvalModel, fallbackQuizEvalModel) { model ->
-                streamJson(model, prompt)
-            }
+            val rawJson = generateJson(
+                schema = AiGatewaySchemas.practiceQuizEvalSchema,
+                promptText = promptText,
+                taskType = AiTaskType.MATH_REASONING
+            )
             val json = parseAiJsonObject(rawJson)
             val rawScore = json.optDouble("scoreFraction", 0.0).toFloat().coerceIn(0f, 1f)
             val isCorrect = json.optBoolean("isCorrect", rawScore >= 0.85f)
@@ -3722,14 +3018,15 @@ class FirebaseAiGateway : CognivaAiGateway {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Practice quiz written evaluation failed", e)
+            val cleanErr = CognivaBrandSanitizer.sanitizeErrorOrStatus(e.localizedMessage, "Live AI grading failed. Please retry grading.")
             QuizEvaluationResult(
                 questionId = question.id,
                 isCorrect = false,
                 scoreFraction = 0f,
-                feedbackText = "Live AI grading failed: ${e.localizedMessage ?: "Network or quota limit"}. Please retry grading.",
+                feedbackText = "Live AI grading failed: $cleanErr. Please retry grading.",
                 underlyingPrinciple = question.rubricPrinciple,
                 verificationStatus = VerificationStatus.FAILED,
-                errorMessage = e.localizedMessage ?: "Grading failed."
+                errorMessage = cleanErr
             )
         }
     }

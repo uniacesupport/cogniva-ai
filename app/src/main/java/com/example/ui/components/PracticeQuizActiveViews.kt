@@ -197,7 +197,7 @@ internal fun PracticeQuizActiveContent(
                     state.isSubmittingExam -> {
                         QuizStatusCard(
                             title = "Grading Your Exam…",
-                            subtitle = "Evaluating all answers and updating your mastery records via live Gemini AI Logic.",
+                            subtitle = "Evaluating all answers and updating your mastery records via Cogniva AI.",
                             accentColor = accentColor
                         )
                     }

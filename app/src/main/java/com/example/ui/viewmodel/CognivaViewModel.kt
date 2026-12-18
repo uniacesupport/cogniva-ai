@@ -20,10 +20,20 @@ import com.example.data.local.entity.ProblemStepEntity
 import com.example.data.local.entity.TutoringSessionEntity
 import com.example.data.preferences.AppPreferences
 import com.example.data.remote.FirestoreSyncRepository
+import com.example.data.remote.LearningCloudSyncRepository
+import com.example.data.repository.AdaptiveLearningRepository
+import com.example.data.repository.AiEngineConfigRepository
+import com.example.data.repository.AiUsageRepository
 import com.example.data.repository.CognivaRepository
 import com.example.data.repository.CourseCatalogRepository
 import com.example.data.repository.CourseRepository
+import com.example.domain.ai.AiEngineConfig
+import com.example.domain.ai.AiProviderModelScanner
+import com.example.domain.ai.AiProviderType
+import com.example.domain.ai.AiQuotaCheckResult
+import com.example.domain.ai.CognivaBrandSanitizer
 import com.example.domain.ai.CognivaCourse
+import com.example.domain.ai.ConnectionTestResult
 import com.example.domain.ai.CourseCurriculumSkill
 import com.example.domain.ai.CourseCurriculumUnit
 import com.example.domain.ai.CourseFlashcard
@@ -31,6 +41,7 @@ import com.example.domain.ai.CourseOutlinePlan
 import com.example.domain.ai.CourseUnitScope
 import com.example.domain.ai.CurriculumCoverageMode
 import com.example.domain.ai.CurriculumDepth
+import com.example.domain.ai.DailyAiUsageSummary
 import com.example.domain.ai.DrillEvaluationResult
 import com.example.domain.ai.DrillQuestion
 import com.example.domain.ai.DrillType
@@ -39,10 +50,14 @@ import com.example.domain.ai.FirebaseAiGateway
 import com.example.domain.ai.FlashcardRecallStatus
 import com.example.domain.ai.LessonChatMessage
 import com.example.domain.ai.LessonPracticeQuestion
+import com.example.domain.ai.ProviderScanState
 import com.example.domain.ai.StepChoicesResult
 import com.example.domain.engine.DocumentAttachmentProcessor
 import com.example.domain.engine.LessonAdaptiveSupport
 import com.example.domain.engine.LessonCheckpointAttemptState
+import com.example.domain.engine.ReviewQuality
+import com.example.domain.engine.SpacedRepetitionEngine
+import com.example.domain.engine.SpacedRepetitionItem
 import com.example.domain.engine.TutoringFlowSupport
 import com.example.domain.model.AdaptiveRecommendation
 import com.example.domain.model.AttachmentInfo
@@ -51,12 +66,16 @@ import com.example.domain.model.CatalogDepartment
 import com.example.domain.model.CatalogFaculty
 import com.example.domain.model.CatalogSearchEngine
 import com.example.domain.model.ConceptMasterySummary
+import com.example.domain.model.ConceptStruggleProfile
 import com.example.domain.model.CourseAnalyticsOverview
 import com.example.domain.model.CurriculumVersion
 import com.example.domain.model.Discipline
+import com.example.domain.model.ErrorCategory
 import com.example.domain.model.OnboardingResolver
 import com.example.domain.model.OnboardingStartAction
 import com.example.domain.model.SessionState
+import com.example.domain.model.StruggleProfileEngine
+import com.example.domain.model.StruggleSource
 import com.example.domain.model.TutoringMode
 import com.example.domain.model.VerificationStatus
 import com.google.firebase.firestore.FirebaseFirestore
@@ -68,6 +87,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
@@ -245,12 +265,46 @@ class CognivaViewModel(
     private val courseRepository: CourseRepository,
     private val catalogRepository: CourseCatalogRepository,
     private val appPreferences: AppPreferences? = null,
-    private val clearLocalUserCacheOnStart: Boolean = false
+    private val clearLocalUserCacheOnStart: Boolean = false,
+    private val aiEngineConfigRepo: AiEngineConfigRepository? = null,
+    private val learningCloudSync: LearningCloudSyncRepository? = null,
+    private val adaptiveLearningRepo: AdaptiveLearningRepository? = null,
+    private val aiUsageRepo: AiUsageRepository? = null
 ) : ViewModel() {
 
-    val aiAvailable: Boolean = repository.aiGateway.liveAiAvailable
-    val aiStatus: VerificationStatus = repository.aiGateway.capabilityStatus
-    val aiCapabilityNotice: String = repository.aiGateway.capabilityNotice
+    val aiEngineConfig: StateFlow<AiEngineConfig> =
+        aiEngineConfigRepo?.config ?: MutableStateFlow(AiEngineConfig())
+
+    val dailyAiUsage: StateFlow<DailyAiUsageSummary> =
+        aiUsageRepo?.todayUsage ?: MutableStateFlow(DailyAiUsageSummary())
+
+    val aiQuotaStatus: StateFlow<AiQuotaCheckResult> =
+        combine(dailyAiUsage, aiEngineConfig) { _, cfg ->
+            aiUsageRepo?.checkQuota(cfg.budgetConfig) ?: AiQuotaCheckResult()
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AiQuotaCheckResult())
+
+    private val _providerScanStates = MutableStateFlow<Map<AiProviderType, ProviderScanState>>(emptyMap())
+    val providerScanStates: StateFlow<Map<AiProviderType, ProviderScanState>> =
+        _providerScanStates.asStateFlow()
+
+    private val _connectionTestStates = MutableStateFlow<Map<AiProviderType, ConnectionTestResult>>(emptyMap())
+    val connectionTestStates: StateFlow<Map<AiProviderType, ConnectionTestResult>> =
+        _connectionTestStates.asStateFlow()
+
+    private val _isSavingAiEngineConfig = MutableStateFlow(false)
+    val isSavingAiEngineConfig: StateFlow<Boolean> = _isSavingAiEngineConfig.asStateFlow()
+
+    private val _aiEngineSaveStatus = MutableStateFlow<String?>(null)
+    val aiEngineSaveStatus: StateFlow<String?> = _aiEngineSaveStatus.asStateFlow()
+
+    val aiAvailable: Boolean
+        get() = repository.aiGateway.liveAiAvailable
+
+    val aiStatus: VerificationStatus
+        get() = repository.aiGateway.capabilityStatus
+
+    val aiCapabilityNotice: String
+        get() = repository.aiGateway.capabilityNotice
 
     val courses: StateFlow<List<CognivaCourse>> = repository.observeCourses()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -318,6 +372,24 @@ class CognivaViewModel(
     val adaptiveRecommendations: StateFlow<List<AdaptiveRecommendation>> =
         combine(conceptMastery, sessions, knowledgeComponents) { mastery, sess, kcs ->
             repository.generateAdaptiveRecommendations(mastery, sess, kcs)
+        }.flowOn(Dispatchers.Default)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val struggleProfiles: StateFlow<List<ConceptStruggleProfile>> =
+        combine(
+            adaptiveLearningRepo?.struggleEvents ?: MutableStateFlow(emptyList()),
+            learningAttempts
+        ) { events, attempts ->
+            StruggleProfileEngine.buildProfiles(events, attempts)
+        }.flowOn(Dispatchers.Default)
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val spacedRepetitionItems: StateFlow<List<SpacedRepetitionItem>> =
+        adaptiveLearningRepo?.spacedRepetitionItems ?: MutableStateFlow(emptyList())
+
+    val dueSpacedRepetitionItems: StateFlow<List<SpacedRepetitionItem>> =
+        combine(spacedRepetitionItems, struggleProfiles) { items, profiles ->
+            SpacedRepetitionEngine.buildDueQueue(items, profiles)
         }.flowOn(Dispatchers.Default)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -445,11 +517,47 @@ class CognivaViewModel(
                 catalogRepository.startObserving(currentUserId, isAdmin = false)
                 _statusMessage.value = "Cloud profile sync notice: $msg"
             }
+
+            // Hydrate durable learning records (courses, sharded lessons, checkpoints, struggle events, SM-2)
+            learningCloudSync?.fetchFullSnapshot(currentUserId)?.onSuccess { snapshot ->
+                courseRepository.mergeRemoteCourses(snapshot.courses)
+                adaptiveLearningRepo?.mergeRemoteStruggleEvents(snapshot.struggleEvents)
+                adaptiveLearningRepo?.mergeRemoteSpacedRepetition(snapshot.spacedRepetitionItems)
+                if (snapshot.checkpointStatesBySkill.isNotEmpty() && adaptiveLearningRepo != null) {
+                    _checkpointStatesBySkill.value = adaptiveLearningRepo.mergeCheckpointMaps(
+                        local = _checkpointStatesBySkill.value,
+                        remote = snapshot.checkpointStatesBySkill
+                    )
+                }
+            }
+            learningCloudSync?.startRealtimeObservers(
+                userId = currentUserId,
+                onStruggleEvents = { events ->
+                    viewModelScope.launch(Dispatchers.IO) {
+                        adaptiveLearningRepo?.mergeRemoteStruggleEvents(events)
+                    }
+                },
+                onSpacedRepetitionItems = { items ->
+                    viewModelScope.launch(Dispatchers.IO) {
+                        adaptiveLearningRepo?.mergeRemoteSpacedRepetition(items)
+                    }
+                }
+            )
+            aiUsageRepo?.startObserving(currentUserId)
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            courses.collectLatest { list ->
+                adaptiveLearningRepo?.syncCoursesToSpacedRepetition(list, currentUserId)
+            }
         }
     }
 
     override fun onCleared() {
         catalogRepository.stopObserving()
+        aiEngineConfigRepo?.stopObserving()
+        learningCloudSync?.stopRealtimeObservers()
+        aiUsageRepo?.stopObserving()
         super.onCleared()
     }
 
@@ -1635,7 +1743,11 @@ class CognivaViewModel(
             _isEnrollingInCourse.value = true
             val res = catalogRepository.enrollInCourse(currentUserId, course, courseRepository)
             _isEnrollingInCourse.value = false
-            res.onFailure { err ->
+            res.onSuccess { enrolled ->
+                viewModelScope.launch(Dispatchers.IO) {
+                    learningCloudSync?.upsertCourseMetadata(enrolled)
+                }
+            }.onFailure { err ->
                 _statusMessage.value = err.localizedMessage ?: "Enrollment failed."
             }
             onResult(res)
@@ -1656,7 +1768,11 @@ class CognivaViewModel(
                 courseRepository = courseRepository
             )
             _isEnrollingInCourse.value = false
-            res.onFailure { err ->
+            res.onSuccess { updated ->
+                viewModelScope.launch(Dispatchers.IO) {
+                    learningCloudSync?.upsertCourseMetadata(updated)
+                }
+            }.onFailure { err ->
                 _statusMessage.value = err.localizedMessage ?: "Could not update course curriculum."
             }
             onResult(res)
@@ -1776,6 +1892,83 @@ class CognivaViewModel(
     suspend fun adminRefreshCourseAnalytics(courseId: String): Result<CourseAnalyticsOverview?> {
         requireAdminResult().getOrElse { return Result.failure(it) }
         return catalogRepository.refreshCourseAnalytics(courseId)
+    }
+
+    fun scanProviderModels(provider: AiProviderType) {
+        if (!_userProfile.value.isAdmin) return
+        viewModelScope.launch {
+            val existing = _providerScanStates.value[provider] ?: ProviderScanState()
+            _providerScanStates.value = _providerScanStates.value + (
+                provider to existing.copy(isScanning = true, errorMessage = null)
+                )
+            AiProviderModelScanner.scanModels(provider)
+                .onSuccess { scanResult ->
+                    _providerScanStates.value = _providerScanStates.value + (
+                        provider to ProviderScanState(
+                            isScanning = false,
+                            models = scanResult.models,
+                            lastScannedAtMillis = System.currentTimeMillis(),
+                            errorMessage = null,
+                            capabilityNote = scanResult.capabilityNote
+                        )
+                        )
+                }
+                .onFailure { err ->
+                    _providerScanStates.value = _providerScanStates.value + (
+                        provider to existing.copy(
+                            isScanning = false,
+                            errorMessage = err.localizedMessage ?: "Failed to scan ${provider.displayName} models."
+                        )
+                        )
+                }
+        }
+    }
+
+    fun testModelConnection(provider: AiProviderType, modelId: String) {
+        if (!_userProfile.value.isAdmin) return
+        viewModelScope.launch {
+            val result = AiProviderModelScanner.testModelConnection(provider, modelId)
+            _connectionTestStates.value = _connectionTestStates.value + (provider to result)
+        }
+    }
+
+    fun saveAiEngineConfig(
+        newConfig: AiEngineConfig,
+        onComplete: ((Boolean, String?) -> Unit)? = null
+    ) {
+        if (!_userProfile.value.isAdmin) {
+            val msg = "Administrator custom claim required."
+            _aiEngineSaveStatus.value = msg
+            onComplete?.invoke(false, msg)
+            return
+        }
+        val repo = aiEngineConfigRepo ?: run {
+            val msg = "AI configuration repository is unavailable."
+            _aiEngineSaveStatus.value = msg
+            onComplete?.invoke(false, msg)
+            return
+        }
+        viewModelScope.launch {
+            _isSavingAiEngineConfig.value = true
+            _aiEngineSaveStatus.value = null
+            repo.saveConfig(newConfig)
+                .onSuccess {
+                    val activeSel = newConfig.activeSelection()
+                    val msg = "Active AI engine updated to ${newConfig.activeProvider.displayName} (${activeSel.primaryModel})."
+                    _aiEngineSaveStatus.value = msg
+                    onComplete?.invoke(true, msg)
+                }
+                .onFailure { err ->
+                    val msg = err.localizedMessage ?: "Failed to update AI engine configuration."
+                    _aiEngineSaveStatus.value = msg
+                    onComplete?.invoke(false, msg)
+                }
+            _isSavingAiEngineConfig.value = false
+        }
+    }
+
+    fun clearAiEngineSaveStatus() {
+        _aiEngineSaveStatus.value = null
     }
 
     fun openCreateCourse(prefillInput: String = "", attachment: AttachmentInfo? = null) {
@@ -2339,6 +2532,12 @@ class CognivaViewModel(
                 cardId = card.id,
                 status = nextStatus
             )
+            val srId = SpacedRepetitionEngine.itemIdForFlashcard(current.course.id, unit.id, card.id)
+            adaptiveLearningRepo?.gradeSpacedRepetitionItem(
+                itemId = srId,
+                quality = ReviewQuality.fromGotIt(gotIt),
+                profiles = struggleProfiles.value
+            )
             if (persisted != null) {
                 val latest = _courseFlowState.value as? CourseGenerationFlowState.FlashcardReview
                 if (latest != null && latest.course.id == persisted.id && latest.unitIndex == current.unitIndex) {
@@ -2346,6 +2545,80 @@ class CognivaViewModel(
                 }
             }
         }
+    }
+
+    fun gradeSpacedRepetitionItem(itemId: String, quality: ReviewQuality) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val updated = adaptiveLearningRepo?.gradeSpacedRepetitionItem(
+                itemId = itemId,
+                quality = quality,
+                profiles = struggleProfiles.value
+            ) ?: return@launch
+
+            val cId = updated.courseId
+            val uId = updated.unitId
+            val cardId = updated.cardId
+            if (!cId.isNullOrBlank() && !uId.isNullOrBlank() && !cardId.isNullOrBlank()) {
+                val nextStatus = when (quality) {
+                    ReviewQuality.AGAIN, ReviewQuality.HARD -> FlashcardRecallStatus.NEEDS_REVIEW
+                    ReviewQuality.GOOD, ReviewQuality.EASY -> FlashcardRecallStatus.MASTERED
+                }
+                repository.updateUnitFlashcardStatus(cId, uId, cardId, nextStatus)
+            } else {
+                val isCorrect = quality == ReviewQuality.GOOD || quality == ReviewQuality.EASY
+                adaptiveLearningRepo.recordStruggleEvent(
+                    userId = currentUserId,
+                    courseId = updated.courseId,
+                    skillId = updated.skillId,
+                    conceptName = updated.conceptName,
+                    discipline = updated.discipline,
+                    topic = updated.conceptName,
+                    source = StruggleSource.FLASHCARD_RECALL,
+                    isCorrect = isCorrect,
+                    wasIndependent = isCorrect,
+                    errorCategory = if (isCorrect) ErrorCategory.NONE else ErrorCategory.KNOWLEDGE_GAP,
+                    misconceptionDetail = if (!isCorrect) "Daily review rated ${quality.label}" else null
+                )
+            }
+        }
+    }
+
+    fun practiceStruggleConcept(profile: ConceptStruggleProfile) {
+        val targetCourse = courses.value.firstOrNull { course ->
+            course.units.any { unit ->
+                unit.skills.any { skill ->
+                    skill.name.equals(profile.conceptName, ignoreCase = true) ||
+                        skill.name.contains(profile.conceptName, ignoreCase = true)
+                }
+            }
+        }
+        if (targetCourse != null) {
+            targetCourse.units.forEachIndexed { uIdx, unit ->
+                val sIdx = unit.skills.indexOfFirst {
+                    it.name.equals(profile.conceptName, ignoreCase = true) ||
+                        it.name.contains(profile.conceptName, ignoreCase = true)
+                }
+                if (sIdx >= 0) {
+                    openCourseSkillLesson(targetCourse, uIdx, sIdx)
+                    return
+                }
+            }
+        }
+        val matchedKc = knowledgeComponents.value.firstOrNull {
+            it.conceptName.equals(profile.conceptName, ignoreCase = true)
+        }
+        val disc = Discipline.entries.firstOrNull { it.label.equals(profile.discipline, ignoreCase = true) }
+        val drillType = when (profile.dominantErrorCategory) {
+            ErrorCategory.CONCEPTUAL_MISUNDERSTANDING,
+            ErrorCategory.CALCULATION_ERROR -> DrillType.SPOT_THE_ERROR
+            else -> DrillType.ACTIVE_RECALL
+        }
+        startDrill(
+            drillType = drillType,
+            knowledgeComponentId = matchedKc?.id,
+            targetMisconception = profile.topMisconceptions.firstOrNull() ?: profile.conceptName,
+            discipline = disc
+        )
     }
 
     fun shuffleFlashcardDeck() {
@@ -2476,7 +2749,10 @@ class CognivaViewModel(
                 _lessonChatMessagesBySkill.value = _lessonChatMessagesBySkill.value + (skillId to stoppedList)
                 throw e
             } catch (e: Exception) {
-                val errMsg = e.localizedMessage ?: "Unable to reach live Gemini tutor."
+                val errMsg = CognivaBrandSanitizer.sanitizeErrorOrStatus(
+                    e.localizedMessage,
+                    "Unable to reach Cogniva AI tutor."
+                )
                 val failedList = _lessonChatMessagesBySkill.value[skillId].orEmpty().map { item ->
                     if (item.id == assistantMsgId) {
                         item.copy(text = errMsg, isStreaming = false, isError = true)
@@ -2638,6 +2914,14 @@ class CognivaViewModel(
             )
             _checkpointStatesBySkill.value = _checkpointStatesBySkill.value + (skillId to updatedMap)
 
+            viewModelScope.launch(Dispatchers.IO) {
+                learningCloudSync?.upsertSkillCheckpoints(
+                    courseId = current.course.id,
+                    skillId = skillId,
+                    statesByQuestionId = updatedMap
+                )
+            }
+
             if (!evaluation.isCorrect) {
                 val tag = evaluation.diagnosedMisconception ?: question.targetedMisconception
                 if (!tag.isNullOrBlank()) {
@@ -2733,11 +3017,27 @@ class CognivaViewModel(
                     )
                     val courseRepo = CourseRepository(appContext)
                     val catalogRepo = CourseCatalogRepository(firestore)
+                    val aiEngineConfigRepo = AiEngineConfigRepository(firestore)
+                    aiEngineConfigRepo.startObserving(userId)
+                    val learningCloudSync = LearningCloudSyncRepository(firestore)
+                    val adaptiveLearningRepo = AdaptiveLearningRepository(appContext, learningCloudSync)
+                    val aiUsageRepo = AiUsageRepository(firestore)
+                    val aiGateway = FirebaseAiGateway(
+                        configFlow = aiEngineConfigRepo.config,
+                        usageChecker = {
+                            aiUsageRepo.checkQuota(aiEngineConfigRepo.config.value.budgetConfig)
+                        },
+                        usageRecorder = { provider, modelId, taskType, usage, latencyMs, success ->
+                            aiUsageRepo.recordUsage(provider, modelId, taskType, usage, latencyMs, success)
+                        }
+                    )
                     val repository = CognivaRepository(
                         dao = localDb.cognivaDao(),
-                        aiGateway = FirebaseAiGateway(),
+                        aiGateway = aiGateway,
                         firestoreSync = FirestoreSyncRepository(firestore),
-                        courseRepository = courseRepo
+                        courseRepository = courseRepo,
+                        learningCloudSync = learningCloudSync,
+                        adaptiveLearningRepo = adaptiveLearningRepo
                     )
                     val prefs = appContext.getSharedPreferences("cogniva_account_scope", Context.MODE_PRIVATE)
                     val previousUid = prefs.getString("active_uid", null)
@@ -2750,7 +3050,11 @@ class CognivaViewModel(
                         courseRepository = courseRepo,
                         catalogRepository = catalogRepo,
                         appPreferences = AppPreferences(appContext),
-                        clearLocalUserCacheOnStart = switchedAccount
+                        clearLocalUserCacheOnStart = switchedAccount,
+                        aiEngineConfigRepo = aiEngineConfigRepo,
+                        learningCloudSync = learningCloudSync,
+                        adaptiveLearningRepo = adaptiveLearningRepo,
+                        aiUsageRepo = aiUsageRepo
                     )
                 }
             }

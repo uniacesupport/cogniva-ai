@@ -86,11 +86,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.domain.ai.AiEngineConfig
+import com.example.domain.ai.AiProviderType
+import com.example.domain.ai.ConnectionTestResult
 import com.example.domain.ai.CourseCurriculumSkill
 import com.example.domain.ai.CourseCurriculumUnit
 import com.example.domain.ai.CourseOutlinePlan
 import com.example.domain.ai.CourseUnitScope
 import com.example.domain.ai.CurriculumDepth
+import com.example.domain.ai.DailyAiUsageSummary
+import com.example.domain.ai.ProviderScanState
 import com.example.domain.model.CatalogCourse
 import com.example.domain.model.CatalogFaculty
 import com.example.domain.model.CatalogSearchEngine
@@ -108,7 +113,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
-private val ADMIN_TABS = listOf("Courses", "Categories", "Curriculum", "Analytics")
+private val ADMIN_TABS = listOf("Courses", "Categories", "Curriculum", "AI Engine", "Analytics")
 private val ACADEMIC_LEVELS = listOf("Undergraduate", "Postgraduate", "Foundational", "Professional")
 private val FACULTY_ICON_KEYS = listOf("engineering", "mathematics", "physics", "chemistry", "computing", "science")
 
@@ -119,6 +124,15 @@ fun AdminStudioOverlay(
     courses: List<CatalogCourse>,
     analyticsByCourse: Map<String, CourseAnalyticsOverview>,
     isAiAvailable: Boolean,
+    aiEngineConfig: AiEngineConfig = AiEngineConfig(),
+    dailyAiUsage: DailyAiUsageSummary = DailyAiUsageSummary(),
+    providerScanStates: Map<AiProviderType, ProviderScanState> = emptyMap(),
+    connectionTestStates: Map<AiProviderType, ConnectionTestResult> = emptyMap(),
+    isSavingAiConfig: Boolean = false,
+    aiConfigSaveStatus: String? = null,
+    onScanProviderModels: (AiProviderType) -> Unit = {},
+    onTestModelConnection: (AiProviderType, String) -> Unit = { _, _ -> },
+    onSaveAiEngineConfig: (AiEngineConfig) -> Unit = {},
     onBack: () -> Unit,
     onSaveFaculty: suspend (CatalogFaculty, isNew: Boolean) -> Result<Unit>,
     onArchiveFaculty: suspend (facultyId: String, archived: Boolean) -> Result<Unit>,
@@ -383,6 +397,7 @@ fun AdminStudioOverlay(
                         courses = courses,
                         initialCourseId = inspectCourseId,
                         isAiAvailable = isAiAvailable,
+                        activeProvider = aiEngineConfig.activeProvider,
                         onLoadVersions = onLoadCurriculumVersions,
                         onGenerateDraft = onGenerateDraftCurriculum,
                         onSaveDraft = onSaveDraftCurriculum,
@@ -390,7 +405,21 @@ fun AdminStudioOverlay(
                         onFeedback = ::showFeedback
                     )
 
-                    3 -> AdminAnalyticsTab(
+                    3 -> AdminAiEngineTab(
+                        liveConfig = aiEngineConfig,
+                        providerScanStates = providerScanStates,
+                        connectionTestStates = connectionTestStates,
+                        isSaving = isSavingAiConfig,
+                        saveStatusMessage = aiConfigSaveStatus,
+                        onScanProviderModels = onScanProviderModels,
+                        onTestModelConnection = onTestModelConnection,
+                        onSaveAiEngineConfig = { newConfig ->
+                            onSaveAiEngineConfig(newConfig)
+                        },
+                        dailyAiUsage = dailyAiUsage
+                    )
+
+                    4 -> AdminAnalyticsTab(
                         faculties = faculties,
                         courses = courses,
                         analyticsByCourse = analyticsByCourse,
@@ -1093,6 +1122,7 @@ private fun AdminCurriculumInspectorTab(
     courses: List<CatalogCourse>,
     initialCourseId: String?,
     isAiAvailable: Boolean,
+    activeProvider: AiProviderType,
     onLoadVersions: suspend (courseId: String) -> Result<List<CurriculumVersion>>,
     onGenerateDraft: suspend (CatalogCourse, CurriculumDepth, CourseUnitScope, String?) -> CourseOutlinePlan,
     onSaveDraft: suspend (
@@ -1269,16 +1299,16 @@ private fun AdminCurriculumInspectorTab(
                         val nextVer = (versions.maxOfOrNull { it.versionNumber } ?: 0) + 1
                         activeVersionId = null
                         activeVersionNumber = nextVer
-                        activeGeneratedBy = "gemini"
+                        activeGeneratedBy = activeProvider.id
                         editableModules = plan.units
                         lastGeneratedDepth = selectedDepth
                         lastGeneratedScope = selectedUnitScope
                         onFeedback(
-                            "Generated Gemini draft v$nextVer (${selectedDepth.label} · ${selectedUnitScope.label}). Review modules below before saving or publishing.",
+                            "Generated ${activeProvider.shortLabel} draft v$nextVer (${selectedDepth.label} · ${selectedUnitScope.label}). Review modules below before saving or publishing.",
                             false
                         )
                     } else {
-                        onFeedback(plan.errorMessage ?: "Gemini could not generate a curriculum draft.", true)
+                        onFeedback(plan.errorMessage ?: "${activeProvider.shortLabel} could not generate a curriculum draft.", true)
                     }
                     isBusy = false
                 }
@@ -1375,7 +1405,7 @@ private fun AdminCurriculumInspectorTab(
         if (!isAiAvailable) {
             item {
                 Text(
-                    text = "Live Gemini AI is currently unavailable; you can still author and publish modules manually.",
+                    text = "Live AI engine is currently unavailable; you can still author and publish modules manually.",
                     style = MaterialTheme.typography.bodySmall,
                     color = StatusPartialAmber
                 )

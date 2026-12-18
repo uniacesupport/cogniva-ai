@@ -189,7 +189,7 @@ private fun DrillLoadingContent(
                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
                 )
                 Text(
-                    text = "Live Gemini AI Logic is building a targeted diagnostic challenge grounded in your actual study history...",
+                    text = "Cogniva AI is building a targeted diagnostic challenge grounded in your actual study history...",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     lineHeight = MaterialTheme.typography.bodyMedium.lineHeight
@@ -322,7 +322,7 @@ private fun DrillActiveContent(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = question.errorMessage ?: "Dynamic recall drills require live Gemini AI. Static substitution is disabled under Cogniva's ZeroMock Policy.",
+                            text = question.errorMessage ?: "Dynamic recall drills require live Cogniva AI. Static substitution is disabled under Cogniva's ZeroMock Policy.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

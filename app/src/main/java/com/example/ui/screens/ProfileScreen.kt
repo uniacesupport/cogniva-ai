@@ -406,7 +406,7 @@ fun ProfileScreen(
                     icon = Icons.Outlined.VerifiedUser,
                     title = "AI & Sync Status",
                     subtitle = if (aiStatus == VerificationStatus.VERIFIED) {
-                        "Live Gemini AI & Cloud Sync active"
+                        "Live Cogniva AI & Cloud Sync active"
                     } else {
                         "Status: ${aiStatus.label}"
                     },
@@ -871,7 +871,7 @@ private fun AiStatusDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Gemini AI & Vision OCR", style = MaterialTheme.typography.titleSmall)
+                    Text("Cogniva AI & Vision OCR", style = MaterialTheme.typography.titleSmall)
                     VerificationBadge(status = aiStatus)
                 }
                 Text(

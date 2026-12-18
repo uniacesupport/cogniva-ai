@@ -110,6 +110,95 @@ class CourseRepository(
         }
     }
 
+    suspend fun clearLocalCourses() = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            if (coursesFile.exists()) {
+                coursesFile.delete()
+            }
+            _courses.value = emptyList()
+        }
+    }
+
+    /**
+     * Merges remote Firestore courses into the local cache without overwriting newer local
+     * updates, unioning dynamically generated examples and monotonic skill mastery.
+     */
+    suspend fun mergeRemoteCourses(remoteCourses: List<CognivaCourse>): List<CognivaCourse> =
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                if (remoteCourses.isEmpty()) return@withLock _courses.value
+                val byId = _courses.value.associateBy { it.id }.toMutableMap()
+                remoteCourses.forEach { remote ->
+                    val local = byId[remote.id]
+                    byId[remote.id] = if (local == null) {
+                        remote
+                    } else {
+                        mergeSingleCourse(local = local, remote = remote)
+                    }
+                }
+                val merged = byId.values.sortedByDescending { it.updatedAt }
+                writeCoursesToFileLocked(merged)
+                _courses.value = merged
+                merged
+            }
+        }
+
+    private fun mergeSingleCourse(local: CognivaCourse, remote: CognivaCourse): CognivaCourse {
+        val primary = if (remote.updatedAt > local.updatedAt) remote else local
+        val secondary = if (primary === remote) local else remote
+
+        val secUnitsById = secondary.units.associateBy { it.id }
+        val mergedUnits = primary.units.map { unit ->
+            val secUnit = secUnitsById[unit.id] ?: return@map unit
+            val secSkillsById = secUnit.skills.associateBy { it.id }
+            val mergedSkills = unit.skills.map { skill ->
+                val secSkill = secSkillsById[skill.id] ?: return@map skill
+                val mergedLesson = mergeSkillLessons(skill.lesson, secSkill.lesson)
+                skill.copy(lesson = mergedLesson)
+            }
+            val secCardsById = secUnit.flashcards.associateBy { it.id }
+            val mergedCards = if (unit.flashcards.isNotEmpty()) {
+                unit.flashcards.map { fc ->
+                    val other = secCardsById[fc.id]
+                    if (other != null &&
+                        fc.recallStatus == FlashcardRecallStatus.UNREVIEWED &&
+                        other.recallStatus != FlashcardRecallStatus.UNREVIEWED
+                    ) {
+                        fc.copy(recallStatus = other.recallStatus)
+                    } else {
+                        fc
+                    }
+                }
+            } else {
+                secUnit.flashcards
+            }
+            unit.copy(skills = mergedSkills, flashcards = mergedCards)
+        }
+        return primary.copy(
+            units = mergedUnits,
+            masteredSkillIds = primary.masteredSkillIds + secondary.masteredSkillIds,
+            updatedAt = maxOf(local.updatedAt, remote.updatedAt)
+        )
+    }
+
+    private fun mergeSkillLessons(a: CourseSkillLesson?, b: CourseSkillLesson?): CourseSkillLesson? {
+        if (a == null) return b
+        if (b == null) return a
+        val newer = if (b.generatedAt > a.generatedAt) b else a
+        val older = if (newer === b) a else b
+        val combinedExamples = linkedMapOf<String, LessonExample>()
+        newer.resolvedExamples().forEach { combinedExamples[it.id] = it }
+        older.resolvedExamples().forEach { ex ->
+            val duplicatePrompt = combinedExamples.values.any {
+                it.contextOrPrompt.equals(ex.contextOrPrompt, ignoreCase = true)
+            }
+            if (!combinedExamples.containsKey(ex.id) && !duplicatePrompt) {
+                combinedExamples[ex.id] = ex
+            }
+        }
+        return newer.copy(examples = combinedExamples.values.toList())
+    }
+
     suspend fun toggleSkillMastered(courseId: String, skillId: String): CognivaCourse? = withContext(Dispatchers.IO) {
         mutex.withLock {
             val current = _courses.value.toMutableList()
@@ -329,150 +418,13 @@ class CourseRepository(
         }
     }
 
-    private fun serializeCourse(c: CognivaCourse): JSONObject {
-        val obj = JSONObject()
-        obj.put("id", c.id)
-        obj.put("courseTitle", c.courseTitle)
-        obj.put("discipline", c.discipline.name)
-        obj.put("sourceText", c.sourceText)
-        obj.put("createdAt", c.createdAt)
-        obj.put("updatedAt", c.updatedAt)
-        obj.put("catalogCourseId", c.catalogCourseId ?: JSONObject.NULL)
-        obj.put("enrolledCurriculumVersionId", c.enrolledCurriculumVersionId ?: JSONObject.NULL)
-
-        val masteredArr = JSONArray()
-        for (m in c.masteredSkillIds) {
-            masteredArr.put(m)
-        }
-        obj.put("masteredSkillIds", masteredArr)
-
-        val unitsArr = JSONArray()
-        for (u in c.units) {
-            val uObj = JSONObject()
-            uObj.put("id", u.id)
-            uObj.put("unitNumber", u.unitNumber)
-            uObj.put("title", u.title)
-            val skillsArr = JSONArray()
-            for (s in u.skills) {
-                val sObj = JSONObject()
-                sObj.put("id", s.id)
-                sObj.put("name", s.name)
-                sObj.put("description", s.description)
-                sObj.put("formulaSnippet", s.formulaSnippet ?: JSONObject.NULL)
-                sObj.put("isSelected", s.isSelected)
-                s.lesson?.let { lesson ->
-                    sObj.put("lesson", serializeLesson(lesson))
-                }
-                skillsArr.put(sObj)
-            }
-            uObj.put("skills", skillsArr)
-            if (u.flashcards.isNotEmpty()) {
-                val flashcardsArr = JSONArray()
-                for (fc in u.flashcards) {
-                    flashcardsArr.put(serializeFlashcard(fc))
-                }
-                uObj.put("flashcards", flashcardsArr)
-            }
-            unitsArr.put(uObj)
-        }
-        obj.put("units", unitsArr)
-        return obj
-    }
+    private fun serializeCourse(c: CognivaCourse): JSONObject = serializeCourseToJson(c)
 
     private fun parseCoursesJson(json: String): List<CognivaCourse> {
         val list = mutableListOf<CognivaCourse>()
         val array = JSONArray(json)
         for (i in 0 until array.length()) {
-            val cObj = array.getJSONObject(i)
-            val id = cObj.getString("id")
-            val courseTitle = cObj.getString("courseTitle")
-            val disciplineName = cObj.optString("discipline", Discipline.MATHEMATICS.name)
-            val discipline = try {
-                Discipline.valueOf(disciplineName)
-            } catch (e: Exception) {
-                Discipline.MATHEMATICS
-            }
-            val sourceText = cObj.optString("sourceText", "")
-            val createdAt = cObj.optLong("createdAt", System.currentTimeMillis())
-            val updatedAt = cObj.optLong("updatedAt", createdAt)
-            val catalogCourseId = if (cObj.isNull("catalogCourseId")) {
-                null
-            } else {
-                cObj.optString("catalogCourseId", "").trim().takeIf { it.isNotEmpty() }
-            }
-            val enrolledCurriculumVersionId = if (cObj.isNull("enrolledCurriculumVersionId")) {
-                null
-            } else {
-                cObj.optString("enrolledCurriculumVersionId", "").trim().takeIf { it.isNotEmpty() }
-            }
-
-            val masteredSet = mutableSetOf<String>()
-            val masteredArr = cObj.optJSONArray("masteredSkillIds") ?: JSONArray()
-            for (m in 0 until masteredArr.length()) {
-                masteredSet.add(masteredArr.getString(m))
-            }
-
-            val unitsList = mutableListOf<CourseCurriculumUnit>()
-            val unitsArr = cObj.optJSONArray("units") ?: JSONArray()
-            for (j in 0 until unitsArr.length()) {
-                val uObj = unitsArr.getJSONObject(j)
-                val uId = uObj.optString("id", "unit_${j + 1}")
-                val unitNumber = uObj.optInt("unitNumber", j + 1)
-                val uTitle = uObj.optString("title", "Unit $unitNumber")
-                val skillsList = mutableListOf<CourseCurriculumSkill>()
-                val skillsArr = uObj.optJSONArray("skills") ?: JSONArray()
-                for (k in 0 until skillsArr.length()) {
-                    val sObj = skillsArr.getJSONObject(k)
-                    val sId = sObj.optString("id", "skill_${unitNumber}_$k")
-                    val sName = sObj.optString("name", "Skill ${k + 1}")
-                    val description = sObj.optString("description", "")
-                    val formula = if (sObj.isNull("formulaSnippet")) null else sObj.optString("formulaSnippet", null)
-                    val isSelected = sObj.optBoolean("isSelected", true)
-                    val lesson = sObj.optJSONObject("lesson")?.let { parseLesson(it) }
-                    skillsList.add(
-                        CourseCurriculumSkill(
-                            id = sId,
-                            name = sName,
-                            description = description,
-                            formulaSnippet = formula,
-                            isSelected = isSelected,
-                            lesson = lesson
-                        )
-                    )
-                }
-                val flashcardsList = mutableListOf<CourseFlashcard>()
-                val flashcardsArr = uObj.optJSONArray("flashcards")
-                if (flashcardsArr != null) {
-                    for (fIdx in 0 until flashcardsArr.length()) {
-                        val fcObj = flashcardsArr.optJSONObject(fIdx) ?: continue
-                        parseFlashcard(fcObj)?.let { flashcardsList.add(it) }
-                    }
-                }
-                unitsList.add(
-                    CourseCurriculumUnit(
-                        id = uId,
-                        unitNumber = unitNumber,
-                        title = uTitle,
-                        skills = skillsList,
-                        flashcards = flashcardsList
-                    )
-                )
-            }
-
-            list.add(
-                CognivaCourse(
-                    id = id,
-                    courseTitle = courseTitle,
-                    discipline = discipline,
-                    sourceText = sourceText,
-                    units = unitsList,
-                    masteredSkillIds = masteredSet,
-                    createdAt = createdAt,
-                    updatedAt = updatedAt,
-                    catalogCourseId = catalogCourseId,
-                    enrolledCurriculumVersionId = enrolledCurriculumVersionId
-                )
-            )
+            list.add(parseCourseFromJson(array.getJSONObject(i)))
         }
         return list
     }
@@ -483,48 +435,192 @@ class CourseRepository(
     private fun parseLesson(lObj: JSONObject): CourseSkillLesson? =
         parseSkillLessonFromJson(lObj)
 
-    private fun serializeFlashcard(card: CourseFlashcard): JSONObject {
-        val fObj = JSONObject()
-        fObj.put("id", card.id)
-        fObj.put("skillName", card.skillName)
-        fObj.put("cardType", card.cardType)
-        fObj.put("frontPrompt", card.frontPrompt)
-        fObj.put("hint", card.hint)
-        fObj.put("backAnswer", card.backAnswer)
-        fObj.put("formulaNote", card.formulaNote ?: JSONObject.NULL)
-        fObj.put("recallStatus", card.recallStatus.name)
-        return fObj
+    private fun serializeFlashcard(card: CourseFlashcard): JSONObject = serializeFlashcardToJson(card)
+
+    private fun parseFlashcard(fObj: JSONObject): CourseFlashcard? = parseFlashcardFromJson(fObj)
+}
+
+internal fun serializeCourseToJson(c: CognivaCourse): JSONObject {
+    val obj = JSONObject()
+    obj.put("id", c.id)
+    obj.put("courseTitle", c.courseTitle)
+    obj.put("discipline", c.discipline.name)
+    obj.put("sourceText", c.sourceText)
+    obj.put("createdAt", c.createdAt)
+    obj.put("updatedAt", c.updatedAt)
+    obj.put("catalogCourseId", c.catalogCourseId ?: JSONObject.NULL)
+    obj.put("enrolledCurriculumVersionId", c.enrolledCurriculumVersionId ?: JSONObject.NULL)
+
+    val masteredArr = JSONArray()
+    for (m in c.masteredSkillIds) {
+        masteredArr.put(m)
+    }
+    obj.put("masteredSkillIds", masteredArr)
+
+    val unitsArr = JSONArray()
+    for (u in c.units) {
+        val uObj = JSONObject()
+        uObj.put("id", u.id)
+        uObj.put("unitNumber", u.unitNumber)
+        uObj.put("title", u.title)
+        val skillsArr = JSONArray()
+        for (s in u.skills) {
+            val sObj = JSONObject()
+            sObj.put("id", s.id)
+            sObj.put("name", s.name)
+            sObj.put("description", s.description)
+            sObj.put("formulaSnippet", s.formulaSnippet ?: JSONObject.NULL)
+            sObj.put("isSelected", s.isSelected)
+            s.lesson?.let { lesson ->
+                sObj.put("lesson", serializeSkillLessonToJson(lesson))
+            }
+            skillsArr.put(sObj)
+        }
+        uObj.put("skills", skillsArr)
+        if (u.flashcards.isNotEmpty()) {
+            val flashcardsArr = JSONArray()
+            for (fc in u.flashcards) {
+                flashcardsArr.put(serializeFlashcardToJson(fc))
+            }
+            uObj.put("flashcards", flashcardsArr)
+        }
+        unitsArr.put(uObj)
+    }
+    obj.put("units", unitsArr)
+    return obj
+}
+
+internal fun parseCourseFromJson(cObj: JSONObject): CognivaCourse {
+    val id = cObj.getString("id")
+    val courseTitle = cObj.getString("courseTitle")
+    val disciplineName = cObj.optString("discipline", Discipline.MATHEMATICS.name)
+    val discipline = try {
+        Discipline.valueOf(disciplineName)
+    } catch (_: Exception) {
+        Discipline.MATHEMATICS
+    }
+    val sourceText = cObj.optString("sourceText", "")
+    val createdAt = cObj.optLong("createdAt", System.currentTimeMillis())
+    val updatedAt = cObj.optLong("updatedAt", createdAt)
+    val catalogCourseId = if (cObj.isNull("catalogCourseId")) {
+        null
+    } else {
+        cObj.optString("catalogCourseId", "").trim().takeIf { it.isNotEmpty() }
+    }
+    val enrolledCurriculumVersionId = if (cObj.isNull("enrolledCurriculumVersionId")) {
+        null
+    } else {
+        cObj.optString("enrolledCurriculumVersionId", "").trim().takeIf { it.isNotEmpty() }
     }
 
-    private fun parseFlashcard(fObj: JSONObject): CourseFlashcard? {
-        val front = fObj.optString("frontPrompt", "").trim()
-        val back = fObj.optString("backAnswer", "").trim()
-        if (front.isBlank() || back.isBlank()) return null
+    val masteredSet = mutableSetOf<String>()
+    val masteredArr = cObj.optJSONArray("masteredSkillIds") ?: JSONArray()
+    for (m in 0 until masteredArr.length()) {
+        masteredSet.add(masteredArr.getString(m))
+    }
 
-        val statusName = fObj.optString("recallStatus", FlashcardRecallStatus.UNREVIEWED.name)
-        val recallStatus = try {
-            FlashcardRecallStatus.valueOf(statusName)
-        } catch (e: Exception) {
-            FlashcardRecallStatus.UNREVIEWED
+    val unitsList = mutableListOf<CourseCurriculumUnit>()
+    val unitsArr = cObj.optJSONArray("units") ?: JSONArray()
+    for (j in 0 until unitsArr.length()) {
+        val uObj = unitsArr.getJSONObject(j)
+        val uId = uObj.optString("id", "unit_${j + 1}")
+        val unitNumber = uObj.optInt("unitNumber", j + 1)
+        val uTitle = uObj.optString("title", "Unit $unitNumber")
+        val skillsList = mutableListOf<CourseCurriculumSkill>()
+        val skillsArr = uObj.optJSONArray("skills") ?: JSONArray()
+        for (k in 0 until skillsArr.length()) {
+            val sObj = skillsArr.getJSONObject(k)
+            val sId = sObj.optString("id", "skill_${unitNumber}_$k")
+            val sName = sObj.optString("name", "Skill ${k + 1}")
+            val description = sObj.optString("description", "")
+            val formula = if (sObj.isNull("formulaSnippet")) null else sObj.optString("formulaSnippet", null)
+            val isSelected = sObj.optBoolean("isSelected", true)
+            val lesson = sObj.optJSONObject("lesson")?.let { parseSkillLessonFromJson(it) }
+            skillsList.add(
+                CourseCurriculumSkill(
+                    id = sId,
+                    name = sName,
+                    description = description,
+                    formulaSnippet = formula,
+                    isSelected = isSelected,
+                    lesson = lesson
+                )
+            )
         }
-
-        val formulaNote = if (fObj.isNull("formulaNote")) {
-            null
-        } else {
-            fObj.optString("formulaNote", "").trim().takeIf { it.isNotEmpty() }
+        val flashcardsList = mutableListOf<CourseFlashcard>()
+        val flashcardsArr = uObj.optJSONArray("flashcards")
+        if (flashcardsArr != null) {
+            for (fIdx in 0 until flashcardsArr.length()) {
+                val fcObj = flashcardsArr.optJSONObject(fIdx) ?: continue
+                parseFlashcardFromJson(fcObj)?.let { flashcardsList.add(it) }
+            }
         }
-
-        return CourseFlashcard(
-            id = fObj.optString("id", "fc_${front.hashCode()}"),
-            skillName = fObj.optString("skillName", ""),
-            cardType = fObj.optString("cardType", "Concept Recall"),
-            frontPrompt = front,
-            hint = fObj.optString("hint", ""),
-            backAnswer = back,
-            formulaNote = formulaNote,
-            recallStatus = recallStatus
+        unitsList.add(
+            CourseCurriculumUnit(
+                id = uId,
+                unitNumber = unitNumber,
+                title = uTitle,
+                skills = skillsList,
+                flashcards = flashcardsList
+            )
         )
     }
+
+    return CognivaCourse(
+        id = id,
+        courseTitle = courseTitle,
+        discipline = discipline,
+        sourceText = sourceText,
+        units = unitsList,
+        masteredSkillIds = masteredSet,
+        createdAt = createdAt,
+        updatedAt = updatedAt,
+        catalogCourseId = catalogCourseId,
+        enrolledCurriculumVersionId = enrolledCurriculumVersionId
+    )
+}
+
+private fun serializeFlashcardToJson(card: CourseFlashcard): JSONObject {
+    val fObj = JSONObject()
+    fObj.put("id", card.id)
+    fObj.put("skillName", card.skillName)
+    fObj.put("cardType", card.cardType)
+    fObj.put("frontPrompt", card.frontPrompt)
+    fObj.put("hint", card.hint)
+    fObj.put("backAnswer", card.backAnswer)
+    fObj.put("formulaNote", card.formulaNote ?: JSONObject.NULL)
+    fObj.put("recallStatus", card.recallStatus.name)
+    return fObj
+}
+
+private fun parseFlashcardFromJson(fObj: JSONObject): CourseFlashcard? {
+    val front = fObj.optString("frontPrompt", "").trim()
+    val back = fObj.optString("backAnswer", "").trim()
+    if (front.isBlank() || back.isBlank()) return null
+
+    val statusName = fObj.optString("recallStatus", FlashcardRecallStatus.UNREVIEWED.name)
+    val recallStatus = try {
+        FlashcardRecallStatus.valueOf(statusName)
+    } catch (_: Exception) {
+        FlashcardRecallStatus.UNREVIEWED
+    }
+
+    val formulaNote = if (fObj.isNull("formulaNote")) {
+        null
+    } else {
+        fObj.optString("formulaNote", "").trim().takeIf { it.isNotEmpty() }
+    }
+
+    return CourseFlashcard(
+        id = fObj.optString("id", "fc_${front.hashCode()}"),
+        skillName = fObj.optString("skillName", ""),
+        cardType = fObj.optString("cardType", "Concept Recall"),
+        frontPrompt = front,
+        hint = fObj.optString("hint", ""),
+        backAnswer = back,
+        formulaNote = formulaNote,
+        recallStatus = recallStatus
+    )
 }
 
 internal fun serializeSkillLessonToJson(lesson: CourseSkillLesson): JSONObject {

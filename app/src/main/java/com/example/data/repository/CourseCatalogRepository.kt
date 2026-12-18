@@ -657,7 +657,10 @@ class CourseCatalogRepository(
                 .collection("curriculumVersions")
                 .document(targetId)
             val exists = if (!versionId.isNullOrBlank()) docRef.get().await().exists() else false
-            val safeGeneratedBy = if (generatedBy == "admin") "admin" else "gemini"
+            val safeGeneratedBy = when (generatedBy.lowercase()) {
+                "admin", "gemini", "groq", "mistral", "cogniva_ai" -> generatedBy.lowercase()
+                else -> "cogniva_ai"
+            }
             if (exists) {
                 docRef.update(
                     mapOf(
@@ -717,7 +720,10 @@ class CourseCatalogRepository(
         val path = "courses/$courseId/curriculumVersions/$targetId"
         return try {
             val serialized = serializeModules(modules)
-            val safeGeneratedBy = if (generatedBy == "admin") "admin" else "gemini"
+            val safeGeneratedBy = when (generatedBy.lowercase()) {
+                "admin", "gemini", "groq", "mistral", "cogniva_ai" -> generatedBy.lowercase()
+                else -> "cogniva_ai"
+            }
             val versionRef = db.collection("courses")
                 .document(courseId)
                 .collection("curriculumVersions")

@@ -62,19 +62,28 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.UUID
 
+import com.example.data.remote.LearningCloudSyncRepository
+import com.example.domain.model.ErrorCategory
+import com.example.domain.model.StruggleProfileEngine
+import com.example.domain.model.StruggleSource
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+
 private const val REPO_TAG = "CognivaRepository"
 
 class CognivaRepository(
     private val dao: CognivaDao,
     val aiGateway: CognivaAiGateway,
     private val firestoreSync: FirestoreSyncRepository? = null,
-    val courseRepository: CourseRepository? = null
+    val courseRepository: CourseRepository? = null,
+    val learningCloudSync: LearningCloudSyncRepository? = null,
+    val adaptiveLearningRepo: AdaptiveLearningRepository? = null
 ) {
     private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val syncChannel = Channel<suspend () -> Unit>(Channel.UNLIMITED)
 
     init {
-        if (firestoreSync != null) {
+        if (firestoreSync != null || learningCloudSync != null) {
             syncScope.launch {
                 for (task in syncChannel) {
                     try {
@@ -88,13 +97,64 @@ class CognivaRepository(
     }
 
     private fun enqueueSync(block: suspend () -> Unit) {
-        if (firestoreSync == null) return
+        if (firestoreSync == null && learningCloudSync == null) return
         syncChannel.trySend(block)
+    }
+
+    private fun activeUserId(): String =
+        Firebase.auth.currentUser?.uid ?: "local"
+
+    private suspend fun recordUnifiedStruggle(
+        courseId: String? = null,
+        skillId: String? = null,
+        conceptName: String,
+        discipline: String,
+        topic: String,
+        source: StruggleSource,
+        isCorrect: Boolean,
+        wasIndependent: Boolean,
+        rawCategory: String? = null,
+        misconception: String? = null,
+        methodCorrect: Boolean? = null,
+        calculationCorrect: Boolean? = null,
+        unitCorrect: Boolean? = null,
+        missingInformation: String? = null,
+        usedHintOrClarification: Boolean = false
+    ) {
+        val adaptive = adaptiveLearningRepo ?: return
+        val category = if (isCorrect && wasIndependent) {
+            ErrorCategory.NONE
+        } else {
+            ErrorCategory.classify(
+                rawCategory = rawCategory,
+                misconception = misconception,
+                methodCorrect = methodCorrect,
+                calculationCorrect = calculationCorrect,
+                unitCorrect = unitCorrect,
+                missingInformation = missingInformation,
+                usedHintOrClarification = usedHintOrClarification
+            )
+        }
+        adaptive.recordStruggleEvent(
+            userId = activeUserId(),
+            courseId = courseId,
+            skillId = skillId,
+            conceptName = conceptName,
+            discipline = discipline,
+            topic = topic,
+            source = source,
+            isCorrect = isCorrect,
+            wasIndependent = wasIndependent,
+            errorCategory = category,
+            misconceptionDetail = misconception ?: missingInformation?.takeIf { it.isNotBlank() }
+        )
     }
 
     suspend fun clearUserScopedLocalCache() {
         dao.clearAllSessions()
         dao.clearAllKnowledge()
+        courseRepository?.clearLocalCourses()
+        adaptiveLearningRepo?.clearLocalCaches()
     }
 
     suspend fun syncRemoteStateOnSignIn(displayName: String?): Result<RemoteUserProfile?> {
@@ -932,6 +992,15 @@ class CognivaRepository(
                     misconceptionTag = plan.diagnosedMisconception
                 )
             )
+            recordUnifiedStruggle(
+                conceptName = matchedKc?.conceptName ?: session.topic,
+                discipline = session.discipline,
+                topic = session.topic,
+                source = StruggleSource.SOCRATIC_TUTORING,
+                isCorrect = false,
+                wasIndependent = true,
+                misconception = plan.diagnosedMisconception
+            )
         }
     }
 
@@ -1051,21 +1120,37 @@ class CognivaRepository(
                 stepAssistance == AssistanceType.HINT ||
                 stepAssistance == AssistanceType.REVEALED
             val usedClarification = stepAssistance == AssistanceType.CLARIFICATION
+            val isCorrectOutcome = progression.classification == ResponseClassification.CORRECT
+            val resolvedConcept = matchedKc?.conceptName ?: session.topic
             insertAndSyncLearningAttempt(
                 LearningAttemptEntity(
                     sessionId = sessionId,
                     knowledgeComponentId = updatedStepForAssistance.knowledgeComponentId ?: "kc_general",
-                    conceptName = matchedKc?.conceptName ?: session.topic,
+                    conceptName = resolvedConcept,
                     discipline = session.discipline,
                     topic = session.topic,
                     isEligibleIndependent = isIndependent,
-                    isCorrect = progression.classification == ResponseClassification.CORRECT,
+                    isCorrect = isCorrectOutcome,
                     usedHint = usedHint,
                     maxHintLevel = updatedStepForAssistance.hintsUsedForStep,
                     clarificationRequested = usedClarification,
                     misconceptionTag = eval.diagnosedMisconception,
                     assistanceType = stepAssistance.name
                 )
+            )
+            recordUnifiedStruggle(
+                conceptName = resolvedConcept,
+                discipline = session.discipline,
+                topic = session.topic,
+                source = StruggleSource.SOCRATIC_TUTORING,
+                isCorrect = isCorrectOutcome,
+                wasIndependent = isIndependent,
+                misconception = eval.diagnosedMisconception,
+                methodCorrect = eval.methodCorrect,
+                calculationCorrect = eval.calculationCorrect,
+                unitCorrect = eval.unitCorrect,
+                missingInformation = eval.missingInformation,
+                usedHintOrClarification = usedHint || usedClarification
             )
         }
 
@@ -1502,6 +1587,15 @@ class CognivaRepository(
                 assistanceType = dominantAssistance.name
             )
         )
+        recordUnifiedStruggle(
+            conceptName = resolvedConceptName,
+            discipline = session.discipline,
+            topic = session.topic,
+            source = StruggleSource.SOCRATIC_TUTORING,
+            isCorrect = true,
+            wasIndependent = allIndependent,
+            usedHintOrClarification = !allIndependent
+        )
 
         val completionLabel = if (allIndependent) {
             "Completed Independently"
@@ -1698,11 +1792,12 @@ class CognivaRepository(
             )
         )
 
+        val resolvedRevealConcept = matchedKc?.conceptName ?: session.topic
         insertAndSyncLearningAttempt(
             LearningAttemptEntity(
                 sessionId = sessionId,
                 knowledgeComponentId = currentStep.knowledgeComponentId ?: "kc_general",
-                conceptName = matchedKc?.conceptName ?: session.topic,
+                conceptName = resolvedRevealConcept,
                 discipline = session.discipline,
                 topic = session.topic,
                 isEligibleIndependent = false,
@@ -1713,6 +1808,16 @@ class CognivaRepository(
                 misconceptionTag = misconceptionTag,
                 assistanceType = AssistanceType.REVEALED.name
             )
+        )
+        recordUnifiedStruggle(
+            conceptName = resolvedRevealConcept,
+            discipline = session.discipline,
+            topic = session.topic,
+            source = StruggleSource.SOCRATIC_TUTORING,
+            isCorrect = false,
+            wasIndependent = false,
+            misconception = misconceptionTag,
+            usedHintOrClarification = true
         )
 
         insertAndSyncDialogueTurn(
@@ -2231,7 +2336,10 @@ class CognivaRepository(
                 if (matchingCourse != null) {
                     val matchingSkill = TutoringFlowSupport.findMatchingCourseSkill(matchingCourse, kc.conceptName)
                     if (matchingSkill != null && matchingSkill.id !in matchingCourse.masteredSkillIds) {
-                        courseRepository.setSkillMastered(matchingCourse.id, matchingSkill.id, isMastered = true)
+                        val updatedCourse = courseRepository.setSkillMastered(matchingCourse.id, matchingSkill.id, isMastered = true)
+                        if (updatedCourse != null && learningCloudSync != null) {
+                            enqueueSync { learningCloudSync.upsertCourseMetadata(updatedCourse) }
+                        }
                     }
                 }
             }
@@ -2266,6 +2374,7 @@ class CognivaRepository(
         )
         insertAndSyncDialogueTurn(tutorTurn)
 
+        val drillMisconception = if (!evaluation.isCorrect) evaluation.diagnosedMisconception ?: drill.targetedMisconception else null
         val attempt = LearningAttemptEntity(
             sessionId = sessionId,
             knowledgeComponentId = drill.knowledgeComponentId ?: "kc_drill_${drill.discipline.name.lowercase(Locale.ROOT)}",
@@ -2277,10 +2386,19 @@ class CognivaRepository(
             usedHint = false,
             maxHintLevel = 0,
             clarificationRequested = false,
-            misconceptionTag = if (!evaluation.isCorrect) evaluation.diagnosedMisconception ?: drill.targetedMisconception else null,
+            misconceptionTag = drillMisconception,
             timestamp = System.currentTimeMillis()
         )
         val attemptRowId = insertAndSyncLearningAttempt(attempt)
+        recordUnifiedStruggle(
+            conceptName = drill.conceptName,
+            discipline = drill.discipline.label,
+            topic = drill.conceptName,
+            source = StruggleSource.PRACTICE_DRILL,
+            isCorrect = evaluation.isCorrect,
+            wasIndependent = true,
+            misconception = drillMisconception
+        )
 
         val log = AuditLogEntity(
             category = "ACTIVE_DRILL",
@@ -2386,6 +2504,9 @@ class CognivaRepository(
         val kcId = question.knowledgeComponentId
             ?: scope.knowledgeComponentIds.firstOrNull()
             ?: "kc_quiz_${scope.discipline.name.lowercase(Locale.ROOT)}_${scope.title.lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]+"), "_").take(28)}"
+        val quizMisconception = if (!evaluation.isCorrect) {
+            evaluation.diagnosedMisconception ?: question.targetedMisconception
+        } else null
         val attempt = LearningAttemptEntity(
             sessionId = quizSessionId,
             knowledgeComponentId = kcId,
@@ -2397,13 +2518,27 @@ class CognivaRepository(
             usedHint = answer.hintUsed,
             maxHintLevel = if (answer.hintUsed) 1 else 0,
             clarificationRequested = false,
-            misconceptionTag = if (!evaluation.isCorrect) {
-                evaluation.diagnosedMisconception ?: question.targetedMisconception
-            } else null,
+            misconceptionTag = quizMisconception,
             timestamp = System.currentTimeMillis(),
             assistanceType = if (answer.hintUsed) AssistanceType.HINT.name else AssistanceType.NONE.name
         )
         val rowId = insertAndSyncLearningAttempt(attempt)
+        recordUnifiedStruggle(
+            courseId = scope.courseId,
+            skillId = scope.skillId,
+            conceptName = question.conceptName.ifBlank { scope.title },
+            discipline = scope.discipline.label,
+            topic = scope.title,
+            source = if (mode == com.example.domain.model.QuizMode.EXAM) {
+                StruggleSource.EXAM_MODE
+            } else {
+                StruggleSource.PRACTICE_QUIZ
+            },
+            isCorrect = evaluation.isCorrect,
+            wasIndependent = !answer.hintUsed,
+            misconception = quizMisconception,
+            usedHintOrClarification = answer.hintUsed
+        )
         dao.insertAuditLog(
             AuditLogEntity(
                 category = "PRACTICE_QUIZ",
@@ -2490,6 +2625,11 @@ class CognivaRepository(
         )
 
         courseRepository?.saveCourse(finalizedCourse)
+        if (learningCloudSync != null) {
+            enqueueSync {
+                learningCloudSync.upsertCourseMetadata(finalizedCourse)
+            }
+        }
 
         dao.insertAuditLog(
             AuditLogEntity(
@@ -2505,6 +2645,11 @@ class CognivaRepository(
 
     suspend fun deleteCourse(courseId: String) {
         courseRepository?.deleteCourse(courseId)
+        if (learningCloudSync != null) {
+            enqueueSync {
+                learningCloudSync.deleteRemoteCourse(courseId)
+            }
+        }
         dao.insertAuditLog(
             AuditLogEntity(
                 category = "COURSE_CURRICULUM",
@@ -2516,11 +2661,23 @@ class CognivaRepository(
     }
 
     suspend fun toggleCourseSkillMastered(courseId: String, skillId: String): CognivaCourse? {
-        return courseRepository?.toggleSkillMastered(courseId, skillId)
+        val updated = courseRepository?.toggleSkillMastered(courseId, skillId) ?: return null
+        if (learningCloudSync != null) {
+            enqueueSync {
+                learningCloudSync.upsertCourseMetadata(updated)
+            }
+        }
+        return updated
     }
 
     suspend fun setCourseSkillMastered(courseId: String, skillId: String, isMastered: Boolean = true): CognivaCourse? {
-        return courseRepository?.setSkillMastered(courseId, skillId, isMastered)
+        val updated = courseRepository?.setSkillMastered(courseId, skillId, isMastered) ?: return null
+        if (learningCloudSync != null) {
+            enqueueSync {
+                learningCloudSync.upsertCourseMetadata(updated)
+            }
+        }
+        return updated
     }
 
     suspend fun generateOrLoadCourseSkillLesson(
@@ -2561,6 +2718,13 @@ class CognivaRepository(
             skillId = skill.id,
             lesson = lesson
         ) ?: return Result.failure(IllegalStateException("Failed to persist generated lesson locally."))
+
+        if (learningCloudSync != null) {
+            enqueueSync {
+                learningCloudSync.upsertSkillLesson(course.id, skill.id, lesson)
+                learningCloudSync.upsertCourseMetadata(updatedCourse)
+            }
+        }
 
         // Enrich matching Knowledge Base entry so Topic Details also show the comprehensive lesson material
         val existingKc = dao.getAllKnowledgeComponents().firstOrNull { kc ->
@@ -2618,7 +2782,19 @@ class CognivaRepository(
             }
             .sortedByDescending { it.timestamp }
             .mapNotNull { it.misconceptionTag?.trim()?.takeIf(String::isNotEmpty) }
-        return (skillMatched + courseOrDisciplineMatched).distinct().take(5)
+
+        val unifiedEvents = adaptiveLearningRepo?.struggleEvents?.value.orEmpty()
+        val unifiedProfiles = if (unifiedEvents.isNotEmpty()) {
+            StruggleProfileEngine.buildProfiles(unifiedEvents, dao.getAllLearningAttempts())
+        } else {
+            emptyList()
+        }
+        val unifiedContext = StruggleProfileEngine.buildTargetedMisconceptionContext(
+            profiles = unifiedProfiles,
+            topicOrSkill = skillName
+        )
+
+        return (unifiedContext + skillMatched + courseOrDisciplineMatched).distinct().take(6)
     }
 
     suspend fun generateAdditionalLessonExample(
@@ -2668,6 +2844,17 @@ class CognivaRepository(
             example = generated,
             maxExamples = LessonAdaptiveSupport.MAX_EXAMPLES_PER_SKILL
         ) ?: return Result.failure(IllegalStateException("Failed to persist generated example locally."))
+
+        val updatedLesson = updatedCourse.units
+            .firstOrNull { it.id == unit.id }
+            ?.skills?.firstOrNull { it.id == skill.id }
+            ?.lesson
+        if (updatedLesson != null && learningCloudSync != null) {
+            enqueueSync {
+                learningCloudSync.upsertSkillLesson(course.id, skill.id, updatedLesson)
+                learningCloudSync.upsertCourseMetadata(updatedCourse)
+            }
+        }
 
         dao.insertAuditLog(
             AuditLogEntity(
@@ -2777,6 +2964,10 @@ class CognivaRepository(
                     kc.conceptName.equals(skill.name, ignoreCase = true)
             }?.id ?: "kc_lesson_${course.id}_${skill.id}"
 
+            val cpMisconception = if (!evaluation.isCorrect) {
+                evaluation.diagnosedMisconception ?: question.targetedMisconception
+            } else null
+
             insertAndSyncLearningAttempt(
                 LearningAttemptEntity(
                     sessionId = cpSessionId,
@@ -2789,12 +2980,22 @@ class CognivaRepository(
                     usedHint = usedHint,
                     maxHintLevel = if (usedHint) 1 else 0,
                     clarificationRequested = false,
-                    misconceptionTag = if (!evaluation.isCorrect) {
-                        evaluation.diagnosedMisconception ?: question.targetedMisconception
-                    } else null,
+                    misconceptionTag = cpMisconception,
                     timestamp = System.currentTimeMillis(),
                     assistanceType = if (usedHint) AssistanceType.HINT.name else AssistanceType.NONE.name
                 )
+            )
+            recordUnifiedStruggle(
+                courseId = course.id,
+                skillId = skill.id,
+                conceptName = skill.name,
+                discipline = course.discipline.label,
+                topic = "${course.courseTitle} · ${unit.title}",
+                source = StruggleSource.COURSE_CHECKPOINT,
+                isCorrect = evaluation.isCorrect,
+                wasIndependent = !usedHint,
+                misconception = cpMisconception,
+                usedHintOrClarification = usedHint
             )
             dao.insertAuditLog(
                 AuditLogEntity(
@@ -2844,6 +3045,11 @@ class CognivaRepository(
             flashcards = flashcards
         ) ?: return Result.failure(IllegalStateException("Failed to persist generated flashcards locally."))
 
+        if (learningCloudSync != null) {
+            enqueueSync { learningCloudSync.upsertCourseMetadata(updatedCourse) }
+        }
+        adaptiveLearningRepo?.syncCoursesToSpacedRepetition(listOf(updatedCourse), activeUserId())
+
         dao.insertAuditLog(
             AuditLogEntity(
                 category = "COURSE_CURRICULUM",
@@ -2862,11 +3068,33 @@ class CognivaRepository(
         cardId: String,
         status: com.example.domain.ai.FlashcardRecallStatus
     ): CognivaCourse? {
-        return courseRepository?.updateFlashcardStatus(
+        val updated = courseRepository?.updateFlashcardStatus(
             courseId = courseId,
             unitId = unitId,
             cardId = cardId,
             status = status
-        )
+        ) ?: return null
+
+        if (learningCloudSync != null) {
+            enqueueSync { learningCloudSync.upsertCourseMetadata(updated) }
+        }
+        val unit = updated.units.firstOrNull { it.id == unitId }
+        val card = unit?.flashcards?.firstOrNull { it.id == cardId }
+        if (unit != null && card != null) {
+            val matchingSkill = unit.skills.firstOrNull { it.name.equals(card.skillName, ignoreCase = true) }
+            val isMastered = status == com.example.domain.ai.FlashcardRecallStatus.MASTERED
+            recordUnifiedStruggle(
+                courseId = updated.id,
+                skillId = matchingSkill?.id,
+                conceptName = card.skillName.ifBlank { unit.title },
+                discipline = updated.discipline.label,
+                topic = "${updated.courseTitle} · ${unit.title}",
+                source = StruggleSource.FLASHCARD_RECALL,
+                isCorrect = isMastered,
+                wasIndependent = true,
+                misconception = if (!isMastered) "Flashcard recall gap (${card.cardType})" else null
+            )
+        }
+        return updated
     }
 }

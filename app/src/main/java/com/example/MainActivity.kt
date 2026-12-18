@@ -295,6 +295,30 @@ fun CognivaAppRoot(
     val isSavingOnboarding by viewModel.isSavingOnboarding.collectAsStateWithLifecycle()
     val directoryInitialFacultyId by viewModel.directoryInitialFacultyId.collectAsStateWithLifecycle()
     val pendingTutorSession by viewModel.pendingTutorSession.collectAsStateWithLifecycle()
+    val aiEngineConfig by viewModel.aiEngineConfig.collectAsStateWithLifecycle()
+    val dailyAiUsage by viewModel.dailyAiUsage.collectAsStateWithLifecycle()
+    val aiQuotaStatus by viewModel.aiQuotaStatus.collectAsStateWithLifecycle()
+    val struggleProfiles by viewModel.struggleProfiles.collectAsStateWithLifecycle()
+    val spacedRepetitionItems by viewModel.spacedRepetitionItems.collectAsStateWithLifecycle()
+    val dueSpacedRepetitionItems by viewModel.dueSpacedRepetitionItems.collectAsStateWithLifecycle()
+    val providerScanStates by viewModel.providerScanStates.collectAsStateWithLifecycle()
+    val connectionTestStates by viewModel.connectionTestStates.collectAsStateWithLifecycle()
+    val isSavingAiEngineConfig by viewModel.isSavingAiEngineConfig.collectAsStateWithLifecycle()
+    val aiEngineSaveStatus by viewModel.aiEngineSaveStatus.collectAsStateWithLifecycle()
+
+    val liveAiAvailable = remember(aiEngineConfig, aiQuotaStatus) {
+        viewModel.aiAvailable && aiQuotaStatus.allowed
+    }
+    val liveAiStatus = remember(aiEngineConfig) { viewModel.aiStatus }
+    val liveAiCapabilityNotice = remember(aiEngineConfig, aiQuotaStatus) {
+        val base = viewModel.aiCapabilityNotice
+        val budgetNote = aiQuotaStatus.reason?.takeIf { it.isNotBlank() }
+        if (budgetNote != null && !base.contains(budgetNote)) {
+            "$base $budgetNote".trim()
+        } else {
+            base
+        }
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
     val ttsManager = remember(context) { CognivaTtsManager(context) }
@@ -491,8 +515,8 @@ fun CognivaAppRoot(
                                 sessions = sessions,
                                 pendingAttachment = pendingAttachment,
                                 pendingPdfPreview = pendingPdfPreview,
-                                aiStatus = viewModel.aiStatus,
-                                aiNotice = viewModel.aiCapabilityNotice,
+                                aiStatus = liveAiStatus,
+                                aiNotice = liveAiCapabilityNotice,
                                 isProcessing = isProcessing,
                                 userDisplayName = userProfile.displayName,
                                 userPhotoUrl = photoUrl,
@@ -660,7 +684,7 @@ fun CognivaAppRoot(
                             KnowledgeBaseScreen(
                                 knowledgeComponents = knowledgeComponents,
                                 courses = courses,
-                                aiAvailable = viewModel.aiAvailable,
+                                aiAvailable = liveAiAvailable,
                                 isExtracting = isExtractingKnowledge,
                                 isGeneratingSimilar = isGeneratingSimilar,
                                 userDisplayName = userProfile.displayName,
@@ -756,7 +780,7 @@ fun CognivaAppRoot(
                                 conceptMastery = conceptMastery,
                                 recommendations = recommendations,
                                 auditLogs = auditLogs,
-                                aiStatus = viewModel.aiStatus,
+                                aiStatus = liveAiStatus,
                                 userDisplayName = userProfile.displayName,
                                 userPhotoUrl = photoUrl,
                                 onOpenProfile = { openProfile() },
@@ -788,6 +812,15 @@ fun CognivaAppRoot(
                                 },
                                 onStartAdaptiveQuiz = {
                                     viewModel.openMasteryPracticeQuiz()
+                                },
+                                struggleProfiles = struggleProfiles,
+                                dueReviewItems = dueSpacedRepetitionItems,
+                                totalSpacedRepetitionItems = spacedRepetitionItems.size,
+                                onGradeSpacedRepetition = { itemId, quality ->
+                                    viewModel.gradeSpacedRepetitionItem(itemId, quality)
+                                },
+                                onPracticeStruggleConcept = { profile ->
+                                    viewModel.practiceStruggleConcept(profile)
                                 }
                             )
                         }
@@ -814,8 +847,8 @@ fun CognivaAppRoot(
                                 email = email,
                                 photoUrl = photoUrl,
                                 themeMode = themeMode,
-                                aiStatus = viewModel.aiStatus,
-                                aiNotice = viewModel.aiCapabilityNotice,
+                                aiStatus = liveAiStatus,
+                                aiNotice = liveAiCapabilityNotice,
                                 totalSessions = sessions.size,
                                 independentSolves = independentSolves,
                                 savedConceptsCount = knowledgeComponents.size,
@@ -1158,7 +1191,18 @@ fun CognivaAppRoot(
                             faculties = catalogFaculties,
                             courses = catalogCourses,
                             analyticsByCourse = catalogAnalytics,
-                            isAiAvailable = viewModel.aiAvailable,
+                            isAiAvailable = liveAiAvailable,
+                            aiEngineConfig = aiEngineConfig,
+                            dailyAiUsage = dailyAiUsage,
+                            providerScanStates = providerScanStates,
+                            connectionTestStates = connectionTestStates,
+                            isSavingAiConfig = isSavingAiEngineConfig,
+                            aiConfigSaveStatus = aiEngineSaveStatus,
+                            onScanProviderModels = { provider -> viewModel.scanProviderModels(provider) },
+                            onTestModelConnection = { provider, modelId ->
+                                viewModel.testModelConnection(provider, modelId)
+                            },
+                            onSaveAiEngineConfig = { cfg -> viewModel.saveAiEngineConfig(cfg) },
                             onBack = { viewModel.closeCourseFlow() },
                             onSaveFaculty = { faculty, isNew -> viewModel.adminSaveFaculty(faculty, isNew) },
                             onArchiveFaculty = { id, archived -> viewModel.adminArchiveFaculty(id, archived) },

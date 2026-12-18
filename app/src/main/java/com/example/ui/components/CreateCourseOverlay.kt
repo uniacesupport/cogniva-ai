@@ -712,9 +712,9 @@ private fun CourseGeneratingStage(
 
         Text(
             text = if (state.hasAttachment) {
-                "Reading your attached outline and preserving every topic at ${state.depth.label} depth using live Gemini AI."
+                "Reading your attached outline and preserving every topic at ${state.depth.label} depth using Cogniva AI."
             } else {
-                "Preserving all outline topics and building actionable skills at ${state.depth.label} depth using live Gemini AI."
+                "Preserving all outline topics and building actionable skills at ${state.depth.label} depth using Cogniva AI."
             },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
