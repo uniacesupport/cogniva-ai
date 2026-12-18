@@ -58,7 +58,8 @@ enum class QuizDifficultyLevel(val level: Int, val label: String) {
 enum class QuizScopeType {
     LESSON,
     UNIT,
-    MASTERY_FOCUS
+    MASTERY_FOCUS,
+    MISTAKE_REVISION
 }
 
 data class QuizMasterySnapshot(
@@ -97,7 +98,9 @@ data class QuizScopeContext(
     val knowledgeComponentIds: List<String> = emptyList(),
     val conceptNames: List<String> = emptyList(),
     val contentDigest: String,
-    val masterySnapshot: QuizMasterySnapshot
+    val masterySnapshot: QuizMasterySnapshot,
+    val targetedErrorCategory: String? = null,
+    val targetedMisconceptions: List<String> = emptyList()
 )
 
 data class QuizConfiguration(
@@ -204,6 +207,7 @@ object AdaptiveQuizEngine {
         QuizScopeType.LESSON -> 3
         QuizScopeType.UNIT -> 5
         QuizScopeType.MASTERY_FOCUS -> 5
+        QuizScopeType.MISTAKE_REVISION -> 3
     }
 
     fun computeInitialDifficulty(snapshot: QuizMasterySnapshot): QuizDifficultyLevel {

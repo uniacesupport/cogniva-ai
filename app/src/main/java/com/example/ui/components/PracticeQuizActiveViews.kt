@@ -57,13 +57,20 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -496,10 +503,30 @@ private fun QuizQuestionScrollBody(
             }
         } else {
             item {
+                val externalText = answer?.writtenAnswer.orEmpty()
+                var writtenFieldValue by remember(question.id) {
+                    mutableStateOf(
+                        TextFieldValue(
+                            text = externalText,
+                            selection = TextRange(externalText.length)
+                        )
+                    )
+                }
+                LaunchedEffect(externalText) {
+                    if (writtenFieldValue.text != externalText) {
+                        writtenFieldValue = TextFieldValue(
+                            text = externalText,
+                            selection = TextRange(externalText.length)
+                        )
+                    }
+                }
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
-                        value = answer?.writtenAnswer.orEmpty(),
-                        onValueChange = onUpdateWrittenAnswer,
+                        value = writtenFieldValue,
+                        onValueChange = { updated ->
+                            writtenFieldValue = updated
+                            onUpdateWrittenAnswer(updated.text)
+                        },
                         enabled = !isSubmitted && !state.isEvaluating,
                         label = { Text("Your conceptual explanation") },
                         placeholder = { Text("Explain the principle, reasoning, or condition in 1–3 sentences…") },
@@ -511,9 +538,13 @@ private fun QuizQuestionScrollBody(
                             .testTag("quiz_written_input")
                     )
                     if (!isSubmitted) {
-                        MathSymbolBar(
+                        ContextualStemMathToolbar(
+                            collapsible = true,
+                            initiallyExpanded = false,
                             onInsertSymbol = { symbol ->
-                                onUpdateWrittenAnswer(answer?.writtenAnswer.orEmpty() + symbol)
+                                val nextVal = insertSymbolIntoFieldValue(writtenFieldValue, symbol)
+                                writtenFieldValue = nextVal
+                                onUpdateWrittenAnswer(nextVal.text)
                             }
                         )
                     }

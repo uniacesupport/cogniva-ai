@@ -114,6 +114,9 @@ data class ConceptStruggleProfile(
     val sourcesObserved: Set<StruggleSource>,
     val lastAttemptAtMillis: Long
 ) {
+    val needsAttention: Boolean
+        get() = errorCount > 0 && trend != StruggleTrend.MASTERED
+
     val recommendedExampleIntent: ExampleGenerationIntent
         get() = when (dominantErrorCategory) {
             ErrorCategory.CONCEPTUAL_MISUNDERSTANDING -> ExampleGenerationIntent.SIMPLER

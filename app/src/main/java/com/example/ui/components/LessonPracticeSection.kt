@@ -42,8 +42,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -52,8 +54,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.domain.ai.LessonPracticeFormat
@@ -315,35 +319,69 @@ fun LessonPracticeCheckpointsBlock(
         } else {
             val isNumeric = activeQuestion.format == LessonPracticeFormat.NUMERIC_INPUT
             val unitSuffix = activeQuestion.expectedUnit?.takeIf { it.isNotBlank() }
-            TextField(
-                value = activeState.textAnswer,
-                onValueChange = { onUpdateText(activeQuestion.id, it) },
-                enabled = !isSubmitted && !activeState.isEvaluating,
-                label = {
-                    Text(
-                        if (isNumeric) {
-                            if (unitSuffix != null) "Enter value (include unit: $unitSuffix)" else "Enter numerical value"
-                        } else {
-                            "Write your answer & brief reasoning"
+            var textFieldValue by remember(activeQuestion.id) {
+                mutableStateOf(
+                    TextFieldValue(
+                        text = activeState.textAnswer,
+                        selection = TextRange(activeState.textAnswer.length)
+                    )
+                )
+            }
+            LaunchedEffect(activeState.textAnswer) {
+                if (textFieldValue.text != activeState.textAnswer) {
+                    textFieldValue = TextFieldValue(
+                        text = activeState.textAnswer,
+                        selection = TextRange(activeState.textAnswer.length)
+                    )
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextField(
+                    value = textFieldValue,
+                    onValueChange = { updated ->
+                        textFieldValue = updated
+                        if (updated.text != activeState.textAnswer) {
+                            onUpdateText(activeQuestion.id, updated.text)
+                        }
+                    },
+                    enabled = !isSubmitted && !activeState.isEvaluating,
+                    label = {
+                        Text(
+                            if (isNumeric) {
+                                if (unitSuffix != null) "Enter value (include unit: $unitSuffix)" else "Enter numerical value"
+                            } else {
+                                "Write your answer & brief reasoning"
+                            }
+                        )
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    colors = TextFieldDefaults.colors(
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.48f),
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.36f),
+                        disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
+                        focusedIndicatorColor = Color.Transparent,
+                        unfocusedIndicatorColor = Color.Transparent,
+                        disabledIndicatorColor = Color.Transparent
+                    ),
+                    singleLine = isNumeric,
+                    minLines = if (isNumeric) 1 else 3,
+                    maxLines = if (isNumeric) 1 else 6,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("checkpoint_text_input_$clampedIdx")
+                )
+                if (!isSubmitted && !activeState.isEvaluating) {
+                    ContextualStemMathToolbar(
+                        collapsible = true,
+                        onInsertSymbol = { sym ->
+                            val next = insertSymbolIntoFieldValue(textFieldValue, sym)
+                            textFieldValue = next
+                            onUpdateText(activeQuestion.id, next.text)
                         }
                     )
-                },
-                shape = RoundedCornerShape(14.dp),
-                colors = TextFieldDefaults.colors(
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.48f),
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.36f),
-                    disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
-                    focusedIndicatorColor = Color.Transparent,
-                    unfocusedIndicatorColor = Color.Transparent,
-                    disabledIndicatorColor = Color.Transparent
-                ),
-                singleLine = isNumeric,
-                minLines = if (isNumeric) 1 else 3,
-                maxLines = if (isNumeric) 1 else 6,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("checkpoint_text_input_$clampedIdx")
-            )
+                }
+            }
         }
 
         // Optional Socratic Hint Toggle

@@ -7,6 +7,7 @@ import com.example.domain.ai.CourseCurriculumSkill
 import com.example.domain.ai.CourseCurriculumUnit
 import com.example.domain.model.AdaptiveQuizEngine
 import com.example.domain.model.ConceptMasterySummary
+import com.example.domain.model.ConceptStruggleProfile
 import com.example.domain.model.Discipline
 import com.example.domain.model.PracticeQuizQuestion
 import com.example.domain.model.QuizConfiguration
@@ -224,6 +225,146 @@ class PracticeQuizController(
             conceptNames = conceptNames,
             contentDigest = digest,
             masterySnapshot = snapshot
+        )
+        showSetup(scope)
+    }
+
+    fun openTargetedMistakeQuiz(
+        profile: ConceptStruggleProfile,
+        knowledgeComponents: List<KnowledgeComponentEntity>,
+        courses: List<CognivaCourse>,
+        conceptMastery: List<ConceptMasterySummary>
+    ) {
+        val resolvedDiscipline = Discipline.entries.firstOrNull {
+            it.label.equals(profile.discipline, ignoreCase = true)
+        } ?: Discipline.MATHEMATICS
+        val matchedKcs = knowledgeComponents.filter {
+            it.conceptName.equals(profile.conceptName, ignoreCase = true) ||
+                it.conceptName.contains(profile.conceptName, ignoreCase = true) ||
+                profile.conceptName.contains(it.conceptName, ignoreCase = true)
+        }
+        val matchedSummaries = conceptMastery.filter {
+            it.conceptName.equals(profile.conceptName, ignoreCase = true) ||
+                matchedKcs.any { kc -> kc.id == it.knowledgeComponentId }
+        }
+        var matchedCourseId: String? = null
+        var matchedUnitId: String? = null
+        var matchedSkillId: String? = null
+        var lessonDigest = ""
+        loop@ for (course in courses) {
+            for (unit in course.units) {
+                val skill = unit.skills.firstOrNull {
+                    it.name.equals(profile.conceptName, ignoreCase = true) ||
+                        it.name.contains(profile.conceptName, ignoreCase = true)
+                }
+                if (skill != null) {
+                    matchedCourseId = course.id
+                    matchedUnitId = unit.id
+                    matchedSkillId = skill.id
+                    lessonDigest = AdaptiveQuizEngine.buildLessonContentDigest(
+                        skillName = skill.name,
+                        skillDescription = skill.description,
+                        lesson = skill.lesson
+                    )
+                    break@loop
+                }
+            }
+        }
+        val kcDigest = buildString {
+            if (lessonDigest.isNotBlank()) appendLine(lessonDigest)
+            matchedKcs.take(3).forEach { kc ->
+                appendLine("- ${kc.conceptName}: ${kc.definition.ifBlank { kc.conceptualExplanation }.take(280)}")
+                if (kc.formula.isNotBlank() && kc.formula != "N/A") appendLine("  Formula: ${kc.formula}")
+                if (kc.commonMisconceptions.isNotBlank()) appendLine("  Pitfalls: ${kc.commonMisconceptions.take(200)}")
+            }
+            if (profile.topMisconceptions.isNotEmpty()) {
+                appendLine("Student's observed misconceptions to eliminate:")
+                profile.topMisconceptions.forEach { appendLine("* $it") }
+            }
+        }.trim().take(3600).ifBlank {
+            "Targeted mistake revision for ${profile.conceptName} (${profile.dominantErrorCategory.label})."
+        }
+        val snapshot = AdaptiveQuizEngine.buildMasterySnapshot(
+            summaries = matchedSummaries,
+            loggedMisconceptions = profile.topMisconceptions,
+            isCourseSkillMastered = false
+        )
+        val scope = QuizScopeContext(
+            scopeType = QuizScopeType.MISTAKE_REVISION,
+            title = "Mistake Revision · ${profile.conceptName}",
+            subtitle = "${profile.dominantErrorCategory.label} · ${profile.errorCount} mistake${if (profile.errorCount == 1) "" else "s"} logged",
+            discipline = resolvedDiscipline,
+            courseId = matchedCourseId,
+            unitId = matchedUnitId,
+            skillId = matchedSkillId,
+            knowledgeComponentIds = matchedKcs.map { it.id },
+            conceptNames = listOf(profile.conceptName),
+            contentDigest = kcDigest,
+            masterySnapshot = snapshot,
+            targetedErrorCategory = profile.dominantErrorCategory.label,
+            targetedMisconceptions = profile.topMisconceptions
+        )
+        showSetup(scope)
+    }
+
+    fun openQuickDailyRevisionQuiz(
+        struggleProfiles: List<ConceptStruggleProfile>,
+        knowledgeComponents: List<KnowledgeComponentEntity>,
+        courses: List<CognivaCourse>,
+        conceptMastery: List<ConceptMasterySummary>,
+        fallbackDiscipline: Discipline = Discipline.MATHEMATICS
+    ) {
+        val weakProfiles = struggleProfiles.filter { it.needsAttention }.take(3)
+        if (weakProfiles.size == 1) {
+            openTargetedMistakeQuiz(weakProfiles.first(), knowledgeComponents, courses, conceptMastery)
+            return
+        }
+        if (weakProfiles.isEmpty()) {
+            openMasteryFocusQuiz(
+                conceptMastery = conceptMastery,
+                knowledgeComponents = knowledgeComponents,
+                loggedMistakes = emptyList(),
+                fallbackDiscipline = fallbackDiscipline
+            )
+            return
+        }
+        val conceptNames = weakProfiles.map { it.conceptName }
+        val misconceptions = weakProfiles.flatMap { it.topMisconceptions }.distinct().take(6)
+        val matchedKcs = knowledgeComponents.filter { kc ->
+            conceptNames.any { name -> kc.conceptName.equals(name, ignoreCase = true) || kc.conceptName.contains(name, ignoreCase = true) }
+        }
+        val matchedSummaries = conceptMastery.filter { s ->
+            conceptNames.any { it.equals(s.conceptName, ignoreCase = true) } || matchedKcs.any { it.id == s.knowledgeComponentId }
+        }
+        val resolvedDiscipline = Discipline.entries.firstOrNull {
+            it.label.equals(weakProfiles.first().discipline, ignoreCase = true)
+        } ?: fallbackDiscipline
+        val digest = buildString {
+            weakProfiles.forEach { wp ->
+                appendLine("- ${wp.conceptName} (${wp.dominantErrorCategory.label}, ${wp.errorCount} errors)")
+                wp.topMisconceptions.take(2).forEach { m -> appendLine("  Misconception: $m") }
+            }
+            matchedKcs.take(4).forEach { kc ->
+                appendLine("Reference · ${kc.conceptName}: ${kc.definition.ifBlank { kc.conceptualExplanation }.take(220)}")
+                if (kc.formula.isNotBlank() && kc.formula != "N/A") appendLine("  Formula: ${kc.formula}")
+            }
+        }.trim().take(3600)
+        val snapshot = AdaptiveQuizEngine.buildMasterySnapshot(
+            summaries = matchedSummaries,
+            loggedMisconceptions = misconceptions,
+            isCourseSkillMastered = false
+        )
+        val scope = QuizScopeContext(
+            scopeType = QuizScopeType.MISTAKE_REVISION,
+            title = "Daily Mistake Revision",
+            subtitle = conceptNames.joinToString(" · "),
+            discipline = resolvedDiscipline,
+            knowledgeComponentIds = matchedKcs.map { it.id },
+            conceptNames = conceptNames,
+            contentDigest = digest,
+            masterySnapshot = snapshot,
+            targetedErrorCategory = weakProfiles.first().dominantErrorCategory.label,
+            targetedMisconceptions = misconceptions
         )
         showSetup(scope)
     }

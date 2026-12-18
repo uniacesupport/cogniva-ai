@@ -301,6 +301,8 @@ fun CognivaAppRoot(
     val struggleProfiles by viewModel.struggleProfiles.collectAsStateWithLifecycle()
     val spacedRepetitionItems by viewModel.spacedRepetitionItems.collectAsStateWithLifecycle()
     val dueSpacedRepetitionItems by viewModel.dueSpacedRepetitionItems.collectAsStateWithLifecycle()
+    val dailyFocusSummary by viewModel.dailyFocusSummary.collectAsStateWithLifecycle()
+    val revisionFrequency by viewModel.revisionFrequency.collectAsStateWithLifecycle()
     val providerScanStates by viewModel.providerScanStates.collectAsStateWithLifecycle()
     val connectionTestStates by viewModel.connectionTestStates.collectAsStateWithLifecycle()
     val isSavingAiEngineConfig by viewModel.isSavingAiEngineConfig.collectAsStateWithLifecycle()
@@ -562,6 +564,27 @@ fun CognivaAppRoot(
                                 },
                                 onCustomizeInterests = {
                                     viewModel.openOnboardingCustomizer()
+                                },
+                                dailyFocusSummary = dailyFocusSummary,
+                                dueReviewItems = dueSpacedRepetitionItems,
+                                struggleProfiles = struggleProfiles,
+                                revisionFrequency = revisionFrequency,
+                                onSetDailyReviewGoal = { goal -> viewModel.setDailyReviewGoal(goal) },
+                                onSetRevisionFrequency = { freq -> viewModel.setRevisionFrequency(freq) },
+                                onGradeSpacedRepetition = { itemId, quality ->
+                                    viewModel.gradeSpacedRepetitionItem(itemId, quality)
+                                },
+                                onEditSpacedRepetition = { itemId, front, back, hint ->
+                                    viewModel.editSpacedRepetitionItem(itemId, front, back, hint)
+                                },
+                                onDismissSpacedRepetition = { itemId ->
+                                    viewModel.dismissSpacedRepetitionItem(itemId)
+                                },
+                                onQuickRevisionQuiz = {
+                                    viewModel.openQuickDailyRevisionQuiz()
+                                },
+                                onTargetedMistakeQuiz = { profile ->
+                                    viewModel.openTargetedMistakeQuiz(profile)
                                 }
                             )
                         }
@@ -818,6 +841,12 @@ fun CognivaAppRoot(
                                 totalSpacedRepetitionItems = spacedRepetitionItems.size,
                                 onGradeSpacedRepetition = { itemId, quality ->
                                     viewModel.gradeSpacedRepetitionItem(itemId, quality)
+                                },
+                                onEditSpacedRepetition = { itemId, front, back, hint ->
+                                    viewModel.editSpacedRepetitionItem(itemId, front, back, hint)
+                                },
+                                onDismissSpacedRepetition = { itemId ->
+                                    viewModel.dismissSpacedRepetitionItem(itemId)
                                 },
                                 onPracticeStruggleConcept = { profile ->
                                     viewModel.practiceStruggleConcept(profile)

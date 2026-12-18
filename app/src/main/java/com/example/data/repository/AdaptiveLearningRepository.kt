@@ -102,12 +102,16 @@ class AdaptiveLearningRepository(
         isCorrect: Boolean,
         wasIndependent: Boolean,
         errorCategory: ErrorCategory,
-        misconceptionDetail: String? = null
+        misconceptionDetail: String? = null,
+        correctApproachExplanation: String? = null,
+        formulaNote: String? = null
     ) {
         val cleanConcept = conceptName.trim().ifBlank { topic.ifBlank { "General Concept" } }
         val conceptKey = StruggleProfileEngine.canonicalConceptKey(cleanConcept, discipline)
+        val effectiveCategory = if (isCorrect && wasIndependent) ErrorCategory.NONE else errorCategory
+        val now = System.currentTimeMillis()
         val event = StruggleEvent(
-            id = "se_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}",
+            id = "se_${now}_${UUID.randomUUID().toString().take(8)}",
             userId = userId,
             courseId = courseId,
             skillId = skillId,
@@ -118,19 +122,55 @@ class AdaptiveLearningRepository(
             source = source,
             isCorrect = isCorrect,
             wasIndependent = wasIndependent,
-            errorCategory = if (isCorrect && wasIndependent) ErrorCategory.NONE else errorCategory,
+            errorCategory = effectiveCategory,
             misconceptionDetail = misconceptionDetail?.trim()?.takeIf { it.isNotBlank() },
-            timestamp = System.currentTimeMillis()
+            timestamp = now
         )
+        var syncedMistakeCard: SpacedRepetitionItem? = null
         withContext(Dispatchers.IO) {
             mutex.withLock {
                 val updated = (listOf(event) + _struggleEvents.value).take(600)
                 _struggleEvents.value = updated
                 writeStruggleEventsLocked(updated)
+
+                if (!isCorrect && effectiveCategory != ErrorCategory.NONE) {
+                    val conceptErrorCount = updated.count { it.conceptKey == conceptKey && !it.isCorrect }
+                    val cardId = SpacedRepetitionEngine.itemIdForConceptMistake(conceptKey)
+                    val srList = _spacedRepetitionItems.value.toMutableList()
+                    val existingIdx = srList.indexOfFirst { it.id == cardId }
+                    val existingItem = if (existingIdx >= 0) srList[existingIdx] else null
+                    val mistakeCard = SpacedRepetitionEngine.buildOrUpdateMistakeCard(
+                        existingItem = existingItem,
+                        userId = userId,
+                        courseId = courseId,
+                        skillId = skillId,
+                        conceptKey = conceptKey,
+                        conceptName = cleanConcept,
+                        discipline = discipline,
+                        topic = topic,
+                        errorCategory = effectiveCategory,
+                        misconceptionDetail = misconceptionDetail,
+                        correctApproachExplanation = correctApproachExplanation,
+                        formulaNote = formulaNote,
+                        conceptErrorCount = conceptErrorCount,
+                        nowMillis = now
+                    )
+                    if (mistakeCard != null) {
+                        if (existingIdx >= 0) {
+                            srList[existingIdx] = mistakeCard
+                        } else {
+                            srList.add(0, mistakeCard)
+                        }
+                        _spacedRepetitionItems.value = srList
+                        writeSpacedRepItemsLocked(srList)
+                        syncedMistakeCard = mistakeCard
+                    }
+                }
             }
         }
         scope.launch {
             cloudSync.recordStruggleEvent(event)
+            syncedMistakeCard?.let { cloudSync.upsertSpacedRepetitionItem(it) }
         }
     }
 
@@ -178,6 +218,64 @@ class AdaptiveLearningRepository(
                     current = current,
                     quality = quality,
                     struggleProfile = profile
+                )
+                list[idx] = next
+                _spacedRepetitionItems.value = list
+                writeSpacedRepItemsLocked(list)
+                next
+            }
+        } ?: return null
+
+        scope.launch {
+            cloudSync.upsertSpacedRepetitionItem(updatedItem)
+        }
+        return updatedItem
+    }
+
+    suspend fun editSpacedRepetitionItem(
+        itemId: String,
+        frontPrompt: String,
+        backAnswer: String,
+        hint: String
+    ): SpacedRepetitionItem? {
+        val cleanFront = frontPrompt.trim()
+        val cleanBack = backAnswer.trim()
+        if (cleanFront.isBlank() || cleanBack.isBlank()) return null
+
+        val updatedItem = withContext(Dispatchers.IO) {
+            mutex.withLock {
+                val list = _spacedRepetitionItems.value.toMutableList()
+                val idx = list.indexOfFirst { it.id == itemId }
+                if (idx < 0) return@withLock null
+                val next = list[idx].copy(
+                    frontPrompt = cleanFront.take(2000),
+                    backAnswer = cleanBack.take(4000),
+                    hint = hint.trim().take(1000),
+                    editedByStudent = true,
+                    updatedAtMillis = System.currentTimeMillis()
+                )
+                list[idx] = next
+                _spacedRepetitionItems.value = list
+                writeSpacedRepItemsLocked(list)
+                next
+            }
+        } ?: return null
+
+        scope.launch {
+            cloudSync.upsertSpacedRepetitionItem(updatedItem)
+        }
+        return updatedItem
+    }
+
+    suspend fun dismissSpacedRepetitionItem(itemId: String): SpacedRepetitionItem? {
+        val updatedItem = withContext(Dispatchers.IO) {
+            mutex.withLock {
+                val list = _spacedRepetitionItems.value.toMutableList()
+                val idx = list.indexOfFirst { it.id == itemId }
+                if (idx < 0) return@withLock null
+                val next = list[idx].copy(
+                    isDismissed = true,
+                    updatedAtMillis = System.currentTimeMillis()
                 )
                 list[idx] = next
                 _spacedRepetitionItems.value = list
@@ -330,6 +428,11 @@ class AdaptiveLearningRepository(
                         put("nextReviewAtMillis", item.nextReviewAtMillis)
                         put("lastReviewedAtMillis", item.lastReviewedAtMillis)
                         put("updatedAtMillis", item.updatedAtMillis)
+                        put("isAutoGenerated", item.isAutoGenerated)
+                        put("errorCategory", item.errorCategory ?: JSONObject.NULL)
+                        put("misconceptionSummary", item.misconceptionSummary ?: JSONObject.NULL)
+                        put("isDismissed", item.isDismissed)
+                        put("editedByStudent", item.editedByStudent)
                     }
                 )
             }
@@ -366,7 +469,12 @@ class AdaptiveLearningRepository(
                 lastQuality = o.optInt("lastQuality", 0),
                 nextReviewAtMillis = o.optLong("nextReviewAtMillis", System.currentTimeMillis()),
                 lastReviewedAtMillis = o.optLong("lastReviewedAtMillis", 0L),
-                updatedAtMillis = o.optLong("updatedAtMillis", System.currentTimeMillis())
+                updatedAtMillis = o.optLong("updatedAtMillis", System.currentTimeMillis()),
+                isAutoGenerated = o.optBoolean("isAutoGenerated", false),
+                errorCategory = if (o.isNull("errorCategory")) null else o.optString("errorCategory", "").takeIf { it.isNotBlank() },
+                misconceptionSummary = if (o.isNull("misconceptionSummary")) null else o.optString("misconceptionSummary", "").takeIf { it.isNotBlank() },
+                isDismissed = o.optBoolean("isDismissed", false),
+                editedByStudent = o.optBoolean("editedByStudent", false)
             )
         }
         return list

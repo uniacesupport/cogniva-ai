@@ -119,7 +119,9 @@ class CognivaRepository(
         calculationCorrect: Boolean? = null,
         unitCorrect: Boolean? = null,
         missingInformation: String? = null,
-        usedHintOrClarification: Boolean = false
+        usedHintOrClarification: Boolean = false,
+        correctApproachExplanation: String? = null,
+        formulaNote: String? = null
     ) {
         val adaptive = adaptiveLearningRepo ?: return
         val category = if (isCorrect && wasIndependent) {
@@ -146,7 +148,9 @@ class CognivaRepository(
             isCorrect = isCorrect,
             wasIndependent = wasIndependent,
             errorCategory = category,
-            misconceptionDetail = misconception ?: missingInformation?.takeIf { it.isNotBlank() }
+            misconceptionDetail = misconception ?: missingInformation?.takeIf { it.isNotBlank() },
+            correctApproachExplanation = correctApproachExplanation,
+            formulaNote = formulaNote
         )
     }
 
@@ -999,7 +1003,9 @@ class CognivaRepository(
                 source = StruggleSource.SOCRATIC_TUTORING,
                 isCorrect = false,
                 wasIndependent = true,
-                misconception = plan.diagnosedMisconception
+                misconception = plan.diagnosedMisconception,
+                correctApproachExplanation = plan.steps.firstOrNull()?.promptQuestion,
+                formulaNote = matchedKc?.formula
             )
         }
     }
@@ -1150,7 +1156,9 @@ class CognivaRepository(
                 calculationCorrect = eval.calculationCorrect,
                 unitCorrect = eval.unitCorrect,
                 missingInformation = eval.missingInformation,
-                usedHintOrClarification = usedHint || usedClarification
+                usedHintOrClarification = usedHint || usedClarification,
+                correctApproachExplanation = eval.feedbackText,
+                formulaNote = matchedKc?.formula
             )
         }
 
@@ -1817,7 +1825,9 @@ class CognivaRepository(
             isCorrect = false,
             wasIndependent = false,
             misconception = misconceptionTag,
-            usedHintOrClarification = true
+            usedHintOrClarification = true,
+            correctApproachExplanation = formattedReveal,
+            formulaNote = matchedKc?.formula
         )
 
         insertAndSyncDialogueTurn(
@@ -2397,7 +2407,9 @@ class CognivaRepository(
             source = StruggleSource.PRACTICE_DRILL,
             isCorrect = evaluation.isCorrect,
             wasIndependent = true,
-            misconception = drillMisconception
+            misconception = drillMisconception,
+            correctApproachExplanation = evaluation.feedbackText,
+            formulaNote = evaluation.underlyingPrinciple
         )
 
         val log = AuditLogEntity(
@@ -2475,7 +2487,10 @@ class CognivaRepository(
                 discipline = scope.discipline.label,
                 university = null,
                 faculty = null,
-                course = scope.title.takeIf { scope.scopeType != com.example.domain.model.QuizScopeType.MASTERY_FOCUS },
+                course = scope.title.takeIf {
+                    scope.scopeType == com.example.domain.model.QuizScopeType.LESSON ||
+                        scope.scopeType == com.example.domain.model.QuizScopeType.UNIT
+                },
                 topic = question.conceptName.ifBlank { scope.title },
                 subtopic = mode.label,
                 activeKnowledgeComponentId = question.knowledgeComponentId ?: scope.knowledgeComponentIds.firstOrNull(),
@@ -2537,7 +2552,9 @@ class CognivaRepository(
             isCorrect = evaluation.isCorrect,
             wasIndependent = !answer.hintUsed,
             misconception = quizMisconception,
-            usedHintOrClarification = answer.hintUsed
+            usedHintOrClarification = answer.hintUsed,
+            correctApproachExplanation = evaluation.feedbackText,
+            formulaNote = evaluation.underlyingPrinciple.ifBlank { question.rubricPrinciple }
         )
         dao.insertAuditLog(
             AuditLogEntity(
@@ -2995,7 +3012,9 @@ class CognivaRepository(
                 isCorrect = evaluation.isCorrect,
                 wasIndependent = !usedHint,
                 misconception = cpMisconception,
-                usedHintOrClarification = usedHint
+                usedHintOrClarification = usedHint,
+                correctApproachExplanation = evaluation.feedbackText,
+                formulaNote = question.explanation.ifBlank { skill.formulaSnippet }
             )
             dao.insertAuditLog(
                 AuditLogEntity(

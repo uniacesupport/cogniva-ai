@@ -58,6 +58,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -65,19 +66,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.domain.ai.DrillOption
 import com.example.domain.ai.DrillQuestion
 import com.example.domain.ai.DrillType
 import com.example.domain.model.VerificationStatus
+import com.example.ui.components.ContextualStemMathToolbar
 import com.example.ui.components.MathFormattedText
-import com.example.ui.components.MathSymbolBar
 import com.example.ui.components.SmartMathContent
 import com.example.ui.components.VerificationBadge
+import com.example.ui.components.insertSymbolIntoFieldValue
 import com.example.ui.theme.NightScholarBg
 import com.example.ui.theme.StatusUnavailableContainer
 import com.example.ui.theme.StatusUnavailableCrimson
@@ -212,7 +215,22 @@ private fun DrillActiveContent(
     onLaunchFullSession: (prompt: String) -> Unit
 ) {
     val question = state.question
-    var explanationFocused by remember { mutableStateOf(false) }
+    var explanationValue by remember(question.id) {
+        mutableStateOf(
+            TextFieldValue(
+                text = state.studentExplanation,
+                selection = TextRange(state.studentExplanation.length)
+            )
+        )
+    }
+    LaunchedEffect(state.studentExplanation) {
+        if (explanationValue.text != state.studentExplanation) {
+            explanationValue = TextFieldValue(
+                text = state.studentExplanation,
+                selection = TextRange(state.studentExplanation.length)
+            )
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -492,22 +510,29 @@ private fun DrillActiveContent(
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
-                        value = state.studentExplanation,
-                        onValueChange = onUpdateExplanation,
+                        value = explanationValue,
+                        onValueChange = { updated ->
+                            explanationValue = updated
+                            if (updated.text != state.studentExplanation) {
+                                onUpdateExplanation(updated.text)
+                            }
+                        },
                         label = { Text("Your reasoning or justification (optional)") },
                         placeholder = { Text("Explain why or cite the governing principle...") },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onFocusChanged { explanationFocused = it.isFocused }
                             .testTag("drill_explanation_input"),
                         minLines = 2,
                         maxLines = 4,
                         enabled = !state.isEvaluating && state.evaluationResult == null
                     )
-                    if (explanationFocused && state.evaluationResult == null) {
-                        MathSymbolBar(
-                            onInsertSymbol = { sym: String ->
-                                onUpdateExplanation(state.studentExplanation + sym)
+                    if (state.evaluationResult == null && !state.isEvaluating) {
+                        ContextualStemMathToolbar(
+                            collapsible = true,
+                            onInsertSymbol = { sym ->
+                                val next = insertSymbolIntoFieldValue(explanationValue, sym)
+                                explanationValue = next
+                                onUpdateExplanation(next.text)
                             }
                         )
                     }

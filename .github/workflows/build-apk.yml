@@ -33,6 +33,42 @@ jobs:
             exit 1
           fi
 
+      - name: Configure AI provider secrets (.env)
+        env:
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+
+          example_path = Path(".env.example")
+          env_path = Path(".env")
+          placeholder_prefixes = ("YOUR_", "REPLACE_", "PLACEHOLDER", "CHANGEME", "TODO")
+
+          declared_keys = []
+          if example_path.is_file():
+              for raw_line in example_path.read_text(encoding="utf-8").splitlines():
+                  line = raw_line.strip()
+                  if not line or line.startswith("#") or "=" not in line:
+                      continue
+                  key = line.split("=", 1)[0].strip()
+                  if key and key not in declared_keys:
+                      declared_keys.append(key)
+
+          resolved_lines = []
+          for key in declared_keys:
+              val = os.environ.get(key, "").strip().replace("\r", "").replace("\n", "")
+              if val and not val.upper().startswith(placeholder_prefixes):
+                  resolved_lines.append(f"{key}={val}")
+                  print(f"::notice::Configured {key} from GitHub Secrets for APK BuildConfig.")
+              else:
+                  print(f"::warning::{key} is not set in GitHub Actions Secrets; APK will use .env.example placeholder and disable this provider until configured.")
+
+          env_path.write_text("\n".join(resolved_lines) + ("\n" if resolved_lines else ""), encoding="utf-8")
+          os.chmod(env_path, 0o600)
+          PY
+
       - name: Restore or create debug keystore
         env:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}

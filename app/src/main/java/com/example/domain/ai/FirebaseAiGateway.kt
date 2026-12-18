@@ -2798,7 +2798,7 @@ class FirebaseAiGateway(
         previousPrompts: List<String>,
         recentMistakes: List<String>
     ): PracticeQuizQuestionResult {
-        val misconceptions = (scope.masterySnapshot.loggedMisconceptions + recentMistakes)
+        val misconceptions = (scope.targetedMisconceptions + scope.masterySnapshot.loggedMisconceptions + recentMistakes)
             .filter { it.isNotBlank() }
             .distinct()
             .take(6)
@@ -2832,6 +2832,14 @@ class FirebaseAiGateway(
             - Write a clear `rubricPrinciple` capturing the exact core understanding required for full credit.
             """.trimIndent()
         }
+        val mistakeRevisionDirective = if (scope.scopeType == com.example.domain.model.QuizScopeType.MISTAKE_REVISION) {
+            """
+            MISTAKE REVISION FOCUS:
+            - This question specifically targets the student's recurring weakness (${scope.targetedErrorCategory ?: "Misconception"}): ${misconceptions.joinToString("; ").ifBlank { scope.title }}.
+            - Craft the scenario so the student MUST confront and overcome that exact misconception rather than relying on rote memorization.
+            - In `explanation`, explicitly break down WHY the tempting mistake fails and walk through the exact correct reasoning step-by-step.
+            """.trimIndent()
+        } else ""
 
         val promptText = """
                 You are Cogniva AI, a university academic assessment designer in ${scope.discipline.label}.
@@ -2849,6 +2857,8 @@ class FirebaseAiGateway(
 
                 SOURCE MATERIAL (ground your question strictly here; do not invent unrelated syllabus content):
                 ${scope.contentDigest.ifBlank { "Core ${scope.discipline.label} topic: ${scope.title}" }}
+
+                $mistakeRevisionDirective
 
                 $difficultyGuidance
 
@@ -2993,7 +3003,8 @@ class FirebaseAiGateway(
             2. Award `scoreFraction = 1.0` and `isCorrect = true` if core understanding is sound and complete.
             3. Award partial credit (e.g. `0.4`–`0.7`) with `isCorrect = false` if the core idea is partly right but misses an essential condition, sign, unit, or justification.
             4. Award `0.0` with `isCorrect = false` if the answer reflects a misconception or misses the principle entirely.
-            5. Format any equations in `feedbackText` using standard LaTeX (`${'$'}...${'$'}` inline, `${'$'}${'$'}...${'$'}${'$'}` display).
+            5. In `feedbackText`, when incorrect or partial, clearly explain WHY the student's answer breaks down AND demonstrate the correct step-by-step approach.
+            6. Format any equations in `feedbackText` using standard LaTeX (`${'$'}...${'$'}` inline, `${'$'}${'$'}...${'$'}${'$'}` display).
         """.trimIndent()
 
         return try {

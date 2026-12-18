@@ -19,6 +19,7 @@ import com.example.data.local.entity.LearningAttemptEntity
 import com.example.data.local.entity.ProblemStepEntity
 import com.example.data.local.entity.TutoringSessionEntity
 import com.example.data.preferences.AppPreferences
+import com.example.data.preferences.RevisionFrequency
 import com.example.data.remote.FirestoreSyncRepository
 import com.example.data.remote.LearningCloudSyncRepository
 import com.example.data.repository.AdaptiveLearningRepository
@@ -52,6 +53,7 @@ import com.example.domain.ai.LessonChatMessage
 import com.example.domain.ai.LessonPracticeQuestion
 import com.example.domain.ai.ProviderScanState
 import com.example.domain.ai.StepChoicesResult
+import com.example.domain.engine.DailyFocusSummary
 import com.example.domain.engine.DocumentAttachmentProcessor
 import com.example.domain.engine.LessonAdaptiveSupport
 import com.example.domain.engine.LessonCheckpointAttemptState
@@ -392,6 +394,37 @@ class CognivaViewModel(
             SpacedRepetitionEngine.buildDueQueue(items, profiles)
         }.flowOn(Dispatchers.Default)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val dailyReviewGoal: StateFlow<Int> =
+        (appPreferences?.dailyReviewGoal ?: flowOf(5))
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 5)
+
+    val revisionFrequency: StateFlow<RevisionFrequency> =
+        (appPreferences?.revisionFrequency ?: flowOf(RevisionFrequency.DAILY))
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), RevisionFrequency.DAILY)
+
+    val dailyFocusSummary: StateFlow<DailyFocusSummary> =
+        combine(spacedRepetitionItems, struggleProfiles, dailyReviewGoal) { items, profiles, goal ->
+            SpacedRepetitionEngine.computeDailyFocusSummary(
+                items = items,
+                profiles = profiles,
+                dailyGoal = goal
+            )
+        }.flowOn(Dispatchers.Default)
+            .stateIn(
+                viewModelScope,
+                SharingStarted.WhileSubscribed(5000),
+                DailyFocusSummary(
+                    dueCount = 0,
+                    activeCardCount = 0,
+                    autoMistakeCardCount = 0,
+                    reviewedTodayCount = 0,
+                    dailyGoal = 5,
+                    retentionPercent = null,
+                    estimatedMinutes = 0,
+                    topWeakProfiles = emptyList()
+                )
+            )
 
     private val _activeSessionId = MutableStateFlow<String?>(null)
     val activeSessionId: StateFlow<String?> = _activeSessionId.asStateFlow()
@@ -2583,42 +2616,55 @@ class CognivaViewModel(
         }
     }
 
-    fun practiceStruggleConcept(profile: ConceptStruggleProfile) {
-        val targetCourse = courses.value.firstOrNull { course ->
-            course.units.any { unit ->
-                unit.skills.any { skill ->
-                    skill.name.equals(profile.conceptName, ignoreCase = true) ||
-                        skill.name.contains(profile.conceptName, ignoreCase = true)
-                }
-            }
+    fun setDailyReviewGoal(goal: Int) {
+        viewModelScope.launch {
+            appPreferences?.setDailyReviewGoal(goal)
         }
-        if (targetCourse != null) {
-            targetCourse.units.forEachIndexed { uIdx, unit ->
-                val sIdx = unit.skills.indexOfFirst {
-                    it.name.equals(profile.conceptName, ignoreCase = true) ||
-                        it.name.contains(profile.conceptName, ignoreCase = true)
-                }
-                if (sIdx >= 0) {
-                    openCourseSkillLesson(targetCourse, uIdx, sIdx)
-                    return
-                }
-            }
+    }
+
+    fun setRevisionFrequency(frequency: RevisionFrequency) {
+        viewModelScope.launch {
+            appPreferences?.setRevisionFrequency(frequency)
         }
-        val matchedKc = knowledgeComponents.value.firstOrNull {
-            it.conceptName.equals(profile.conceptName, ignoreCase = true)
+    }
+
+    fun editSpacedRepetitionItem(
+        itemId: String,
+        frontPrompt: String,
+        backAnswer: String,
+        hint: String
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            adaptiveLearningRepo?.editSpacedRepetitionItem(itemId, frontPrompt, backAnswer, hint)
         }
-        val disc = Discipline.entries.firstOrNull { it.label.equals(profile.discipline, ignoreCase = true) }
-        val drillType = when (profile.dominantErrorCategory) {
-            ErrorCategory.CONCEPTUAL_MISUNDERSTANDING,
-            ErrorCategory.CALCULATION_ERROR -> DrillType.SPOT_THE_ERROR
-            else -> DrillType.ACTIVE_RECALL
+    }
+
+    fun dismissSpacedRepetitionItem(itemId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            adaptiveLearningRepo?.dismissSpacedRepetitionItem(itemId)
         }
-        startDrill(
-            drillType = drillType,
-            knowledgeComponentId = matchedKc?.id,
-            targetMisconception = profile.topMisconceptions.firstOrNull() ?: profile.conceptName,
-            discipline = disc
+    }
+
+    fun openTargetedMistakeQuiz(profile: ConceptStruggleProfile) {
+        practiceQuizController.openTargetedMistakeQuiz(
+            profile = profile,
+            knowledgeComponents = knowledgeComponents.value,
+            courses = courses.value,
+            conceptMastery = conceptMastery.value
         )
+    }
+
+    fun openQuickDailyRevisionQuiz() {
+        practiceQuizController.openQuickDailyRevisionQuiz(
+            struggleProfiles = struggleProfiles.value,
+            knowledgeComponents = knowledgeComponents.value,
+            courses = courses.value,
+            conceptMastery = conceptMastery.value
+        )
+    }
+
+    fun practiceStruggleConcept(profile: ConceptStruggleProfile) {
+        openTargetedMistakeQuiz(profile)
     }
 
     fun shuffleFlashcardDeck() {

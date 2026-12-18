@@ -213,31 +213,15 @@ fun SessionStateRibbon(
 @Composable
 fun MathSymbolBar(
     onInsertSymbol: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    collapsible: Boolean = false
 ) {
-    val symbols = listOf("∫", "∑", "∂", "√", "θ", "π", "Δ", "²", "·", "×", "÷", "≤", "≥", "⊥")
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        symbols.forEach { symbol ->
-            AssistChip(
-                onClick = { onInsertSymbol(symbol) },
-                label = {
-                    Text(
-                        text = symbol,
-                        fontFamily = StixTwoMathFontFamily,
-                        style = MaterialTheme.typography.titleSmall
-                    )
-                },
-                modifier = Modifier
-                    .defaultMinSize(minHeight = 48.dp)
-                    .testTag("math_symbol_$symbol")
-            )
-        }
-    }
+    ContextualStemMathToolbar(
+        onInsertSymbol = onInsertSymbol,
+        modifier = modifier,
+        collapsible = collapsible,
+        initiallyExpanded = !collapsible
+    )
 }
 
 @Composable

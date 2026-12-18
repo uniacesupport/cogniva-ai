@@ -39,14 +39,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.outlined.CameraAlt
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.EventRepeat
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.FactCheck
 import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material.icons.outlined.Quiz
 import androidx.compose.material.icons.outlined.School
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -59,6 +63,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -71,6 +76,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -81,13 +87,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -95,24 +104,35 @@ import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.local.entity.TutoringSessionEntity
+import com.example.data.preferences.RevisionFrequency
 import com.example.domain.ai.CognivaCourse
+import com.example.domain.engine.DailyFocusSummary
+import com.example.domain.engine.ReviewQuality
+import com.example.domain.engine.SpacedRepetitionItem
 import com.example.domain.model.AttachmentInfo
 import com.example.domain.model.CatalogCourse
 import com.example.domain.model.CatalogFaculty
+import com.example.domain.model.ConceptStruggleProfile
 import com.example.domain.model.Discipline
 import com.example.domain.model.OnboardingResolver
 import com.example.domain.model.SessionState
 import com.example.domain.model.VerificationStatus
 import com.example.ui.components.AcademicMotion
 import com.example.ui.components.AiCapabilityBanner
+import com.example.ui.components.ContextualStemMathToolbar
+import com.example.ui.components.DailySpacedReviewDialog
 import com.example.ui.components.MathFormattedText
-import com.example.ui.components.MathSymbolBar
 import com.example.ui.components.ProfileAvatarButton
 import com.example.ui.components.StaggeredCardEntrance
 import com.example.ui.components.VerificationBadge
+import com.example.ui.components.insertSymbolIntoFieldValue
 import com.example.ui.components.rememberInteractiveCardMotion
 import com.example.ui.components.subtlePressScale
 import com.example.ui.theme.OxfordNavy
+import com.example.ui.theme.StatusPartialAmber
+import com.example.ui.theme.StatusPartialContainer
+import com.example.ui.theme.StatusVerifiedContainer
+import com.example.ui.theme.StatusVerifiedGreen
 import java.io.File
 
 private data class SamplePromptOption(
@@ -184,12 +204,36 @@ fun StudyWorkspaceScreen(
     onOpenDirectoryWithFaculty: (String?) -> Unit = {},
     onOpenEnrolledCourse: (CognivaCourse) -> Unit = {},
     onCustomizeInterests: () -> Unit = {},
+    dailyFocusSummary: DailyFocusSummary = DailyFocusSummary(
+        dueCount = 0,
+        activeCardCount = 0,
+        autoMistakeCardCount = 0,
+        reviewedTodayCount = 0,
+        dailyGoal = 5,
+        retentionPercent = null,
+        estimatedMinutes = 0,
+        topWeakProfiles = emptyList()
+    ),
+    dueReviewItems: List<SpacedRepetitionItem> = emptyList(),
+    struggleProfiles: List<ConceptStruggleProfile> = emptyList(),
+    revisionFrequency: RevisionFrequency = RevisionFrequency.DAILY,
+    onSetDailyReviewGoal: (Int) -> Unit = {},
+    onSetRevisionFrequency: (RevisionFrequency) -> Unit = {},
+    onGradeSpacedRepetition: (itemId: String, quality: ReviewQuality) -> Unit = { _, _ -> },
+    onEditSpacedRepetition: (itemId: String, front: String, back: String, hint: String) -> Unit = { _, _, _, _ -> },
+    onDismissSpacedRepetition: (itemId: String) -> Unit = {},
+    onQuickRevisionQuiz: () -> Unit = {},
+    onTargetedMistakeQuiz: (ConceptStruggleProfile) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
 
-    var problemText by rememberSaveable { mutableStateOf("") }
-    var attemptText by rememberSaveable { mutableStateOf("") }
+    var problemFieldValue by rememberSaveable(stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(TextFieldValue(""))
+    }
+    var attemptFieldValue by rememberSaveable(stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(TextFieldValue(""))
+    }
     var isCheckMyWork by rememberSaveable { mutableStateOf(false) }
     var activeInputTarget by rememberSaveable { mutableStateOf("problem") }
     var selectedDiscipline by rememberSaveable { mutableStateOf<Discipline?>(null) }
@@ -199,6 +243,13 @@ fun StudyWorkspaceScreen(
     var course by rememberSaveable { mutableStateOf("") }
     var showCameraRationale by remember { mutableStateOf(false) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+
+    var isDailyReviewOpen by remember { mutableStateOf(false) }
+    var activeReviewQueue by remember { mutableStateOf<List<SpacedRepetitionItem>>(emptyList()) }
+    var reviewIndex by remember { mutableIntStateOf(0) }
+    var showReviewAnswer by remember { mutableStateOf(false) }
+    var showReviewHint by remember { mutableStateOf(false) }
+    var isRevisionPrefsOpen by remember { mutableStateOf(false) }
 
     LaunchedEffect(defaultUniversity, defaultFaculty) {
         if (university.isBlank() && defaultUniversity.isNotBlank()) {
@@ -260,6 +311,57 @@ fun StudyWorkspaceScreen(
                     Text("Understood")
                 }
             }
+        )
+    }
+
+    if (isDailyReviewOpen) {
+        DailySpacedReviewDialog(
+            queue = activeReviewQueue,
+            currentIndex = reviewIndex,
+            showAnswer = showReviewAnswer,
+            showHint = showReviewHint,
+            struggleProfiles = struggleProfiles,
+            onToggleHint = { showReviewHint = !showReviewHint },
+            onRevealAnswer = { showReviewAnswer = true },
+            onGrade = { item, quality ->
+                onGradeSpacedRepetition(item.id, quality)
+                showReviewAnswer = false
+                showReviewHint = false
+                reviewIndex += 1
+            },
+            onEditCard = { itemId, front, back, hint ->
+                onEditSpacedRepetition(itemId, front, back, hint)
+                activeReviewQueue = activeReviewQueue.map { item ->
+                    if (item.id == itemId) {
+                        item.copy(frontPrompt = front.trim(), backAnswer = back.trim(), hint = hint.trim(), editedByStudent = true)
+                    } else item
+                }
+            },
+            onDismissCard = { itemId ->
+                onDismissSpacedRepetition(itemId)
+                activeReviewQueue = activeReviewQueue.filterNot { it.id == itemId }
+                if (reviewIndex >= activeReviewQueue.size && activeReviewQueue.isNotEmpty()) {
+                    reviewIndex = activeReviewQueue.size - 1
+                }
+                showReviewAnswer = false
+                showReviewHint = false
+            },
+            onLaunchTargetedQuiz = onTargetedMistakeQuiz,
+            onDismiss = {
+                isDailyReviewOpen = false
+                showReviewAnswer = false
+                showReviewHint = false
+            }
+        )
+    }
+
+    if (isRevisionPrefsOpen) {
+        RevisionPreferencesDialog(
+            currentGoal = dailyFocusSummary.dailyGoal,
+            currentFrequency = revisionFrequency,
+            onSelectGoal = onSetDailyReviewGoal,
+            onSelectFrequency = onSetRevisionFrequency,
+            onDismiss = { isRevisionPrefsOpen = false }
         )
     }
 
@@ -340,6 +442,26 @@ fun StudyWorkspaceScreen(
                         }
                     }
                 }
+            }
+
+            // Daily Focus Command Center (Adaptive Review + Mistake Revision)
+            item {
+                DailyFocusCommandCenterCard(
+                    summary = dailyFocusSummary,
+                    dueCount = dueReviewItems.size,
+                    revisionFrequency = revisionFrequency,
+                    onStartReview = {
+                        activeReviewQueue = dueReviewItems
+                        reviewIndex = 0
+                        showReviewAnswer = false
+                        showReviewHint = false
+                        isDailyReviewOpen = true
+                    },
+                    onQuickRevisionQuiz = onQuickRevisionQuiz,
+                    onSelectWeakTopic = onTargetedMistakeQuiz,
+                    onOpenPreferences = { isRevisionPrefsOpen = true },
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
             }
 
             item {
@@ -477,8 +599,8 @@ fun StudyWorkspaceScreen(
 
                         // Equation / Text Input
                         OutlinedTextField(
-                            value = problemText,
-                            onValueChange = { problemText = it },
+                            value = problemFieldValue,
+                            onValueChange = { problemFieldValue = it },
                             label = { Text("Problem statement or equation") },
                             placeholder = { Text("e.g., Differentiate y = (3x² + 1)⁵ or describe your question...") },
                             minLines = 3,
@@ -492,8 +614,8 @@ fun StudyWorkspaceScreen(
                         AnimatedVisibility(visible = isCheckMyWork) {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 OutlinedTextField(
-                                    value = attemptText,
-                                    onValueChange = { attemptText = it },
+                                    value = attemptFieldValue,
+                                    onValueChange = { attemptFieldValue = it },
                                     label = { Text("Your attempt / working so far") },
                                     placeholder = { Text("e.g., Let u = 3x² + 1, y' = 5(3x² + 1)⁴...") },
                                     minLines = 2,
@@ -511,12 +633,14 @@ fun StudyWorkspaceScreen(
                             }
                         }
 
-                        MathSymbolBar(
+                        ContextualStemMathToolbar(
+                            collapsible = true,
+                            initiallyExpanded = false,
                             onInsertSymbol = { sym ->
                                 if (isCheckMyWork && activeInputTarget == "attempt") {
-                                    attemptText += sym
+                                    attemptFieldValue = insertSymbolIntoFieldValue(attemptFieldValue, sym)
                                 } else {
-                                    problemText += sym
+                                    problemFieldValue = insertSymbolIntoFieldValue(problemFieldValue, sym)
                                 }
                             }
                         )
@@ -690,9 +814,9 @@ fun StudyWorkspaceScreen(
 
                         Button(
                             onClick = {
-                                val submittedAttempt = attemptText.trim().takeIf { isCheckMyWork && it.isNotEmpty() }
+                                val submittedAttempt = attemptFieldValue.text.trim().takeIf { isCheckMyWork && it.isNotEmpty() }
                                 onStartSession(
-                                    problemText,
+                                    problemFieldValue.text,
                                     selectedDiscipline,
                                     "",
                                     "",
@@ -700,12 +824,12 @@ fun StudyWorkspaceScreen(
                                     submittedAttempt,
                                     isCheckMyWork
                                 )
-                                problemText = ""
-                                attemptText = ""
+                                problemFieldValue = TextFieldValue("")
+                                attemptFieldValue = TextFieldValue("")
                             },
                             enabled = !isProcessing &&
-                                (problemText.isNotBlank() || pendingAttachment != null) &&
-                                (!isCheckMyWork || attemptText.isNotBlank() || pendingAttachment != null),
+                                (problemFieldValue.text.isNotBlank() || pendingAttachment != null) &&
+                                (!isCheckMyWork || attemptFieldValue.text.isNotBlank() || pendingAttachment != null),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .defaultMinSize(minHeight = 52.dp)
@@ -752,7 +876,10 @@ fun StudyWorkspaceScreen(
                         ILLUSTRATIVE_SAMPLE_PROMPTS.forEach { sample ->
                             AssistChip(
                                 onClick = {
-                                    problemText = sample.prompt
+                                    problemFieldValue = TextFieldValue(
+                                        text = sample.prompt,
+                                        selection = TextRange(sample.prompt.length)
+                                    )
                                     selectedDiscipline = sample.discipline
                                 },
                                 label = { Text(sample.label) },
@@ -1121,6 +1248,327 @@ private fun SuggestedCourseCard(
             )
         }
     }
+}
+
+@Composable
+private fun DailyFocusCommandCenterCard(
+    summary: DailyFocusSummary,
+    dueCount: Int,
+    revisionFrequency: RevisionFrequency,
+    onStartReview: () -> Unit,
+    onQuickRevisionQuiz: () -> Unit,
+    onSelectWeakTopic: (ConceptStruggleProfile) -> Unit,
+    onOpenPreferences: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val hasWeakTopics = summary.topWeakProfiles.isNotEmpty()
+    val hasDueCards = dueCount > 0
+    val goalProgress = (summary.reviewedTodayCount.toFloat() / summary.dailyGoal.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+
+    Card(
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        border = BorderStroke(
+            1.dp,
+            if (hasDueCards || hasWeakTopics) {
+                MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant
+            }
+        ),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("daily_focus_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.EventRepeat,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "Daily Focus",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                        )
+                        Text(
+                            text = "${revisionFrequency.label} cadence · Goal ${summary.reviewedTodayCount}/${summary.dailyGoal} today",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (hasDueCards) StatusPartialContainer else StatusVerifiedContainer
+                    ) {
+                        Text(
+                            text = when {
+                                hasDueCards -> "$dueCount due · ~${summary.estimatedMinutes} min"
+                                summary.activeCardCount > 0 -> "All Caught Up"
+                                else -> "Ready"
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = if (hasDueCards) StatusPartialAmber else StatusVerifiedGreen,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onOpenPreferences,
+                        modifier = Modifier.testTag("daily_focus_prefs_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Settings,
+                            contentDescription = "Revision preferences",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+
+            if (summary.activeCardCount > 0 || summary.reviewedTodayCount > 0) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    LinearProgressIndicator(
+                        progress = { goalProgress },
+                        strokeCap = StrokeCap.Round,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = buildString {
+                                append("${summary.activeCardCount} active card${if (summary.activeCardCount == 1) "" else "s"}")
+                                if (summary.autoMistakeCardCount > 0) {
+                                    append(" · ${summary.autoMistakeCardCount} from mistakes")
+                                }
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        summary.retentionPercent?.let { ret ->
+                            Text(
+                                text = "Retention $ret%",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+            } else {
+                Text(
+                    text = "As you work through lessons, quizzes, and tutoring, Cogniva builds your personalized review queue and mistake cards automatically.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            if (hasWeakTopics) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Weak Topics Needing Attention",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        summary.topWeakProfiles.forEach { profile ->
+                            AssistChip(
+                                onClick = { onSelectWeakTopic(profile) },
+                                label = {
+                                    Text(
+                                        text = "${profile.conceptName} · ${profile.errorCount} err",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("daily_focus_weak_${profile.conceptKey}")
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (hasDueCards || hasWeakTopics) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (hasDueCards) {
+                        Button(
+                            onClick = onStartReview,
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("daily_focus_start_review_button")
+                        ) {
+                            Icon(Icons.Outlined.EventRepeat, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Start Review ($dueCount)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    if (hasWeakTopics) {
+                        if (hasDueCards) {
+                            OutlinedButton(
+                                onClick = onQuickRevisionQuiz,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("daily_focus_quick_quiz_button")
+                            ) {
+                                Icon(Icons.Outlined.Quiz, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Mistake Quiz", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        } else {
+                            Button(
+                                onClick = onQuickRevisionQuiz,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("daily_focus_quick_quiz_button")
+                            ) {
+                                Icon(Icons.Outlined.Quiz, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Quick Revision Quiz", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            } else if (summary.activeCardCount > 0) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.CheckCircle,
+                        contentDescription = null,
+                        tint = StatusVerifiedGreen,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "No cards due right now — great consistency.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = StatusVerifiedGreen
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RevisionPreferencesDialog(
+    currentGoal: Int,
+    currentFrequency: RevisionFrequency,
+    onSelectGoal: (Int) -> Unit,
+    onSelectFrequency: (RevisionFrequency) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Revision Preferences", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "Daily Card Review Goal",
+                    style = MaterialTheme.typography.labelLarge
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(3, 5, 10, 15, 20).forEach { goal ->
+                        FilterChip(
+                            selected = currentGoal == goal,
+                            onClick = { onSelectGoal(goal) },
+                            label = { Text("$goal / day") },
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("rev_goal_$goal")
+                        )
+                    }
+                }
+                Text(
+                    text = "Revision Cadence",
+                    style = MaterialTheme.typography.labelLarge
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    RevisionFrequency.entries.forEach { freq ->
+                        val selected = currentFrequency == freq
+                        Surface(
+                            onClick = { onSelectFrequency(freq) },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("rev_freq_${freq.name.lowercase()}")
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                                Text(
+                                    text = freq.label,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = freq.subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+            ) {
+                Text("Done")
+            }
+        }
+    )
 }
 
 private fun createTempImageUri(context: Context): Uri {

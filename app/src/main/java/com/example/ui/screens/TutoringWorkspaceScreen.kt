@@ -104,7 +104,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.core.content.ContextCompat
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -126,9 +128,11 @@ import com.example.domain.model.SessionState
 import com.example.domain.model.TutoringMode
 import com.example.domain.model.VerificationStatus
 import com.example.ui.components.AcademicMotion
+import com.example.ui.components.ContextualStemMathToolbar
 import com.example.ui.components.MathFormattedText
 import com.example.ui.components.MathSymbolBar
 import com.example.ui.components.RoadmapStepItem
+import com.example.ui.components.insertSymbolIntoFieldValue
 import com.example.ui.components.SessionStateRibbon
 import com.example.ui.components.Stage6VerificationCard
 import com.example.ui.components.StaggeredCardEntrance
@@ -227,7 +231,9 @@ fun TutoringWorkspaceScreen(
     val listState = rememberLazyListState()
 
     val context = LocalContext.current
-    var studentInput by rememberSaveable(session.id) { mutableStateOf("") }
+    var studentInput by rememberSaveable(session.id, stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(TextFieldValue(""))
+    }
     var showMathSymbols by rememberSaveable(session.id) { mutableStateOf(false) }
     var autoSpeakReplies by rememberSaveable(session.id) { mutableStateOf(false) }
     var lastAutoSpokenTurnId by remember(session.id) {
@@ -242,7 +248,8 @@ fun TutoringWorkspaceScreen(
     val ttsState by (ttsManager?.state ?: remember { MutableStateFlow(TtsPlaybackState()) }).collectAsStateWithLifecycle()
     val speechController = remember(context, session.id) {
         TutoringSpeechController(context) { transcript ->
-            studentInput = mergeDictatedText(studentInput, transcript)
+            val merged = mergeDictatedText(studentInput.text, transcript)
+            studentInput = TextFieldValue(merged, TextRange(merged.length))
             micNotice = null
         }
     }
@@ -1252,7 +1259,13 @@ fun TutoringWorkspaceScreen(
                                 }
 
                                 AnimatedVisibility(visible = showMathSymbols) {
-                                    MathSymbolBar(onInsertSymbol = { sym -> studentInput += sym })
+                                    ContextualStemMathToolbar(
+                                        collapsible = false,
+                                        initiallyExpanded = true,
+                                        onInsertSymbol = { sym ->
+                                            studentInput = insertSymbolIntoFieldValue(studentInput, sym)
+                                        }
+                                    )
                                 }
 
                                 val activeVoiceNotice = speechState.errorText ?: micNotice
@@ -1487,11 +1500,11 @@ fun TutoringWorkspaceScreen(
                                                 }
                                                 pendingRevealStepIndex = null
                                                 pendingCompletedStepFocus = null
-                                                val payload = studentInput
-                                                studentInput = ""
+                                                val payload = studentInput.text
+                                                studentInput = TextFieldValue("")
                                                 onSubmitResponse(session.id, payload)
                                             },
-                                            enabled = !isProcessing && studentInput.isNotBlank(),
+                                            enabled = !isProcessing && studentInput.text.isNotBlank(),
                                             modifier = Modifier
                                                 .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                                 .clip(CircleShape)
@@ -1507,7 +1520,7 @@ fun TutoringWorkspaceScreen(
                                                 Icon(
                                                     imageVector = Icons.AutoMirrored.Rounded.Send,
                                                     contentDescription = stringResource(R.string.send_reasoning),
-                                                    tint = if (studentInput.isNotBlank()) {
+                                                    tint = if (studentInput.text.isNotBlank()) {
                                                         accentBlue
                                                     } else {
                                                         MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
@@ -1644,8 +1657,8 @@ private fun ProblemConfirmationPane(
     onConfirm: (String, Discipline) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var draftText by rememberSaveable(session.id) {
-        mutableStateOf(session.rawInputText)
+    var draftText by rememberSaveable(session.id, stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(TextFieldValue(session.rawInputText, TextRange(session.rawInputText.length)))
     }
     var selectedDiscipline by rememberSaveable(session.id) {
         mutableStateOf(
@@ -1752,11 +1765,11 @@ private fun ProblemConfirmationPane(
                             .testTag("confirm_problem_input")
                     )
 
-                    MathSymbolBar(onInsertSymbol = { sym -> draftText += sym })
+                    MathSymbolBar(onInsertSymbol = { sym -> draftText = insertSymbolIntoFieldValue(draftText, sym) })
 
                     Button(
-                        onClick = { onConfirm(draftText, selectedDiscipline) },
-                        enabled = draftText.isNotBlank(),
+                        onClick = { onConfirm(draftText.text, selectedDiscipline) },
+                        enabled = draftText.text.isNotBlank(),
                         modifier = Modifier
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 50.dp)

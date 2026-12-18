@@ -71,6 +71,7 @@ import com.example.domain.model.ErrorCategory
 import com.example.domain.model.SessionState
 import com.example.domain.model.StruggleTrend
 import com.example.domain.model.VerificationStatus
+import com.example.ui.components.DailySpacedReviewDialog
 import com.example.ui.components.MathFormattedText
 import com.example.ui.components.MetricSummaryTile
 import com.example.ui.components.ProfileAvatarButton
@@ -102,6 +103,8 @@ fun ProgressDashboardScreen(
     dueReviewItems: List<SpacedRepetitionItem> = emptyList(),
     totalSpacedRepetitionItems: Int = 0,
     onGradeSpacedRepetition: (itemId: String, quality: ReviewQuality) -> Unit = { _, _ -> },
+    onEditSpacedRepetition: (itemId: String, front: String, back: String, hint: String) -> Unit = { _, _, _, _ -> },
+    onDismissSpacedRepetition: (itemId: String) -> Unit = {},
     onPracticeStruggleConcept: (ConceptStruggleProfile) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -155,6 +158,24 @@ fun ProgressDashboardScreen(
                 showReviewHint = false
                 reviewIndex += 1
             },
+            onEditCard = { itemId, front, back, hint ->
+                onEditSpacedRepetition(itemId, front, back, hint)
+                activeReviewQueue = activeReviewQueue.map { item ->
+                    if (item.id == itemId) {
+                        item.copy(frontPrompt = front.trim(), backAnswer = back.trim(), hint = hint.trim(), editedByStudent = true)
+                    } else item
+                }
+            },
+            onDismissCard = { itemId ->
+                onDismissSpacedRepetition(itemId)
+                activeReviewQueue = activeReviewQueue.filterNot { it.id == itemId }
+                if (reviewIndex >= activeReviewQueue.size && activeReviewQueue.isNotEmpty()) {
+                    reviewIndex = activeReviewQueue.size - 1
+                }
+                showReviewAnswer = false
+                showReviewHint = false
+            },
+            onLaunchTargetedQuiz = onPracticeStruggleConcept,
             onDismiss = {
                 isDailyReviewOpen = false
                 showReviewAnswer = false
@@ -813,198 +834,4 @@ private fun StruggleProfileCard(
             }
         }
     }
-}
-
-@Composable
-private fun DailySpacedReviewDialog(
-    queue: List<SpacedRepetitionItem>,
-    currentIndex: Int,
-    showAnswer: Boolean,
-    showHint: Boolean,
-    struggleProfiles: List<ConceptStruggleProfile>,
-    onToggleHint: () -> Unit,
-    onRevealAnswer: () -> Unit,
-    onGrade: (SpacedRepetitionItem, ReviewQuality) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val currentItem = queue.getOrNull(currentIndex)
-    val matchedProfile = remember(currentItem?.conceptKey, struggleProfiles) {
-        currentItem?.let { item -> struggleProfiles.firstOrNull { it.conceptKey == item.conceptKey } }
-    }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = if (currentItem != null) {
-                        "Daily Review (${currentIndex + 1}/${queue.size})"
-                    } else {
-                        "Daily Review Complete"
-                    },
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                )
-            }
-        },
-        text = {
-            if (currentItem == null) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "You reviewed all ${queue.size} due concept card(s). Intervals have been updated using struggle-weighted SM-2 scheduling.",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                }
-            } else {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = "${currentItem.discipline} · ${currentItem.conceptName}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        MathFormattedText(
-                            text = currentItem.frontPrompt,
-                            style = MaterialTheme.typography.bodyLarge,
-                            modifier = Modifier.padding(14.dp)
-                        )
-                    }
-
-                    if (currentItem.hint.isNotBlank() && !showAnswer) {
-                        TextButton(
-                            onClick = onToggleHint,
-                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-                        ) {
-                            Text(if (showHint) "Hide Hint" else "Show Hint")
-                        }
-                        AnimatedVisibility(visible = showHint) {
-                            MathFormattedText(
-                                text = currentItem.hint,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    if (!showAnswer) {
-                        Button(
-                            onClick = onRevealAnswer,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 48.dp)
-                                .testTag("daily_review_reveal_button")
-                        ) {
-                            Text("Show Answer")
-                        }
-                    } else {
-                        HorizontalDivider()
-                        Text(
-                            text = "Answer",
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.secondary
-                        )
-                        MathFormattedText(
-                            text = currentItem.backAnswer,
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                        currentItem.formulaNote?.takeIf { it.isNotBlank() }?.let { formula ->
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                MathFormattedText(
-                                    text = formula,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.padding(10.dp)
-                                )
-                            }
-                        }
-
-                        Text(
-                            text = "How well did you recall this?",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                val againLabel = SpacedRepetitionEngine.previewNextIntervalLabel(currentItem, ReviewQuality.AGAIN, matchedProfile)
-                                val hardLabel = SpacedRepetitionEngine.previewNextIntervalLabel(currentItem, ReviewQuality.HARD, matchedProfile)
-                                OutlinedButton(
-                                    onClick = { onGrade(currentItem, ReviewQuality.AGAIN) },
-                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .defaultMinSize(minHeight = 48.dp)
-                                        .testTag("daily_review_grade_again")
-                                ) {
-                                    Text("Missed\n$againLabel", maxLines = 2)
-                                }
-                                OutlinedButton(
-                                    onClick = { onGrade(currentItem, ReviewQuality.HARD) },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .defaultMinSize(minHeight = 48.dp)
-                                        .testTag("daily_review_grade_hard")
-                                ) {
-                                    Text("Hard\n$hardLabel", maxLines = 2)
-                                }
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                val goodLabel = SpacedRepetitionEngine.previewNextIntervalLabel(currentItem, ReviewQuality.GOOD, matchedProfile)
-                                val easyLabel = SpacedRepetitionEngine.previewNextIntervalLabel(currentItem, ReviewQuality.EASY, matchedProfile)
-                                Button(
-                                    onClick = { onGrade(currentItem, ReviewQuality.GOOD) },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .defaultMinSize(minHeight = 48.dp)
-                                        .testTag("daily_review_grade_good")
-                                ) {
-                                    Text("Good\n$goodLabel", maxLines = 2)
-                                }
-                                Button(
-                                    onClick = { onGrade(currentItem, ReviewQuality.EASY) },
-                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .defaultMinSize(minHeight = 48.dp)
-                                        .testTag("daily_review_grade_easy")
-                                ) {
-                                    Text("Mastered\n$easyLabel", maxLines = 2)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
-            ) {
-                Text(if (currentItem == null) "Done" else "Close")
-            }
-        }
-    )
 }
