@@ -53,6 +53,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -98,33 +99,73 @@ fun AdminAiEngineTab(
     onTestModelConnection: (AiProviderType, String) -> Unit,
     onSaveAiEngineConfig: (AiEngineConfig) -> Unit,
     dailyAiUsage: DailyAiUsageSummary = DailyAiUsageSummary(),
+    saveStatusIsError: Boolean = false,
+    syncError: String? = null,
+    isConfigLoaded: Boolean = true,
+    onDirtyChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    var draftConfig by remember(liveConfig) { mutableStateOf(liveConfig) }
+    var draftConfig by remember { mutableStateOf(liveConfig) }
     var inspectedProvider by remember { mutableStateOf(liveConfig.activeProvider) }
     var assignTargetRole by remember { mutableStateOf(AiModelRole.PRIMARY) }
     var showAllScannedModels by remember { mutableStateOf(false) }
+    var hasAppliedInitialLoad by remember { mutableStateOf(isConfigLoaded) }
 
-    var tokenLimitText by remember(liveConfig.updatedAtMillis) {
+    var tokenLimitText by remember {
         mutableStateOf(liveConfig.budgetConfig.dailyTokenLimit.toString())
     }
-    var requestLimitText by remember(liveConfig.updatedAtMillis) {
+    var requestLimitText by remember {
         mutableStateOf(liveConfig.budgetConfig.dailyRequestLimit.toString())
     }
-    var alertPctText by remember(liveConfig.updatedAtMillis) {
+    var alertPctText by remember {
         mutableStateOf(liveConfig.budgetConfig.alertThresholdPercent.toString())
     }
 
-    // Keep inspected provider aligned when liveConfig updates cleanly from server
-    LaunchedEffect(liveConfig.updatedAtMillis) {
-        draftConfig = liveConfig
-        tokenLimitText = liveConfig.budgetConfig.dailyTokenLimit.toString()
-        requestLimitText = liveConfig.budgetConfig.dailyRequestLimit.toString()
-        alertPctText = liveConfig.budgetConfig.alertThresholdPercent.toString()
+    val isDirty = remember(draftConfig, liveConfig) {
+        !draftConfig.hasSameSettingsAs(liveConfig)
     }
 
-    val isDirty = draftConfig != liveConfig
+    LaunchedEffect(isDirty) {
+        onDirtyChange(isDirty)
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { onDirtyChange(false) }
+    }
+
+    // Sync from server only when no local unsaved edits exist (or on initial Firestore load completion)
+    LaunchedEffect(liveConfig, isConfigLoaded) {
+        val shouldApplyInitial = isConfigLoaded && !hasAppliedInitialLoad
+        if (shouldApplyInitial || !isDirty) {
+            draftConfig = liveConfig
+            tokenLimitText = liveConfig.budgetConfig.dailyTokenLimit.toString()
+            requestLimitText = liveConfig.budgetConfig.dailyRequestLimit.toString()
+            alertPctText = liveConfig.budgetConfig.alertThresholdPercent.toString()
+            if (shouldApplyInitial) {
+                inspectedProvider = liveConfig.activeProvider
+                hasAppliedInitialLoad = true
+            }
+        }
+    }
+
+    val validationError = remember(draftConfig) {
+        draftConfig.validateForSave(
+            isProviderCredentialReady = AiProviderCredentials::isConfigured,
+            secretEnvName = AiProviderCredentials::secretEnvName
+        )
+    }
+    val isSwitchingActiveProvider = draftConfig.activeProvider != liveConfig.activeProvider
+    val saveButtonLabel = when {
+        isSwitchingActiveProvider -> "Save & Activate ${draftConfig.activeProvider.shortLabel}"
+        isDirty -> "Save AI Configuration"
+        else -> "Saved"
+    }
+
     val inspectedSelection = draftConfig.selectionFor(inspectedProvider)
+    val inspectedLiveSelection = liveConfig.selectionFor(inspectedProvider)
+    val isInspectedDirty = inspectedSelection.primaryModel.trim() != inspectedLiveSelection.primaryModel.trim() ||
+        inspectedSelection.fallbackModel.trim() != inspectedLiveSelection.fallbackModel.trim() ||
+        inspectedSelection.visionModel.trim() != inspectedLiveSelection.visionModel.trim()
     val inspectedScanState = providerScanStates[inspectedProvider] ?: ProviderScanState()
     val inspectedTestResult = connectionTestStates[inspectedProvider]
     val isCredentialReady = AiProviderCredentials.isConfigured(inspectedProvider)
@@ -145,13 +186,80 @@ fun AdminAiEngineTab(
         draftConfig = draftConfig.withSelection(inspectedProvider, transform(current))
     }
 
-    LazyColumn(
+    fun resetDraft() {
+        draftConfig = liveConfig
+        inspectedProvider = liveConfig.activeProvider
+        tokenLimitText = liveConfig.budgetConfig.dailyTokenLimit.toString()
+        requestLimitText = liveConfig.budgetConfig.dailyRequestLimit.toString()
+        alertPctText = liveConfig.budgetConfig.alertThresholdPercent.toString()
+    }
+
+    Column(
         modifier = modifier
             .fillMaxSize()
-            .testTag("admin_ai_engine_tab"),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .testTag("admin_ai_engine_tab")
     ) {
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            if (!isConfigLoaded) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_ai_config_loading_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Text(
+                                text = "Loading saved AI engine configuration from database…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            syncError?.takeIf { it.isNotBlank() }?.let { err ->
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_ai_config_sync_error_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ErrorOutline,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Could not load saved AI config from database: $err",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                    }
+                }
+            }
         // White-label guarantee banner
         item {
             Surface(
@@ -312,10 +420,20 @@ fun AdminAiEngineTab(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         AiProviderType.entries.forEach { provider ->
+                            val provDraft = draftConfig.selectionFor(provider)
+                            val provLive = liveConfig.selectionFor(provider)
+                            val provDirty = provDraft.primaryModel.trim() != provLive.primaryModel.trim() ||
+                                provDraft.fallbackModel.trim() != provLive.fallbackModel.trim() ||
+                                provDraft.visionModel.trim() != provLive.visionModel.trim()
+                            val statusTag = when {
+                                provDirty -> "Unsaved"
+                                provDraft.primaryModel.isNotBlank() -> "Saved"
+                                else -> "Not set"
+                            }
                             FilterChip(
                                 selected = inspectedProvider == provider,
                                 onClick = { inspectedProvider = provider },
-                                label = { Text("Configure ${provider.shortLabel}") },
+                                label = { Text("${provider.shortLabel} · $statusTag") },
                                 modifier = Modifier
                                     .defaultMinSize(minHeight = 48.dp)
                                     .testTag("admin_inspect_provider_${provider.id}")
@@ -535,6 +653,35 @@ fun AdminAiEngineTab(
                         testTagPrefix = "admin_slot_vision"
                     )
 
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = when {
+                                isInspectedDirty -> "Unsaved ${inspectedProvider.shortLabel} model changes"
+                                inspectedSelection.primaryModel.isNotBlank() -> "${inspectedProvider.shortLabel} models saved"
+                                else -> "No primary model saved for ${inspectedProvider.shortLabel} yet"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (isInspectedDirty) StatusPartialAmber else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Button(
+                            onClick = { onSaveAiEngineConfig(draftConfig) },
+                            enabled = !isSaving && isDirty,
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("admin_inline_save_models_button")
+                        ) {
+                            Icon(Icons.Outlined.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (isDirty) "Save Now" else "Saved")
+                        }
+                    }
+
                     // Live connection test result card
                     inspectedTestResult?.takeIf { it.provider == inspectedProvider }?.let { testRes ->
                         Surface(
@@ -612,9 +759,14 @@ fun AdminAiEngineTab(
                             onCheckedChange = { enabled ->
                                 val fallbackCandidate = if (enabled) {
                                     draftConfig.backupProvider?.takeIf { it != draftConfig.activeProvider }
+                                        ?: AiProviderType.entries.firstOrNull { candidate ->
+                                            candidate != draftConfig.activeProvider &&
+                                                AiProviderCredentials.isConfigured(candidate) &&
+                                                draftConfig.selectionFor(candidate).primaryModel.isNotBlank()
+                                        }
                                         ?: AiProviderType.entries.firstOrNull { it != draftConfig.activeProvider }
                                 } else {
-                                    draftConfig.backupProvider
+                                    null
                                 }
                                 draftConfig = draftConfig.copy(
                                     allowCrossProviderFallback = enabled,
@@ -1064,42 +1216,120 @@ fun AdminAiEngineTab(
             }
         }
 
-        // Save status banner + Apply/Reset footer
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                saveStatusMessage?.let { msg ->
-                    Text(
-                        text = msg,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+            item {
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+
+        // Sticky persistent Save / Discard bar anchored outside the scrolling list
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 3.dp,
+            shadowElevation = 6.dp,
+            border = BorderStroke(1.dp, if (isDirty) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f) else MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("admin_sticky_save_bar")
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                saveStatusMessage?.takeIf { it.isNotBlank() }?.let { msg ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (saveStatusIsError) MaterialTheme.colorScheme.errorContainer else StatusVerifiedContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_save_status_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (saveStatusIsError) Icons.Outlined.ErrorOutline else Icons.Outlined.CheckCircle,
+                                contentDescription = null,
+                                tint = if (saveStatusIsError) MaterialTheme.colorScheme.onErrorContainer else StatusVerifiedGreen,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (saveStatusIsError) MaterialTheme.colorScheme.onErrorContainer else StatusVerifiedGreen,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+
+                if (isDirty && validationError != null) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = StatusPartialContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_validation_warning_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.WarningAmber,
+                                contentDescription = null,
+                                tint = StatusPartialAmber,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = validationError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = StatusPartialAmber,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
                 }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (isDirty) {
                         OutlinedButton(
-                            onClick = {
-                                draftConfig = liveConfig
-                                inspectedProvider = liveConfig.activeProvider
-                                tokenLimitText = liveConfig.budgetConfig.dailyTokenLimit.toString()
-                                requestLimitText = liveConfig.budgetConfig.dailyRequestLimit.toString()
-                                alertPctText = liveConfig.budgetConfig.alertThresholdPercent.toString()
-                            },
+                            onClick = { resetDraft() },
                             enabled = !isSaving,
-                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("admin_reset_ai_config_button")
                         ) {
                             Text("Reset")
                         }
+                    } else {
+                        val lastSavedText = liveConfig.updatedAtMillis?.let { ts ->
+                            val formatted = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(ts))
+                            "Synced $formatted"
+                        } ?: "No custom config saved yet"
+                        Text(
+                            text = lastSavedText,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
 
                     Button(
                         onClick = { onSaveAiEngineConfig(draftConfig) },
-                        enabled = !isSaving && draftConfig.activeSelection().primaryModel.isNotBlank(),
+                        enabled = !isSaving && isDirty,
                         modifier = Modifier
-                            .weight(1f)
+                            .then(if (isDirty) Modifier.weight(1f) else Modifier)
                             .defaultMinSize(minHeight = 48.dp)
                             .testTag("admin_save_ai_config_button")
                     ) {
@@ -1110,21 +1340,18 @@ fun AdminAiEngineTab(
                                 color = MaterialTheme.colorScheme.onPrimary
                             )
                             Spacer(Modifier.width(8.dp))
-                            Text("Saving Live Config…")
+                            Text("Saving…")
                         } else {
-                            Icon(Icons.Outlined.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = if (isDirty) {
-                                    "Apply & Activate ${draftConfig.activeProvider.shortLabel}"
-                                } else {
-                                    "Save AI Configuration"
-                                }
+                            Icon(
+                                imageVector = if (isDirty) Icons.Outlined.Save else Icons.Outlined.CheckCircle,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
                             )
+                            Spacer(Modifier.width(8.dp))
+                            Text(saveButtonLabel)
                         }
                     }
                 }
-                Spacer(Modifier.height(20.dp))
             }
         }
     }

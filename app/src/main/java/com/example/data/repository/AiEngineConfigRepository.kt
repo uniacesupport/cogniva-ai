@@ -40,6 +40,9 @@ class AiEngineConfigRepository(
     private val _syncError = MutableStateFlow<String?>(null)
     val syncError: StateFlow<String?> = _syncError.asStateFlow()
 
+    private val _isLoaded = MutableStateFlow(false)
+    val isLoaded: StateFlow<Boolean> = _isLoaded.asStateFlow()
+
     private var registration: ListenerRegistration? = null
     private var activeUserId: String? = null
 
@@ -49,6 +52,7 @@ class AiEngineConfigRepository(
         stopObserving()
         activeUserId = userId
         _syncError.value = null
+        _isLoaded.value = false
 
         registration = db.collection(COLLECTION_APP_CONFIG)
             .document(DOC_AI_PROVIDER)
@@ -56,14 +60,16 @@ class AiEngineConfigRepository(
                 if (error != null) {
                     handleFirestoreError(error, OperationType.GET, CONFIG_PATH)
                     _syncError.value = error.localizedMessage ?: "Failed to load AI engine configuration."
+                    _isLoaded.value = true
                     return@addSnapshotListener
                 }
                 if (snapshot != null && snapshot.exists()) {
                     _config.value = AiEngineConfig.fromFirestoreMap(snapshot.data)
-                    _syncError.value = null
                 } else {
                     _config.value = AiEngineConfig()
                 }
+                _syncError.value = null
+                _isLoaded.value = true
             }
     }
 
@@ -71,41 +77,19 @@ class AiEngineConfigRepository(
         registration?.remove()
         registration = null
         activeUserId = null
+        _isLoaded.value = false
     }
 
     suspend fun saveConfig(newConfig: AiEngineConfig): Result<Unit> {
         val uid = auth.currentUser?.uid
             ?: return Result.failure(IllegalStateException("Must be signed in as an admin to update AI settings."))
 
-        val activeSel = newConfig.activeSelection()
-        if (activeSel.primaryModel.isBlank()) {
-            return Result.failure(
-                IllegalStateException(
-                    "Select or enter a Primary Reasoning Model for ${newConfig.activeProvider.displayName} before saving."
-                )
-            )
-        }
-        if (newConfig.activeProvider != AiProviderType.GEMINI &&
-            !AiProviderCredentials.isConfigured(newConfig.activeProvider)
-        ) {
-            return Result.failure(
-                IllegalStateException(
-                    "${AiProviderCredentials.secretEnvName(newConfig.activeProvider)} must be configured in AI Studio Secrets before activating ${newConfig.activeProvider.displayName}."
-                )
-            )
-        }
-        if (newConfig.allowCrossProviderFallback) {
-            val backup = newConfig.backupProvider
-            if (backup == null || backup == newConfig.activeProvider) {
-                return Result.failure(
-                    IllegalStateException("Choose a distinct Backup Provider when cross-provider failover is enabled.")
-                )
-            }
-            if (newConfig.selectionFor(backup).primaryModel.isBlank()) {
-                return Result.failure(
-                    IllegalStateException("Assign a Primary Model for backup provider ${backup.shortLabel} first.")
-                )
-            }
+        val validationError = newConfig.validateForSave(
+            isProviderCredentialReady = AiProviderCredentials::isConfigured,
+            secretEnvName = AiProviderCredentials::secretEnvName
+        )
+        if (validationError != null) {
+            return Result.failure(IllegalStateException(validationError))
         }
 
         val payload = newConfig.toFirestoreMap(updatedByUid = uid) +
@@ -120,6 +104,8 @@ class AiEngineConfigRepository(
                 updatedBy = uid,
                 updatedAtMillis = System.currentTimeMillis()
             )
+            _syncError.value = null
+            _isLoaded.value = true
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

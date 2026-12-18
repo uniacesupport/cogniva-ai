@@ -9,6 +9,7 @@ import com.example.domain.ai.extractRawJsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -49,6 +50,68 @@ class AiProviderMultiEngineTest {
         assertTrue(restored.allowCrossProviderFallback)
         assertEquals(AiProviderType.MISTRAL, restored.backupProvider)
         assertEquals("admin_123", restored.updatedBy)
+    }
+
+    @Test
+    fun `default AiEngineConfig disables failover and allows saving Groq and Mistral models while Gemini is active`() {
+        val defaults = AiEngineConfig()
+        assertFalse(defaults.allowCrossProviderFallback)
+        assertNull(defaults.backupProvider)
+
+        val configured = defaults
+            .withSelection(
+                AiProviderType.GROQ,
+                ProviderModelSelection(primaryModel = "llama-3.3-70b-versatile")
+            )
+            .withSelection(
+                AiProviderType.MISTRAL,
+                ProviderModelSelection(primaryModel = "mistral-large-latest")
+            )
+
+        // Even before Groq/Mistral keys are present, storing their model IDs with Gemini active must pass
+        val validationError = configured.validateForSave(
+            isProviderCredentialReady = { it == AiProviderType.GEMINI },
+            secretEnvName = { "${it.shortLabel.uppercase()}_API_KEY" }
+        )
+        assertNull(validationError)
+
+        // Round-trip through Firestore map keeps both providers' models
+        val restored = AiEngineConfig.fromFirestoreMap(configured.toFirestoreMap("admin_1"))
+        assertEquals("llama-3.3-70b-versatile", restored.selectionFor(AiProviderType.GROQ).primaryModel)
+        assertEquals("mistral-large-latest", restored.selectionFor(AiProviderType.MISTRAL).primaryModel)
+        assertTrue(configured.hasSameSettingsAs(restored))
+    }
+
+    @Test
+    fun `validateForSave rejects unconfigured active provider and incomplete failover configuration`() {
+        val missingGroqKey = AiEngineConfig(activeProvider = AiProviderType.GROQ)
+            .withSelection(AiProviderType.GROQ, ProviderModelSelection(primaryModel = "llama-3.3-70b-versatile"))
+        val keyErr = missingGroqKey.validateForSave(
+            isProviderCredentialReady = { it == AiProviderType.GEMINI },
+            secretEnvName = { if (it == AiProviderType.GROQ) "GROQ_API_KEY" else null }
+        )
+        assertNotNull(keyErr)
+        assertTrue(keyErr!!.contains("GROQ_API_KEY"))
+
+        val failoverNoBackup = AiEngineConfig(allowCrossProviderFallback = true, backupProvider = null)
+        val noBackupErr = failoverNoBackup.validateForSave(isProviderCredentialReady = { true })
+        assertNotNull(noBackupErr)
+        assertTrue(noBackupErr!!.contains("Backup Provider"))
+
+        val failoverBlankBackupModel = AiEngineConfig(
+            allowCrossProviderFallback = true,
+            backupProvider = AiProviderType.MISTRAL
+        )
+        val blankBackupErr = failoverBlankBackupModel.validateForSave(isProviderCredentialReady = { true })
+        assertNotNull(blankBackupErr)
+        assertTrue(blankBackupErr!!.contains("Mistral"))
+    }
+
+    @Test
+    fun `fromFirestoreMap defaults allowCrossProviderFallback to false when backupProvider missing`() {
+        val legacy = AiEngineConfig.fromFirestoreMap(mapOf("activeProvider" to "gemini"))
+        assertFalse(legacy.allowCrossProviderFallback)
+        assertNull(legacy.backupProvider)
     }
 
     @Test

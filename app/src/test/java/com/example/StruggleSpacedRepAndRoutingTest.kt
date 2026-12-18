@@ -232,6 +232,8 @@ class StruggleSpacedRepAndRoutingTest {
                     visionModel = ""
                 )
             ),
+            allowCrossProviderFallback = true,
+            backupProvider = AiProviderType.GROQ,
             taskRoutingEnabled = true,
             taskRoutes = mapOf(
                 AiTaskType.FAST_CHAT to TaskRoutingRule(AiProviderType.GROQ, AiProviderType.MISTRAL),

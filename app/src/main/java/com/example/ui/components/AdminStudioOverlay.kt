@@ -125,14 +125,17 @@ fun AdminStudioOverlay(
     analyticsByCourse: Map<String, CourseAnalyticsOverview>,
     isAiAvailable: Boolean,
     aiEngineConfig: AiEngineConfig = AiEngineConfig(),
+    aiConfigSyncError: String? = null,
+    isAiConfigLoaded: Boolean = true,
     dailyAiUsage: DailyAiUsageSummary = DailyAiUsageSummary(),
     providerScanStates: Map<AiProviderType, ProviderScanState> = emptyMap(),
     connectionTestStates: Map<AiProviderType, ConnectionTestResult> = emptyMap(),
     isSavingAiConfig: Boolean = false,
     aiConfigSaveStatus: String? = null,
+    aiConfigSaveIsError: Boolean = false,
     onScanProviderModels: (AiProviderType) -> Unit = {},
     onTestModelConnection: (AiProviderType, String) -> Unit = { _, _ -> },
-    onSaveAiEngineConfig: (AiEngineConfig) -> Unit = {},
+    onSaveAiEngineConfig: (AiEngineConfig, ((Boolean, String?) -> Unit)?) -> Unit = { _, _ -> },
     onBack: () -> Unit,
     onSaveFaculty: suspend (CatalogFaculty, isNew: Boolean) -> Result<Unit>,
     onArchiveFaculty: suspend (facultyId: String, archived: Boolean) -> Result<Unit>,
@@ -158,17 +161,54 @@ fun AdminStudioOverlay(
     onRefreshCourseAnalytics: suspend (courseId: String) -> Result<CourseAnalyticsOverview?>,
     modifier: Modifier = Modifier
 ) {
-    BackHandler(enabled = true) { onBack() }
-
     val scope = rememberCoroutineScope()
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
     var inspectCourseId by rememberSaveable { mutableStateOf<String?>(null) }
     var bannerMessage by remember { mutableStateOf<String?>(null) }
     var bannerIsError by remember { mutableStateOf(false) }
+    var hasUnsavedAiChanges by remember { mutableStateOf(false) }
+    var pendingExitAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    fun requestNavigation(action: () -> Unit) {
+        if (selectedTabIndex == 3 && hasUnsavedAiChanges) {
+            pendingExitAction = action
+        } else {
+            action()
+        }
+    }
+
+    BackHandler(enabled = true) { requestNavigation(onBack) }
 
     fun showFeedback(message: String, isError: Boolean) {
         bannerMessage = message
         bannerIsError = isError
+    }
+
+    pendingExitAction?.let { action ->
+        AlertDialog(
+            onDismissRequest = { pendingExitAction = null },
+            title = { Text("Discard unsaved AI changes?") },
+            text = {
+                Text("You have unsaved AI provider or model changes that haven't been saved to the database yet.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingExitAction = null
+                        hasUnsavedAiChanges = false
+                        action()
+                    },
+                    modifier = Modifier.testTag("admin_discard_ai_changes_button")
+                ) {
+                    Text("Discard", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingExitAction = null }) {
+                    Text("Keep Editing")
+                }
+            }
+        )
     }
 
     Surface(
@@ -196,7 +236,7 @@ fun AdminStudioOverlay(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(
-                            onClick = onBack,
+                            onClick = { requestNavigation(onBack) },
                             modifier = Modifier
                                 .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                 .testTag("admin_studio_back_button")
@@ -244,7 +284,11 @@ fun AdminStudioOverlay(
                         ADMIN_TABS.forEachIndexed { index, title ->
                             Tab(
                                 selected = selectedTabIndex == index,
-                                onClick = { selectedTabIndex = index },
+                                onClick = {
+                                    if (index != selectedTabIndex) {
+                                        requestNavigation { selectedTabIndex = index }
+                                    }
+                                },
                                 text = {
                                     Text(
                                         text = title,
@@ -407,14 +451,22 @@ fun AdminStudioOverlay(
 
                     3 -> AdminAiEngineTab(
                         liveConfig = aiEngineConfig,
+                        syncError = aiConfigSyncError,
+                        isConfigLoaded = isAiConfigLoaded,
                         providerScanStates = providerScanStates,
                         connectionTestStates = connectionTestStates,
                         isSaving = isSavingAiConfig,
                         saveStatusMessage = aiConfigSaveStatus,
+                        saveStatusIsError = aiConfigSaveIsError,
                         onScanProviderModels = onScanProviderModels,
                         onTestModelConnection = onTestModelConnection,
+                        onDirtyChange = { dirty -> hasUnsavedAiChanges = dirty },
                         onSaveAiEngineConfig = { newConfig ->
-                            onSaveAiEngineConfig(newConfig)
+                            onSaveAiEngineConfig(newConfig) { success, message ->
+                                if (!message.isNullOrBlank()) {
+                                    showFeedback(message, !success)
+                                }
+                            }
                         },
                         dailyAiUsage = dailyAiUsage
                     )

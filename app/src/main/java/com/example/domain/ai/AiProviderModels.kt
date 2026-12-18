@@ -157,7 +157,7 @@ data class ProviderModelSelection(
 data class AiEngineConfig(
     val activeProvider: AiProviderType = AiProviderType.GEMINI,
     val providerSelections: Map<AiProviderType, ProviderModelSelection> = defaultProviderSelections(),
-    val allowCrossProviderFallback: Boolean = true,
+    val allowCrossProviderFallback: Boolean = false,
     val backupProvider: AiProviderType? = null,
     val taskRoutingEnabled: Boolean = true,
     val taskRoutes: Map<AiTaskType, TaskRoutingRule> = defaultTaskRoutes(),
@@ -179,6 +179,52 @@ data class AiEngineConfig(
             ?: TaskRoutingRule(preferredProvider = activeProvider, fallbackProvider = backupProvider)
 
     fun activeSelection(): ProviderModelSelection = selectionFor(activeProvider)
+
+    /**
+     * Compares all persisted configuration fields while ignoring server metadata timestamps/UIDs.
+     */
+    fun hasSameSettingsAs(other: AiEngineConfig): Boolean =
+        activeProvider == other.activeProvider &&
+            AiProviderType.entries.all { provider ->
+                val a = selectionFor(provider)
+                val b = other.selectionFor(provider)
+                a.primaryModel.trim() == b.primaryModel.trim() &&
+                    a.fallbackModel.trim() == b.fallbackModel.trim() &&
+                    a.visionModel.trim() == b.visionModel.trim()
+            } &&
+            allowCrossProviderFallback == other.allowCrossProviderFallback &&
+            backupProvider == other.backupProvider &&
+            taskRoutingEnabled == other.taskRoutingEnabled &&
+            AiTaskType.entries.all { task -> routeFor(task) == other.routeFor(task) } &&
+            budgetConfig == other.budgetConfig
+
+    /**
+     * Validates configuration integrity before persisting to Firestore. Returns an error message
+     * when invalid or `null` when valid to save.
+     */
+    fun validateForSave(
+        isProviderCredentialReady: (AiProviderType) -> Boolean,
+        secretEnvName: (AiProviderType) -> String? = { null }
+    ): String? {
+        val activeSel = activeSelection()
+        if (activeSel.primaryModel.isBlank()) {
+            return "Select or enter a Primary Reasoning Model for ${activeProvider.displayName} before saving."
+        }
+        if (activeProvider != AiProviderType.GEMINI && !isProviderCredentialReady(activeProvider)) {
+            val envName = secretEnvName(activeProvider) ?: "${activeProvider.shortLabel.uppercase()}_API_KEY"
+            return "$envName must be configured in Secrets before activating ${activeProvider.displayName}."
+        }
+        if (allowCrossProviderFallback) {
+            val backup = backupProvider
+            if (backup == null || backup == activeProvider) {
+                return "Choose a distinct Backup Provider when cross-provider failover is enabled, or turn failover off."
+            }
+            if (selectionFor(backup).primaryModel.isBlank()) {
+                return "Assign a Primary Model for backup provider ${backup.shortLabel} before enabling failover."
+            }
+        }
+        return null
+    }
 
     /**
      * Resolves an ordered, deduplicated list of candidate providers for a given [taskType].
@@ -324,9 +370,9 @@ data class AiEngineConfig(
                 fallbackModel = (data["mistralFallbackModel"] as? String)?.trim().orEmpty(),
                 visionModel = (data["mistralVisionModel"] as? String)?.trim().orEmpty()
             )
-            val allowCross = data["allowCrossProviderFallback"] as? Boolean ?: true
             val rawBackup = (data["backupProvider"] as? String)?.trim()?.takeIf { it.isNotBlank() }
             val backup = rawBackup?.let { AiProviderType.fromId(it) }?.takeIf { it != active }
+            val allowCross = data["allowCrossProviderFallback"] as? Boolean ?: (backup != null)
             val taskRoutingEnabled = data["taskRoutingEnabled"] as? Boolean ?: true
 
             val parsedRoutes = defaultTaskRoutes().toMutableMap()

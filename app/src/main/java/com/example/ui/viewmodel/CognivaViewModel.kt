@@ -277,6 +277,12 @@ class CognivaViewModel(
     val aiEngineConfig: StateFlow<AiEngineConfig> =
         aiEngineConfigRepo?.config ?: MutableStateFlow(AiEngineConfig())
 
+    val aiEngineSyncError: StateFlow<String?> =
+        aiEngineConfigRepo?.syncError ?: MutableStateFlow(null)
+
+    val isAiEngineConfigLoaded: StateFlow<Boolean> =
+        aiEngineConfigRepo?.isLoaded ?: MutableStateFlow(true)
+
     val dailyAiUsage: StateFlow<DailyAiUsageSummary> =
         aiUsageRepo?.todayUsage ?: MutableStateFlow(DailyAiUsageSummary())
 
@@ -298,6 +304,9 @@ class CognivaViewModel(
 
     private val _aiEngineSaveStatus = MutableStateFlow<String?>(null)
     val aiEngineSaveStatus: StateFlow<String?> = _aiEngineSaveStatus.asStateFlow()
+
+    private val _aiEngineSaveIsError = MutableStateFlow(false)
+    val aiEngineSaveIsError: StateFlow<Boolean> = _aiEngineSaveIsError.asStateFlow()
 
     val aiAvailable: Boolean
         get() = repository.aiGateway.liveAiAvailable
@@ -1972,28 +1981,33 @@ class CognivaViewModel(
         if (!_userProfile.value.isAdmin) {
             val msg = "Administrator custom claim required."
             _aiEngineSaveStatus.value = msg
+            _aiEngineSaveIsError.value = true
             onComplete?.invoke(false, msg)
             return
         }
         val repo = aiEngineConfigRepo ?: run {
             val msg = "AI configuration repository is unavailable."
             _aiEngineSaveStatus.value = msg
+            _aiEngineSaveIsError.value = true
             onComplete?.invoke(false, msg)
             return
         }
         viewModelScope.launch {
             _isSavingAiEngineConfig.value = true
             _aiEngineSaveStatus.value = null
+            _aiEngineSaveIsError.value = false
             repo.saveConfig(newConfig)
                 .onSuccess {
                     val activeSel = newConfig.activeSelection()
-                    val msg = "Active AI engine updated to ${newConfig.activeProvider.displayName} (${activeSel.primaryModel})."
+                    val msg = "Saved AI configuration to database. Active: ${newConfig.activeProvider.displayName} (${activeSel.primaryModel})."
                     _aiEngineSaveStatus.value = msg
+                    _aiEngineSaveIsError.value = false
                     onComplete?.invoke(true, msg)
                 }
                 .onFailure { err ->
                     val msg = err.localizedMessage ?: "Failed to update AI engine configuration."
                     _aiEngineSaveStatus.value = msg
+                    _aiEngineSaveIsError.value = true
                     onComplete?.invoke(false, msg)
                 }
             _isSavingAiEngineConfig.value = false
@@ -2002,6 +2016,7 @@ class CognivaViewModel(
 
     fun clearAiEngineSaveStatus() {
         _aiEngineSaveStatus.value = null
+        _aiEngineSaveIsError.value = false
     }
 
     fun openCreateCourse(prefillInput: String = "", attachment: AttachmentInfo? = null) {

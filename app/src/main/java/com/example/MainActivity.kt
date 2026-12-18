@@ -296,6 +296,8 @@ fun CognivaAppRoot(
     val directoryInitialFacultyId by viewModel.directoryInitialFacultyId.collectAsStateWithLifecycle()
     val pendingTutorSession by viewModel.pendingTutorSession.collectAsStateWithLifecycle()
     val aiEngineConfig by viewModel.aiEngineConfig.collectAsStateWithLifecycle()
+    val aiEngineSyncError by viewModel.aiEngineSyncError.collectAsStateWithLifecycle()
+    val isAiEngineConfigLoaded by viewModel.isAiEngineConfigLoaded.collectAsStateWithLifecycle()
     val dailyAiUsage by viewModel.dailyAiUsage.collectAsStateWithLifecycle()
     val aiQuotaStatus by viewModel.aiQuotaStatus.collectAsStateWithLifecycle()
     val struggleProfiles by viewModel.struggleProfiles.collectAsStateWithLifecycle()
@@ -307,6 +309,7 @@ fun CognivaAppRoot(
     val connectionTestStates by viewModel.connectionTestStates.collectAsStateWithLifecycle()
     val isSavingAiEngineConfig by viewModel.isSavingAiEngineConfig.collectAsStateWithLifecycle()
     val aiEngineSaveStatus by viewModel.aiEngineSaveStatus.collectAsStateWithLifecycle()
+    val aiEngineSaveIsError by viewModel.aiEngineSaveIsError.collectAsStateWithLifecycle()
 
     val liveAiAvailable = remember(aiEngineConfig, aiQuotaStatus) {
         viewModel.aiAvailable && aiQuotaStatus.allowed
@@ -1222,16 +1225,21 @@ fun CognivaAppRoot(
                             analyticsByCourse = catalogAnalytics,
                             isAiAvailable = liveAiAvailable,
                             aiEngineConfig = aiEngineConfig,
+                            aiConfigSyncError = aiEngineSyncError,
+                            isAiConfigLoaded = isAiEngineConfigLoaded,
                             dailyAiUsage = dailyAiUsage,
                             providerScanStates = providerScanStates,
                             connectionTestStates = connectionTestStates,
                             isSavingAiConfig = isSavingAiEngineConfig,
                             aiConfigSaveStatus = aiEngineSaveStatus,
+                            aiConfigSaveIsError = aiEngineSaveIsError,
                             onScanProviderModels = { provider -> viewModel.scanProviderModels(provider) },
                             onTestModelConnection = { provider, modelId ->
                                 viewModel.testModelConnection(provider, modelId)
                             },
-                            onSaveAiEngineConfig = { cfg -> viewModel.saveAiEngineConfig(cfg) },
+                            onSaveAiEngineConfig = { cfg, onComplete ->
+                                viewModel.saveAiEngineConfig(cfg, onComplete)
+                            },
                             onBack = { viewModel.closeCourseFlow() },
                             onSaveFaculty = { faculty, isNew -> viewModel.adminSaveFaculty(faculty, isNew) },
                             onArchiveFaculty = { id, archived -> viewModel.adminArchiveFaculty(id, archived) },
