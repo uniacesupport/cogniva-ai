@@ -180,7 +180,8 @@ class PracticeQuizController(
         conceptMastery: List<ConceptMasterySummary>,
         knowledgeComponents: List<KnowledgeComponentEntity>,
         loggedMistakes: List<String>,
-        fallbackDiscipline: Discipline = Discipline.MATHEMATICS
+        fallbackDiscipline: Discipline = Discipline.MATHEMATICS,
+        initialMode: QuizMode? = null
     ) {
         val prioritized = conceptMastery
             .sortedBy { it.independentSuccessRate ?: 0.0 }
@@ -226,7 +227,7 @@ class PracticeQuizController(
             contentDigest = digest,
             masterySnapshot = snapshot
         )
-        showSetup(scope)
+        showSetup(scope, initialMode = initialMode)
     }
 
     fun openTargetedMistakeQuiz(
@@ -369,14 +370,15 @@ class PracticeQuizController(
         showSetup(scope)
     }
 
-    private fun showSetup(scope: QuizScopeContext) {
+    private fun showSetup(scope: QuizScopeContext, initialMode: QuizMode? = null) {
         cancelJobs()
         val recommended = AdaptiveQuizEngine.computeRecommendedMode(scope.masterySnapshot)
-        val defaultCount = AdaptiveQuizEngine.computeDefaultQuestionCount(scope.scopeType)
+        val chosenMode = initialMode ?: recommended
+        val defaultCount = if (chosenMode == QuizMode.EXAM) 5 else AdaptiveQuizEngine.computeDefaultQuestionCount(scope.scopeType)
         val initialDiff = AdaptiveQuizEngine.computeInitialDifficulty(scope.masterySnapshot)
         val defaultType = QuizQuestionTypePreference.MIXED
         val config = QuizConfiguration(
-            mode = recommended,
+            mode = chosenMode,
             questionCount = defaultCount,
             questionType = defaultType,
             examTimerSeconds = AdaptiveQuizEngine.computeExamTimerSeconds(defaultCount, defaultType, initialDiff)

@@ -3,6 +3,8 @@ package com.example.ui.screens
 import android.Manifest
 import android.content.pm.PackageManager
 import android.net.Uri
+import androidx.core.content.FileProvider
+import java.io.File
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -67,6 +69,7 @@ import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.Functions
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -195,6 +198,7 @@ fun TutoringWorkspaceScreen(
     onViewMastery: () -> Unit = onNavigateToProgress,
     isCheckingScratchWork: Boolean = false,
     scratchWorkResult: ScratchWorkCheckResult? = null,
+    scratchWorkPhotoUri: String? = null,
     onCheckScratchWorkPhoto: (sessionId: String, imageUriString: String) -> Unit = { _, _ -> },
     onDismissScratchWorkResult: () -> Unit = {},
     ttsManager: CognivaTtsManager? = null,
@@ -272,12 +276,117 @@ fun TutoringWorkspaceScreen(
             micNotice = micPermissionRationale
         }
     }
+    var showScratchWorkSourceDialog by remember(session.id) { mutableStateOf(false) }
+    var showScratchCameraRationale by remember(session.id) { mutableStateOf(false) }
+    var pendingScratchCameraUri by remember(session.id) { mutableStateOf<Uri?>(null) }
     val scratchWorkPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
             onCheckScratchWorkPhoto(session.id, uri.toString())
         }
+    }
+    val scratchWorkCameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        if (success) {
+            pendingScratchCameraUri?.let { uri ->
+                onCheckScratchWorkPhoto(session.id, uri.toString())
+            }
+        }
+    }
+    val scratchWorkCameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            val dir = File(context.cacheDir, "captured_problems").apply { mkdirs() }
+            val file = File(dir, "scratch_${System.currentTimeMillis()}.jpg")
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            pendingScratchCameraUri = uri
+            scratchWorkCameraLauncher.launch(uri)
+        } else {
+            showScratchCameraRationale = true
+        }
+    }
+    if (showScratchWorkSourceDialog) {
+        AlertDialog(
+            onDismissRequest = { showScratchWorkSourceDialog = false },
+            title = { Text("Check Handwritten Work") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Snap a clear photo of your notebook or choose one from your gallery to check this step.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(
+                        onClick = {
+                            showScratchWorkSourceDialog = false
+                            val granted = ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.CAMERA
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (granted) {
+                                val dir = File(context.cacheDir, "captured_problems").apply { mkdirs() }
+                                val file = File(dir, "scratch_${System.currentTimeMillis()}.jpg")
+                                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                                pendingScratchCameraUri = uri
+                                scratchWorkCameraLauncher.launch(uri)
+                            } else {
+                                scratchWorkCameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("scratch_work_camera_option")
+                    ) {
+                        Icon(Icons.Rounded.PhotoCamera, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Take Photo")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            showScratchWorkSourceDialog = false
+                            scratchWorkPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("scratch_work_gallery_option")
+                    ) {
+                        Icon(Icons.Rounded.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Choose from Gallery")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { showScratchWorkSourceDialog = false },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+    if (showScratchCameraRationale) {
+        AlertDialog(
+            onDismissRequest = { showScratchCameraRationale = false },
+            title = { Text("Camera Permission") },
+            text = { Text(stringResource(R.string.camera_permission_rationale)) },
+            confirmButton = {
+                TextButton(
+                    onClick = { showScratchCameraRationale = false },
+                    modifier = Modifier.defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Text("Understood")
+                }
+            }
+        )
     }
     DisposableEffect(speechController) {
         onDispose { speechController.release() }
@@ -1263,11 +1372,7 @@ fun TutoringWorkspaceScreen(
                                             }
 
                                             OutlinedButton(
-                                                onClick = {
-                                                    scratchWorkPicker.launch(
-                                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                                    )
-                                                },
+                                                onClick = { showScratchWorkSourceDialog = true },
                                                 enabled = !isProcessing && !isCheckingScratchWork && state != SessionState.CLARIFICATION_REQUESTED,
                                                 shape = RoundedCornerShape(12.dp),
                                                 contentPadding = PaddingValues(horizontal = 12.dp),
@@ -1294,6 +1399,7 @@ fun TutoringWorkspaceScreen(
                                     ScratchWorkFeedbackCard(
                                         isChecking = isCheckingScratchWork,
                                         result = scratchWorkResult,
+                                        photoUriString = scratchWorkPhotoUri,
                                         onDismiss = onDismissScratchWorkResult
                                     )
                                 }

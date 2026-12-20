@@ -416,6 +416,22 @@ class CognivaViewModel(
         (appPreferences?.revisionFrequency ?: flowOf(RevisionFrequency.DAILY))
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), RevisionFrequency.DAILY)
 
+    val reminderEnabled: StateFlow<Boolean> =
+        (appPreferences?.reminderEnabled ?: flowOf(false))
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    val reminderHour: StateFlow<Int> =
+        (appPreferences?.reminderHour ?: flowOf(19))
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 19)
+
+    val reminderMinute: StateFlow<Int> =
+        (appPreferences?.reminderMinute ?: flowOf(0))
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    val bookmarkedLessonKeys: StateFlow<Set<String>> =
+        (appPreferences?.bookmarkedLessonKeys ?: flowOf(emptySet()))
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
     val dailyFocusSummary: StateFlow<DailyFocusSummary> =
         combine(spacedRepetitionItems, struggleProfiles, dailyReviewGoal) { items, profiles, goal ->
             SpacedRepetitionEngine.computeDailyFocusSummary(
@@ -522,6 +538,9 @@ class CognivaViewModel(
 
     private val _scratchWorkResult = MutableStateFlow<ScratchWorkCheckResult?>(null)
     val scratchWorkResult: StateFlow<ScratchWorkCheckResult?> = _scratchWorkResult.asStateFlow()
+
+    private val _scratchWorkPhotoUri = MutableStateFlow<String?>(null)
+    val scratchWorkPhotoUri: StateFlow<String?> = _scratchWorkPhotoUri.asStateFlow()
 
     private val _drillState = MutableStateFlow<DrillFlowState>(DrillFlowState.Idle)
     val drillState: StateFlow<DrillFlowState> = _drillState.asStateFlow()
@@ -1736,6 +1755,15 @@ class CognivaViewModel(
         )
     }
 
+    fun openTimedExamPracticeQuiz() {
+        practiceQuizController.openMasteryFocusQuiz(
+            conceptMastery = conceptMastery.value,
+            knowledgeComponents = knowledgeComponents.value,
+            loggedMistakes = currentLoggedMisconceptions(),
+            initialMode = com.example.domain.model.QuizMode.EXAM
+        )
+    }
+
     fun openOnboardingCustomizer() {
         _isCustomizingInterests.value = true
         _showOnboarding.value = true
@@ -2695,6 +2723,19 @@ class CognivaViewModel(
 
     fun clearScratchWorkResult() {
         _scratchWorkResult.value = null
+        _scratchWorkPhotoUri.value = null
+    }
+
+    fun setStudyReminder(enabled: Boolean, hour: Int, minute: Int) {
+        viewModelScope.launch {
+            appPreferences?.setReminderSettings(enabled, hour, minute)
+        }
+    }
+
+    fun toggleLessonBookmark(courseId: String, unitId: String, skillId: String) {
+        viewModelScope.launch {
+            appPreferences?.toggleLessonBookmark("$courseId::$unitId::$skillId")
+        }
     }
 
     fun gradeTutoringScratchWork(
@@ -2711,6 +2752,7 @@ class CognivaViewModel(
 
         viewModelScope.launch {
             _isCheckingScratchWork.value = true
+            _scratchWorkPhotoUri.value = imageUriString
             _scratchWorkResult.value = null
             try {
                 val result = repository.aiGateway.gradeScratchWorkPhoto(

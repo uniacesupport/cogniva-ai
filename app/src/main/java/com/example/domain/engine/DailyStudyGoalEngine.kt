@@ -3,6 +3,15 @@ package com.example.domain.engine
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.format.TextStyle
+import java.util.Locale
+
+data class DailyActivityPoint(
+    val dayLabel: String,
+    val count: Int,
+    val isToday: Boolean,
+    val goalMet: Boolean
+)
 
 /**
  * Real, timestamp-derived daily study progress and streak state.
@@ -14,6 +23,7 @@ data class DailyStudyGoalState(
     val currentStreakDays: Int = 0,
     val longestStreakDays: Int = 0,
     val activeDaysLast7: List<Boolean> = List(7) { false },
+    val dailyActivityLast7: List<DailyActivityPoint> = emptyList(),
     val goalMetToday: Boolean = false
 ) {
     val progressFraction: Float
@@ -21,6 +31,9 @@ data class DailyStudyGoalState(
 
     val remainingToday: Int
         get() = (dailyGoal - completedToday).coerceAtLeast(0)
+
+    val totalLast7Days: Int
+        get() = dailyActivityLast7.sumOf { it.count }
 }
 
 object DailyStudyGoalEngine {
@@ -47,12 +60,8 @@ object DailyStudyGoalEngine {
         zoneId: ZoneId = ZoneId.systemDefault()
     ): DailyStudyGoalState {
         val safeGoal = dailyGoal.coerceIn(MIN_DAILY_GOAL, MAX_DAILY_GOAL)
-        val validTimestamps = eventTimestampsMillis.filter { it > 0L }
-        if (validTimestamps.isEmpty()) {
-            return DailyStudyGoalState(dailyGoal = safeGoal)
-        }
-
         val today = Instant.ofEpochMilli(nowMillis).atZone(zoneId).toLocalDate()
+        val validTimestamps = eventTimestampsMillis.filter { it > 0L }
         val countsByDay = HashMap<LocalDate, Int>()
         for (ts in validTimestamps) {
             val day = Instant.ofEpochMilli(ts).atZone(zoneId).toLocalDate()
@@ -61,14 +70,30 @@ object DailyStudyGoalEngine {
             }
         }
 
+        val dailyActivityLast7 = (6 downTo 0).map { offset ->
+            val day = today.minusDays(offset.toLong())
+            val count = countsByDay[day] ?: 0
+            DailyActivityPoint(
+                dayLabel = day.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.getDefault()).take(1),
+                count = count,
+                isToday = offset == 0,
+                goalMet = count >= safeGoal
+            )
+        }
+
+        if (validTimestamps.isEmpty()) {
+            return DailyStudyGoalState(
+                dailyGoal = safeGoal,
+                dailyActivityLast7 = dailyActivityLast7
+            )
+        }
+
         val completedToday = countsByDay[today] ?: 0
         val activeDays = countsByDay.keys.sorted()
 
         val currentStreak = computeCurrentStreak(countsByDay.keys, today)
         val longestStreak = computeLongestStreak(activeDays)
-        val activeLast7 = (6 downTo 0).map { offset ->
-            countsByDay.containsKey(today.minusDays(offset.toLong()))
-        }
+        val activeLast7 = dailyActivityLast7.map { it.count > 0 }
 
         return DailyStudyGoalState(
             completedToday = completedToday,
@@ -76,6 +101,7 @@ object DailyStudyGoalEngine {
             currentStreakDays = currentStreak,
             longestStreakDays = longestStreak,
             activeDaysLast7 = activeLast7,
+            dailyActivityLast7 = dailyActivityLast7,
             goalMetToday = completedToday >= safeGoal
         )
     }

@@ -29,6 +29,10 @@ class DailyStudyGoalEngineTest {
         assertEquals(0f, state.progressFraction, 0.001f)
         assertFalse(state.goalMetToday)
         assertTrue(state.activeDaysLast7.none { it })
+        assertEquals(7, state.dailyActivityLast7.size)
+        assertEquals(0, state.totalLast7Days)
+        assertTrue(state.dailyActivityLast7.last().isToday)
+        assertTrue(state.dailyActivityLast7.all { it.count == 0 && !it.goalMet })
     }
 
     @Test
@@ -53,6 +57,11 @@ class DailyStudyGoalEngineTest {
         assertEquals(1f, state.progressFraction, 0.001f)
         assertTrue(state.goalMetToday)
         assertEquals(listOf(false, false, false, false, true, true, true), state.activeDaysLast7)
+        assertEquals(5, state.totalLast7Days)
+        assertEquals(listOf(0, 0, 0, 0, 1, 1, 3), state.dailyActivityLast7.map { it.count })
+        assertTrue(state.dailyActivityLast7.last().isToday)
+        assertTrue(state.dailyActivityLast7.last().goalMet)
+        assertFalse(state.dailyActivityLast7[4].goalMet)
     }
 
     @Test

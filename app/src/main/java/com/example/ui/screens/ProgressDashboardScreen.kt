@@ -61,6 +61,8 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.entity.AuditLogEntity
 import com.example.data.local.entity.LearningAttemptEntity
 import com.example.data.local.entity.TutoringSessionEntity
+import androidx.compose.material.icons.outlined.Timer
+import com.example.domain.engine.DailyStudyGoalState
 import com.example.domain.engine.ReviewQuality
 import com.example.domain.engine.SpacedRepetitionEngine
 import com.example.domain.engine.SpacedRepetitionItem
@@ -72,11 +74,13 @@ import com.example.domain.model.SessionState
 import com.example.domain.model.StruggleTrend
 import com.example.domain.model.VerificationStatus
 import com.example.ui.components.DailySpacedReviewDialog
+import com.example.ui.components.DailyStudyGoalRingCard
 import com.example.ui.components.MathFormattedText
 import com.example.ui.components.MetricSummaryTile
 import com.example.ui.components.ProfileAvatarButton
 import com.example.ui.components.StaggeredCardEntrance
 import com.example.ui.components.VerificationBadge
+import com.example.ui.components.WeeklyActivityBarChartCard
 import com.example.ui.theme.cognivaColors
 import java.util.Locale
 
@@ -96,6 +100,9 @@ fun ProgressDashboardScreen(
     onStartMistakeDrill: (misconception: String?) -> Unit = {},
     onStartConceptDrill: (kcId: String) -> Unit = {},
     onStartAdaptiveQuiz: () -> Unit = {},
+    onStartTimedExam: () -> Unit = {},
+    dailyStudyGoalState: DailyStudyGoalState = DailyStudyGoalState(),
+    onSetDailyReviewGoal: (Int) -> Unit = {},
     struggleProfiles: List<ConceptStruggleProfile> = emptyList(),
     dueReviewItems: List<SpacedRepetitionItem> = emptyList(),
     totalSpacedRepetitionItems: Int = 0,
@@ -258,6 +265,19 @@ fun ProgressDashboardScreen(
                                 modifier = Modifier.weight(1f)
                             )
                         }
+                    }
+                }
+            }
+
+            // Daily Goal Ring & 7-Day Activity Bar Chart (strictly from real logged timestamps)
+            item {
+                StaggeredCardEntrance(index = 1) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        DailyStudyGoalRingCard(
+                            goalState = dailyStudyGoalState,
+                            onSelectDailyGoal = onSetDailyReviewGoal
+                        )
+                        WeeklyActivityBarChartCard(goalState = dailyStudyGoalState)
                     }
                 }
             }
@@ -465,6 +485,21 @@ fun ProgressDashboardScreen(
                                 ) {
                                     Text("Spot the Error", maxLines = 1)
                                 }
+                            }
+                            OutlinedButton(
+                                onClick = onStartTimedExam,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("launch_timed_exam_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Timer,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text("Timed Exam Simulation", maxLines = 1)
                             }
                         }
                     }

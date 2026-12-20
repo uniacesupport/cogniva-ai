@@ -46,8 +46,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.CheckCircleOutline
 import androidx.compose.material.icons.outlined.CompareArrows
@@ -224,6 +226,8 @@ fun CourseLessonOverlay(
     onPracticeSkill: (skillTitle: String, discipline: Discipline) -> Unit,
     onDrillSkill: (skillTitle: String, discipline: Discipline) -> Unit,
     onOpenPracticeQuiz: () -> Unit = {},
+    isBookmarked: Boolean = false,
+    onToggleBookmark: () -> Unit = {},
     ttsManager: CognivaTtsManager? = null,
     modifier: Modifier = Modifier
 ) {
@@ -462,6 +466,16 @@ fun CourseLessonOverlay(
                                         )
                                     }
                                 }
+                            }
+                            IconButton(
+                                onClick = onToggleBookmark,
+                                modifier = Modifier.testTag("lesson_bookmark_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (isBookmarked) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
+                                    contentDescription = if (isBookmarked) "Remove lesson bookmark" else "Bookmark lesson",
+                                    tint = if (isBookmarked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                             IconButton(
                                 onClick = { showTutorSheet = true },
@@ -772,9 +786,8 @@ fun CourseLessonOverlay(
                             // Why It Matters Callout (Theme-safe high contrast)
                             if (whyItMattersText.isNotBlank()) {
                                 item {
-                                    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-                                    val accent = if (isDark) Color(0xFF93C5FD) else ScholarCobalt
-                                    val bg = if (isDark) Color(0xFF3B82F6).copy(alpha = 0.12f) else ScholarCobalt.copy(alpha = 0.08f)
+                                    val accent = MaterialTheme.colorScheme.primary
+                                    val bg = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
                                     EditorialAccentCallout(
                                         label = "WHY IT MATTERS",
                                         icon = Icons.Outlined.Lightbulb,
@@ -882,9 +895,8 @@ fun CourseLessonOverlay(
                             // Crisp Quick Takeaways Callout (only when not already included as a TAKEAWAYS section)
                             if (showSeparateTakeaways) {
                                 item {
-                                    val isDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
-                                    val accent = if (isDark) Color(0xFF93C5FD) else ScholarCobalt
-                                    val bg = if (isDark) Color(0xFF3B82F6).copy(alpha = 0.12f) else ScholarCobalt.copy(alpha = 0.08f)
+                                    val accent = MaterialTheme.colorScheme.primary
+                                    val bg = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
                                     EditorialAccentCallout(
                                         label = "KEY TAKEAWAYS",
                                         icon = Icons.Outlined.Lightbulb,
@@ -1109,10 +1121,10 @@ private fun DynamicSectionBlock(
     val icon = iconForSectionRole(section.role, discipline)
     val eyebrow = sectionEyebrow(section.role, discipline)
 
-    val violetAccent = if (isDark) Color(0xFFA78BFA) else ScholarCobalt
-    val cyanAccent = if (isDark) Color(0xFF38BDF8) else Color(0xFF0369A1)
-    val cobaltAccent = if (isDark) Color(0xFF93C5FD) else ScholarCobalt
-    val trapAccent = if (isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
+    val violetAccent = MaterialTheme.colorScheme.primary
+    val cyanAccent = MaterialTheme.colorScheme.secondary
+    val cobaltAccent = MaterialTheme.colorScheme.primary
+    val trapAccent = MaterialTheme.cognivaColors.partial
 
     when (section.role) {
         LessonSectionRole.TRAPS -> {
@@ -1120,7 +1132,7 @@ private fun DynamicSectionBlock(
                 label = section.title.uppercase(),
                 icon = icon,
                 accentColor = trapAccent,
-                containerColor = if (isDark) Color(0xFFF59E0B).copy(alpha = 0.12f) else MaterialTheme.cognivaColors.partialContainer.copy(alpha = 0.65f),
+                containerColor = MaterialTheme.cognivaColors.partialContainer.copy(alpha = if (isDark) 0.42f else 0.65f),
                 isSpeaking = isSpeaking,
                 onSpeak = onSpeak
             ) {
@@ -1137,7 +1149,7 @@ private fun DynamicSectionBlock(
                 label = section.title.uppercase(),
                 icon = icon,
                 accentColor = cobaltAccent,
-                containerColor = if (isDark) Color(0xFF3B82F6).copy(alpha = 0.12f) else ScholarCobalt.copy(alpha = 0.08f),
+                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (isDark) 0.38f else 0.45f),
                 isSpeaking = isSpeaking,
                 onSpeak = onSpeak
             ) {

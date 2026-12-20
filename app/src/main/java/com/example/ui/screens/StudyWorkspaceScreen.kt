@@ -38,6 +38,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import android.os.Build
+import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
@@ -47,13 +49,17 @@ import androidx.compose.material.icons.outlined.EventRepeat
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.FactCheck
+import androidx.compose.material.icons.outlined.Functions
+import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Quiz
 import androidx.compose.material.icons.outlined.School
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.Switch
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -110,6 +116,7 @@ import com.example.domain.engine.DailyFocusSummary
 import com.example.domain.engine.DailyStudyGoalState
 import com.example.domain.engine.ReviewQuality
 import com.example.domain.engine.SpacedRepetitionItem
+import com.example.domain.reminders.StudyReminderScheduler
 import com.example.domain.model.AttachmentInfo
 import com.example.domain.model.CatalogCourse
 import com.example.domain.model.CatalogFaculty
@@ -224,6 +231,14 @@ fun StudyWorkspaceScreen(
     onDismissSpacedRepetition: (itemId: String) -> Unit = {},
     onQuickRevisionQuiz: () -> Unit = {},
     onTargetedMistakeQuiz: (ConceptStruggleProfile) -> Unit = {},
+    reminderEnabled: Boolean = false,
+    reminderHour: Int = 19,
+    reminderMinute: Int = 0,
+    onUpdateStudyReminder: (enabled: Boolean, hour: Int, minute: Int) -> Unit = { _, _, _ -> },
+    formulaCount: Int = 0,
+    bookmarkCount: Int = 0,
+    onOpenFormulaSheet: (initialTab: Int) -> Unit = {},
+    onStartTimedExam: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -359,8 +374,12 @@ fun StudyWorkspaceScreen(
         RevisionPreferencesDialog(
             currentGoal = dailyFocusSummary.dailyGoal,
             currentFrequency = revisionFrequency,
+            reminderEnabled = reminderEnabled,
+            reminderHour = reminderHour,
+            reminderMinute = reminderMinute,
             onSelectGoal = onSetDailyReviewGoal,
             onSelectFrequency = onSetRevisionFrequency,
+            onUpdateReminder = onUpdateStudyReminder,
             onDismiss = { isRevisionPrefsOpen = false }
         )
     }
@@ -471,6 +490,113 @@ fun StudyWorkspaceScreen(
                     onOpenPreferences = { isRevisionPrefsOpen = true },
                     modifier = Modifier.padding(horizontal = 16.dp)
                 )
+            }
+
+            // Formula Sheet, Bookmarks & Timed Exam quick toolkit
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Card(
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { onOpenFormulaSheet(0) }
+                            .testTag("study_open_formula_sheet_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Functions,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = "Formulas",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                maxLines = 1
+                            )
+                            Text(
+                                text = if (formulaCount > 0) "$formulaCount saved" else "Auto-collected",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    Card(
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { onOpenFormulaSheet(1) }
+                            .testTag("study_open_bookmarks_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.BookmarkBorder,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = "Bookmarks",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                maxLines = 1
+                            )
+                            Text(
+                                text = if (bookmarkCount > 0) "$bookmarkCount saved" else "Save lessons",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    Card(
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable(onClick = onStartTimedExam)
+                            .testTag("study_open_timed_exam_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Timer,
+                                contentDescription = null,
+                                tint = MaterialTheme.cognivaColors.partial,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = "Exam Mode",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                maxLines = 1
+                            )
+                            Text(
+                                text = "Timed sim",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
             }
 
             item {
@@ -1500,10 +1626,31 @@ private fun DailyFocusCommandCenterCard(
 private fun RevisionPreferencesDialog(
     currentGoal: Int,
     currentFrequency: RevisionFrequency,
+    reminderEnabled: Boolean,
+    reminderHour: Int,
+    reminderMinute: Int,
     onSelectGoal: (Int) -> Unit,
     onSelectFrequency: (RevisionFrequency) -> Unit,
+    onUpdateReminder: (enabled: Boolean, hour: Int, minute: Int) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
+    var showNotifPermissionNote by remember { mutableStateOf(false) }
+
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            showNotifPermissionNote = false
+            onUpdateReminder(true, reminderHour, reminderMinute)
+            StudyReminderScheduler.scheduleDailyReminder(context, reminderHour, reminderMinute)
+        } else {
+            showNotifPermissionNote = true
+            onUpdateReminder(false, reminderHour, reminderMinute)
+            StudyReminderScheduler.cancelReminder(context)
+        }
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Revision Preferences", fontWeight = FontWeight.Bold) },
@@ -1566,6 +1713,96 @@ private fun RevisionPreferencesDialog(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
+                        }
+                    }
+                }
+
+                // Daily Study Reminder Notification Settings
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.NotificationsActive,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column {
+                            Text(
+                                text = "Daily Study Reminder",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                            Text(
+                                text = if (reminderEnabled) {
+                                    "Scheduled for ${StudyReminderScheduler.formatTimeLabel(reminderHour, reminderMinute)}"
+                                } else {
+                                    "Off"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = reminderEnabled,
+                        onCheckedChange = { enable ->
+                            if (enable) {
+                                val needsPermission = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.POST_NOTIFICATIONS
+                                    ) != PackageManager.PERMISSION_GRANTED
+                                if (needsPermission) {
+                                    notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    showNotifPermissionNote = false
+                                    onUpdateReminder(true, reminderHour, reminderMinute)
+                                    StudyReminderScheduler.scheduleDailyReminder(context, reminderHour, reminderMinute)
+                                }
+                            } else {
+                                showNotifPermissionNote = false
+                                onUpdateReminder(false, reminderHour, reminderMinute)
+                                StudyReminderScheduler.cancelReminder(context)
+                            }
+                        },
+                        modifier = Modifier.testTag("daily_reminder_switch")
+                    )
+                }
+
+                if (showNotifPermissionNote) {
+                    Text(
+                        text = "Notifications are blocked. Allow notification permission in system settings to receive daily study reminders.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+
+                if (reminderEnabled) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        StudyReminderScheduler.PRESET_TIMES.forEach { (hour, label) ->
+                            FilterChip(
+                                selected = reminderHour == hour && reminderMinute == 0,
+                                onClick = {
+                                    onUpdateReminder(true, hour, 0)
+                                    StudyReminderScheduler.scheduleDailyReminder(context, hour, 0)
+                                },
+                                label = { Text(label) },
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("reminder_time_$hour")
+                            )
                         }
                     }
                 }

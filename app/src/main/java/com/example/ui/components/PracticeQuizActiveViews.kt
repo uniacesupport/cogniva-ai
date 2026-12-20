@@ -753,6 +753,8 @@ internal fun PracticeQuizSummaryContent(
     onPracticeInTutor: (topic: String, discipline: Discipline) -> Unit
 ) {
     val summary = state.summary
+    val isExam = state.config.mode == QuizMode.EXAM
+    val unansweredCount = (summary.totalQuestions - summary.answeredCount).coerceAtLeast(0)
     val scoreColor = when {
         summary.scorePercent >= 80 -> MaterialTheme.cognivaColors.verified
         summary.scorePercent >= 50 -> MaterialTheme.cognivaColors.partial
@@ -778,6 +780,20 @@ internal fun PracticeQuizSummaryContent(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        if (isExam) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                modifier = Modifier.testTag("exam_simulation_report_badge")
+                            ) {
+                                Text(
+                                    text = "TIMED EXAM SIMULATION REPORT",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
                         Box(
                             modifier = Modifier
                                 .size(92.dp)
@@ -810,8 +826,18 @@ internal fun PracticeQuizSummaryContent(
                 item {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         SummaryStatTile("Correct", "${summary.correctCount}/${summary.totalQuestions}", MaterialTheme.cognivaColors.verified, Modifier.weight(1f))
-                        SummaryStatTile("Hints Used", "${summary.hintsUsedCount}", if (summary.hintsUsedCount == 0) accentColor else MaterialTheme.cognivaColors.partial, Modifier.weight(1f))
-                        SummaryStatTile("Time", AdaptiveQuizEngine.formatDurationMmSs(summary.elapsedSeconds), MaterialTheme.colorScheme.onSurface, Modifier.weight(1f))
+                        if (isExam) {
+                            SummaryStatTile("Unanswered", "$unansweredCount", if (unansweredCount == 0) MaterialTheme.cognivaColors.verified else MaterialTheme.cognivaColors.partial, Modifier.weight(1f))
+                            SummaryStatTile(
+                                "Time / Limit",
+                                "${AdaptiveQuizEngine.formatDurationMmSs(summary.elapsedSeconds)} / ${AdaptiveQuizEngine.formatDurationMmSs(state.config.examTimerSeconds)}",
+                                MaterialTheme.colorScheme.onSurface,
+                                Modifier.weight(1.3f)
+                            )
+                        } else {
+                            SummaryStatTile("Hints Used", "${summary.hintsUsedCount}", if (summary.hintsUsedCount == 0) accentColor else MaterialTheme.cognivaColors.partial, Modifier.weight(1f))
+                            SummaryStatTile("Time", AdaptiveQuizEngine.formatDurationMmSs(summary.elapsedSeconds), MaterialTheme.colorScheme.onSurface, Modifier.weight(1f))
+                        }
                     }
                 }
 
@@ -887,6 +913,96 @@ internal fun PracticeQuizSummaryContent(
                                 ) {
                                     Box(modifier = Modifier.padding(12.dp)) {
                                         AcademicMarkdownMathText(text = m, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (isExam && state.questions.isNotEmpty()) {
+                    item {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.testTag("exam_question_review_section")
+                        ) {
+                            Text(
+                                text = "Exam Question Breakdown",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                            )
+                            state.questions.forEachIndexed { idx, q ->
+                                val ans = state.answers[q.id]
+                                val eval = state.evaluations[q.id]
+                                val statusLabel = when {
+                                    ans?.hasResponse != true -> "Unanswered"
+                                    eval == null -> "Not Graded"
+                                    eval.isCorrect -> "Correct"
+                                    eval.scoreFraction >= 0.4f -> "Partial"
+                                    else -> "Incorrect"
+                                }
+                                val statusColor = when (statusLabel) {
+                                    "Correct" -> MaterialTheme.cognivaColors.verified
+                                    "Partial" -> MaterialTheme.cognivaColors.partial
+                                    "Incorrect" -> MaterialTheme.cognivaColors.unavailable
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                                Card(
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                    border = BorderStroke(1.dp, statusColor.copy(alpha = 0.35f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "Q${idx + 1} · ${q.conceptName}",
+                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = statusColor.copy(alpha = if (isDark) 0.22f else 0.14f)
+                                            ) {
+                                                Text(
+                                                    text = statusLabel,
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                    color = statusColor,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                )
+                                            }
+                                        }
+                                        AcademicMarkdownMathText(
+                                            text = q.prompt,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        val detail = eval?.feedbackText?.takeIf { it.isNotBlank() }
+                                            ?: q.explanation.takeIf { it.isNotBlank() }
+                                        if (detail != null) {
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Box(modifier = Modifier.padding(10.dp)) {
+                                                    AcademicMarkdownMathText(
+                                                        text = detail,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurface
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }

@@ -53,8 +53,11 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import com.example.domain.tts.CognivaTtsManager
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,7 +77,9 @@ import androidx.navigation.compose.rememberNavController
 import com.example.data.preferences.AppPreferences
 import com.example.data.preferences.AppThemeMode
 import com.example.domain.ai.DrillType
+import com.example.domain.engine.FormulaAndBookmarksEngine
 import com.example.domain.engine.TutoringFlowSupport
+import com.example.domain.reminders.StudyReminderScheduler
 import com.example.domain.model.Discipline
 import com.example.domain.model.SessionState
 import com.example.domain.model.OnboardingStartAction
@@ -95,6 +100,7 @@ import com.example.ui.components.CourseDetailOverlay
 import com.example.ui.components.CourseFlashcardsOverlay
 import com.example.ui.components.CourseLessonOverlay
 import com.example.ui.components.CreateCourseOverlay
+import com.example.ui.components.FormulaSheetDialog
 import com.example.ui.components.PracticeQuizOverlay
 import com.example.ui.components.StemCourseDirectoryOverlay
 import com.example.ui.theme.CognivaTheme
@@ -313,6 +319,25 @@ fun CognivaAppRoot(
     val aiEngineSaveIsError by viewModel.aiEngineSaveIsError.collectAsStateWithLifecycle()
     val isCheckingScratchWork by viewModel.isCheckingScratchWork.collectAsStateWithLifecycle()
     val scratchWorkResult by viewModel.scratchWorkResult.collectAsStateWithLifecycle()
+    val scratchWorkPhotoUri by viewModel.scratchWorkPhotoUri.collectAsStateWithLifecycle()
+    val reminderEnabled by viewModel.reminderEnabled.collectAsStateWithLifecycle()
+    val reminderHour by viewModel.reminderHour.collectAsStateWithLifecycle()
+    val reminderMinute by viewModel.reminderMinute.collectAsStateWithLifecycle()
+    val bookmarkedLessonKeys by viewModel.bookmarkedLessonKeys.collectAsStateWithLifecycle()
+
+    var isFormulaSheetOpen by remember { mutableStateOf(false) }
+    var formulaSheetInitialTab by remember { mutableIntStateOf(0) }
+
+    val formulaSheetEntries = remember(courses, knowledgeComponents) {
+        FormulaAndBookmarksEngine.buildFormulaEntries(courses, knowledgeComponents)
+    }
+    val bookmarkedLessons = remember(courses, bookmarkedLessonKeys) {
+        FormulaAndBookmarksEngine.resolveBookmarkedLessons(courses, bookmarkedLessonKeys)
+    }
+
+    LaunchedEffect(Unit) {
+        StudyReminderScheduler.ensureChannel(context)
+    }
 
     val liveAiAvailable = remember(aiEngineConfig, aiQuotaStatus) {
         viewModel.aiAvailable && aiQuotaStatus.allowed
@@ -592,6 +617,21 @@ fun CognivaAppRoot(
                                 },
                                 onTargetedMistakeQuiz = { profile ->
                                     viewModel.openTargetedMistakeQuiz(profile)
+                                },
+                                reminderEnabled = reminderEnabled,
+                                reminderHour = reminderHour,
+                                reminderMinute = reminderMinute,
+                                onUpdateStudyReminder = { enabled, hour, minute ->
+                                    viewModel.setStudyReminder(enabled, hour, minute)
+                                },
+                                formulaCount = formulaSheetEntries.size,
+                                bookmarkCount = bookmarkedLessons.size,
+                                onOpenFormulaSheet = { tab ->
+                                    formulaSheetInitialTab = tab
+                                    isFormulaSheetOpen = true
+                                },
+                                onStartTimedExam = {
+                                    viewModel.openTimedExamPracticeQuiz()
                                 }
                             )
                         }
@@ -620,6 +660,7 @@ fun CognivaAppRoot(
                                 isGeneratingSimilar = isGeneratingSimilar,
                                 isCheckingScratchWork = isCheckingScratchWork,
                                 scratchWorkResult = scratchWorkResult,
+                                scratchWorkPhotoUri = scratchWorkPhotoUri,
                                 onCheckScratchWorkPhoto = { sid, uriString ->
                                     viewModel.gradeTutoringScratchWork(context, sid, uriString)
                                 },
@@ -851,6 +892,11 @@ fun CognivaAppRoot(
                                 onStartAdaptiveQuiz = {
                                     viewModel.openMasteryPracticeQuiz()
                                 },
+                                onStartTimedExam = {
+                                    viewModel.openTimedExamPracticeQuiz()
+                                },
+                                dailyStudyGoalState = dailyStudyGoalState,
+                                onSetDailyReviewGoal = { goal -> viewModel.setDailyReviewGoal(goal) },
                                 struggleProfiles = struggleProfiles,
                                 dueReviewItems = dueSpacedRepetitionItems,
                                 totalSpacedRepetitionItems = spacedRepetitionItems.size,
@@ -1176,6 +1222,24 @@ fun CognivaAppRoot(
                                 skillIndex = activeOverlay.skillIndex
                             )
                         },
+                        isBookmarked = run {
+                            val unitId = activeOverlay.currentUnit?.id
+                            val skillId = activeOverlay.currentSkill?.id
+                            if (unitId != null && skillId != null) {
+                                FormulaAndBookmarksEngine.buildLessonKey(
+                                    activeOverlay.course.id,
+                                    unitId,
+                                    skillId
+                                ) in bookmarkedLessonKeys
+                            } else false
+                        },
+                        onToggleBookmark = {
+                            val unitId = activeOverlay.currentUnit?.id
+                            val skillId = activeOverlay.currentSkill?.id
+                            if (unitId != null && skillId != null) {
+                                viewModel.toggleLessonBookmark(activeOverlay.course.id, unitId, skillId)
+                            }
+                        },
                         ttsManager = ttsManager
                     )
                 }
@@ -1354,6 +1418,32 @@ fun CognivaAppRoot(
                         }
                     }
                 }
+            )
+        }
+
+        if (isFormulaSheetOpen) {
+            FormulaSheetDialog(
+                formulas = formulaSheetEntries,
+                bookmarks = bookmarkedLessons,
+                initialTab = formulaSheetInitialTab,
+                onOpenFormulaLesson = { courseId, unitIndex, skillIndex ->
+                    val targetCourse = courses.firstOrNull { it.id == courseId }
+                    if (targetCourse != null) {
+                        isFormulaSheetOpen = false
+                        viewModel.openCourseSkillLesson(targetCourse, unitIndex, skillIndex)
+                    }
+                },
+                onOpenBookmarkedLesson = { entry ->
+                    val targetCourse = courses.firstOrNull { it.id == entry.courseId }
+                    if (targetCourse != null) {
+                        isFormulaSheetOpen = false
+                        viewModel.openCourseSkillLesson(targetCourse, entry.unitIndex, entry.skillIndex)
+                    }
+                },
+                onRemoveBookmark = { entry ->
+                    viewModel.toggleLessonBookmark(entry.courseId, entry.unitId, entry.skillId)
+                },
+                onDismiss = { isFormulaSheetOpen = false }
             )
         }
     }

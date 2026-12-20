@@ -6,9 +6,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.AsyncImage
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.HelpOutline
@@ -40,6 +44,7 @@ fun ScratchWorkFeedbackCard(
     isChecking: Boolean,
     result: ScratchWorkCheckResult?,
     onDismiss: () -> Unit,
+    photoUriString: String? = null,
     modifier: Modifier = Modifier
 ) {
     if (!isChecking && result == null) return
@@ -59,6 +64,17 @@ fun ScratchWorkFeedbackCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                if (!photoUriString.isNullOrBlank()) {
+                    AsyncImage(
+                        model = photoUriString,
+                        contentDescription = "Captured scratch-work photo preview",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(52.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .testTag("scratch_work_loading_preview")
+                    )
+                }
                 CircularProgressIndicator(
                     modifier = Modifier.size(18.dp),
                     strokeWidth = 2.dp,
@@ -156,6 +172,18 @@ fun ScratchWorkFeedbackCard(
                 modifier = Modifier.padding(end = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                if (!photoUriString.isNullOrBlank()) {
+                    AsyncImage(
+                        model = photoUriString,
+                        contentDescription = "Submitted scratch-work photo",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(140.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .testTag("scratch_work_photo_preview")
+                    )
+                }
                 if (!safeResult.success) {
                     Text(
                         text = safeResult.errorMessage ?: "Could not analyze the uploaded photo.",
